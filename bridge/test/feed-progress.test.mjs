@@ -6,8 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import { createChatFeedCache } from "./chat-feed-cache.mjs";
-import { createFeedCoordinator, detectRunningDesktopBackgroundTasks, enrichDesktopConversations, getActiveTaskLogMtimeMs } from "./feed-progress.mjs";
+import { createChatFeedCache } from "../chat-feed-cache.mjs";
+import { createFeedCoordinator, detectRunningDesktopBackgroundTasks, enrichDesktopConversations, getActiveTaskLogMtimeMs } from "../feed-progress.mjs";
 import {
   buildCascadeAskQuestionPayload,
   buildGeminiModelCandidates,
@@ -16,10 +16,10 @@ import {
   readDesktopLogIncremental,
   readLiveLsEnv,
   resolveAgentApiCommand,
-} from "./gemini-helpers.mjs";
-import { createDesktopTranscriptTools } from "./desktop-transcript.mjs";
-import { CodexManager, codexConvId, detectCodexExternalActivityFromFile } from "./codex-manager.mjs";
-import { ClaudeManager, claudeConvId } from "./claude-manager.mjs";
+} from "../gemini-helpers.mjs";
+import { createDesktopTranscriptTools } from "../desktop-transcript.mjs";
+import { CodexManager, codexConvId, detectCodexExternalActivityFromFile } from "../codex-manager.mjs";
+import { ClaudeManager, claudeConvId } from "../claude-manager.mjs";
 
 test("createFeedCoordinator invalidates feed scopes and forwards SSE events", () => {
   const invalidated = [];
@@ -370,7 +370,7 @@ test("detectRunningDesktopBackgroundTasks tracks active non-daemon tasks after i
     {
       step_index: 240,
       type: "PLANNER_RESPONSE",
-      tool_calls: [{ name: "run_command", args: { toolSummary: "Rebuild and test RTX" } }],
+      tool_calls: [{ name: "run_command", args: { toolSummary: "Build and run test suite" } }],
     },
     {
       step_index: 241,
@@ -381,7 +381,7 @@ test("detectRunningDesktopBackgroundTasks tracks active non-daemon tasks after i
     {
       step_index: 242,
       type: "PLANNER_RESPONSE",
-      content: "Testing 3x3 importance dilation on RTX now.",
+      content: "Running the regression suite now.",
     },
   ];
 
@@ -392,7 +392,7 @@ test("detectRunningDesktopBackgroundTasks tracks active non-daemon tasks after i
     });
     assert.equal(active.runningTasks.length, 1);
     assert.equal(active.runningTasks[0].taskId, "conv/task-241");
-    assert.equal(active.runningTasks[0].focus, "Running Rebuild and test RTX");
+    assert.equal(active.runningTasks[0].focus, "Running Build and run test suite");
     assert.ok(active.latestTaskMtimeMs > 0);
 
     // Promote RUN_STATE_RUNNING inside enrichDesktopConversations even when LS reports RUN_STATE_IDLE & matching timestamp
@@ -672,11 +672,11 @@ test("buildCascadeAskQuestionPayload and desktop transcript preserve ask_questio
       askQuestion: {
         questions: [
           {
-            question: "Which firearm archetype?",
+            question: "Which deployment target?",
             isMultiSelect: false,
             options: [
-              { id: "1", text: "(Recommended) Semi-auto tactical shotgun" },
-              { id: "2", text: "Precision chassis rifle" },
+              { id: "1", text: "(Recommended) Staging cluster" },
+              { id: "2", text: "Production canary" },
             ],
           },
           {
@@ -689,21 +689,21 @@ test("buildCascadeAskQuestionPayload and desktop transcript preserve ask_questio
     },
   };
   const payload = buildCascadeAskQuestionPayload({
-    cascadeId: "be46c271",
+    cascadeId: "conv-ask-1",
     step,
     answers: {
-      "Which firearm archetype?": "Semi-auto tactical shotgun",
-      "Extra notes?": "FDE finish",
+      "Which deployment target?": "Staging cluster",
+      "Extra notes?": "Enable verbose logs",
     },
     cancelled: false,
   });
-  assert.equal(payload.cascadeId, "be46c271");
+  assert.equal(payload.cascadeId, "conv-ask-1");
   assert.equal(payload.interaction.trajectoryId, "traj-1");
   assert.equal(payload.interaction.stepIndex, 33);
   assert.equal(payload.interaction.askQuestion.cancelled, false);
   assert.deepEqual(payload.interaction.askQuestion.responses[0].selectedOptionIds, ["1"]);
   assert.equal(payload.interaction.askQuestion.responses[0].writeInResponse, "");
-  assert.equal(payload.interaction.askQuestion.responses[1].writeInResponse, "FDE finish");
+  assert.equal(payload.interaction.askQuestion.responses[1].writeInResponse, "Enable verbose logs");
   assert.equal(payload.interaction.askQuestion.responses[1].skipped, false);
 
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "cybr-desk-q-"));
@@ -725,7 +725,7 @@ test("buildCascadeAskQuestionPayload and desktop transcript preserve ask_questio
               questions: [{
                 question: "Pick one?",
                 is_multi_select: false,
-                options: ["(Recommended) Shotgun", "Rifle"],
+                options: ["(Recommended) Staging", "Canary"],
               }],
             },
           }],

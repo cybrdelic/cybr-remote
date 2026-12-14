@@ -20,9 +20,8 @@ if (-not $SkipNode) {
     Write-Host "=== 1/2 Node Bridge Tests ==="
     Push-Location $bridge
     try {
-        $rootTests = Get-ChildItem $bridge -Filter "*.test.mjs" | ForEach-Object Name
         $subTests = Get-ChildItem (Join-Path $bridge "test") -Filter "*.test.mjs" | ForEach-Object { Join-Path "test" $_.Name }
-        & node --test @rootTests @subTests
+        & node --test @subTests
         Assert-Exit "Node bridge tests"
     } finally {
         Pop-Location
@@ -31,11 +30,12 @@ if (-not $SkipNode) {
 
 if (-not $SkipJava) {
     Write-Host "=== 2/2 Java Unit Tests ==="
+    $buildRoot = if ($env:ANDROID_BUILD_ROOT) { $env:ANDROID_BUILD_ROOT } else { "C:\android-build" }
     $jdk = $null
     if ($env:JAVA_HOME -and (Test-Path (Join-Path $env:JAVA_HOME "bin\javac.exe"))) {
         $jdk = $env:JAVA_HOME
     } else {
-        $cand = Get-ChildItem "C:\android-build\jdk\*\bin\javac.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+        $cand = Get-ChildItem "$buildRoot\jdk\*\bin\javac.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($cand) { $jdk = $cand.Directory.Parent.FullName }
     }
     $javac = if ($jdk) { Join-Path $jdk "bin\javac.exe" } else { "javac" }
@@ -44,7 +44,7 @@ if (-not $SkipJava) {
     # Locate org.json implementation (either JSON-java source dir or json.jar)
     $orgJsonSrc = $null
     $orgJsonJar = $null
-    $dirCandidates = @($JsonJavaDir, $env:JSON_JAVA_DIR, (Join-Path $repo "build\orgjson"), "C:\android-build\orgjson") |
+    $dirCandidates = @($JsonJavaDir, $env:JSON_JAVA_DIR, (Join-Path $repo "build\orgjson"), (Join-Path $buildRoot "orgjson")) |
         Where-Object { $_ -and (Test-Path (Join-Path $_ "org\json\JSONObject.java")) }
     if ($dirCandidates) {
         $orgJsonSrc = @($dirCandidates)[0]

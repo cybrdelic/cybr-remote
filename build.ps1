@@ -4,10 +4,25 @@ param([switch]$Install)
 
 $ErrorActionPreference = "Stop"
 
-$app   = $PSScriptRoot
-$root  = "C:\android-build"
-$sdk   = "$root\sdk"
-$jdk   = (Get-ChildItem "$root\jdk\*\bin\javac.exe" | Select-Object -First 1).Directory.Parent.FullName
+$app  = $PSScriptRoot
+$root = if ($env:ANDROID_BUILD_ROOT) { $env:ANDROID_BUILD_ROOT } else { "C:\android-build" }
+$sdk  = @($env:ANDROID_SDK_ROOT, $env:ANDROID_HOME, "$root\sdk") |
+    Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+if (-not $sdk) { throw "Android SDK not found. Set ANDROID_SDK_ROOT or ANDROID_HOME." }
+
+$jdk = $null
+if ($env:JAVA_HOME -and (Test-Path (Join-Path $env:JAVA_HOME "bin\javac.exe"))) {
+    $jdk = $env:JAVA_HOME
+} else {
+    $cand = Get-ChildItem "$root\jdk\*\bin\javac.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($cand) { $jdk = $cand.Directory.Parent.FullName }
+}
+if (-not $jdk) {
+    $javacCmd = Get-Command javac -ErrorAction SilentlyContinue
+    if ($javacCmd) { $jdk = (Split-Path (Split-Path $javacCmd.Source -Parent) -Parent) }
+}
+if (-not $jdk) { throw "JDK 17+ not found. Set JAVA_HOME or add javac to PATH." }
+
 $bt    = "$sdk\build-tools\35.0.0"
 $plat  = "$sdk\platforms\android-35\android.jar"
 $env:JAVA_HOME = $jdk
@@ -96,11 +111,12 @@ Write-Host "6/7 zipalign"
 Assert-LastExit "zipalign"
 
 Write-Host "7/7 sign (debug keystore)"
-$ks = "$root\debug.keystore"
+$ksDir = if (Test-Path $root) { $root } else { $build }
+$ks = Join-Path $ksDir "debug.keystore"
 if (-not (Test-Path $ks)) {
     & $keytool -genkeypair -keystore $ks -alias androiddebugkey `
         -storepass android -keypass android -keyalg RSA -keysize 2048 `
-        -validity 10000 -dname "CN=cybrdelic, O=cybrdelic, C=US" | Out-Null
+        -validity 10000 -dname "CN=CybrRemote Debug, O=CybrRemote, C=US" | Out-Null
     Assert-LastExit "keytool"
 }
 & $apksigner sign --ks $ks --ks-pass pass:android --key-pass pass:android `

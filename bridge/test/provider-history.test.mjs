@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { ProviderHistory } from "./provider-history.mjs";
+import { ProviderHistory } from "../provider-history.mjs";
 
 const sessionId = "12345678-1234-1234-1234-123456789abc";
 const projectHash = "a".repeat(64);
@@ -92,8 +92,9 @@ test("actual bridge HTTP auth, unified list/transcript, and read-only boundary",
   const {transcripts} = await setup(t);
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(),"cybr-bridge-http-"));
 
-  for (const filename of (await fs.readdir(new URL(".",import.meta.url))).filter(x => x.endsWith(".mjs") && !x.endsWith(".test.mjs"))) {
-    await fs.copyFile(new URL(filename,import.meta.url),path.join(tmp,filename));
+  const bridgeDirUrl = new URL("../", import.meta.url);
+  for (const filename of (await fs.readdir(bridgeDirUrl)).filter(x => x.endsWith(".mjs") && !x.endsWith(".test.mjs"))) {
+    await fs.copyFile(new URL(filename, bridgeDirUrl), path.join(tmp, filename));
   }
   await fs.writeFile(path.join(tmp,"bridge-config.json"),JSON.stringify({token:"fixture",port:0,providerHistory:{transcripts}}));
   const bootstrap = `
@@ -128,7 +129,7 @@ rl.on("line",line=>{
 });
 `, {mode:0o700});
   const proc = spawn(process.execPath, ["--input-type=module","--eval",bootstrap], {
-    cwd:tmp, env:{...process.env,HOME:tmp,USERPROFILE:tmp,CYBR_CODEX_EXE:stub,ANTIGRAVITY_LS_ADDRESS:"",ANTIGRAVITY_CSRF_TOKEN:""}, stdio:["ignore","pipe","pipe"],
+    cwd:tmp, env:{...process.env,HOME:tmp,USERPROFILE:tmp,CYBR_CODEX_EXE:stub,CYBR_BRIDGE_DISABLE_WARMUP:"1",ANTIGRAVITY_LS_ADDRESS:"",ANTIGRAVITY_CSRF_TOKEN:""}, stdio:["ignore","pipe","pipe"],
   });
   t.after(async()=>{ if(proc.exitCode===null && proc.signalCode===null){const exited=once(proc,"exit");proc.kill();await exited;} await fs.rm(tmp,{force:true,recursive:true,maxRetries:4,retryDelay:100}); });
   let output = "";

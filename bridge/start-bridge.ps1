@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
 Supervised standalone launcher & service manager for Antigravity Native Bridge.
 

@@ -2,5 +2,6 @@
   "token": "replace-with-random-hex-token",
   "port": 4420,
   "lanHost": "192.168.1.100",
-  "tailscaleHost": "100.64.0.1"
+  "tailscaleHost": "100.64.0.1",
+  "tailscaleUrl": "https://your-host.tailnet.ts.net"
 }

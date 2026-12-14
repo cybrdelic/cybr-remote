@@ -127,7 +127,7 @@ final class ApiClient {
             || (!cleanDefTs.isEmpty() && !cleanDefTs.equals(syncedDefTs)
                 && (savedTs.equals(syncedDefTs)
                     || "http://100.64.0.1:4420".equals(savedTs)
-                    || "http://100.68.211.58:4420".equals(savedTs)));
+                    || (cleanDefTs.startsWith("https://") && savedTs.startsWith("http://100."))));
 
         this.lanUrl = migrateLan ? cleanDefLan : savedLan;
         this.tailscaleUrl = migrateTs ? cleanDefTs : savedTs;

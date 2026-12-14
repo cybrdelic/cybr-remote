@@ -8,8 +8,16 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$adb = "C:\android-build\sdk\platform-tools\adb.exe"
-if (-not (Test-Path $adb)) { throw "adb not found at $adb" }
+$adbCmd = Get-Command adb -ErrorAction SilentlyContinue
+$adbCandidates = @(
+    $(if ($adbCmd) { $adbCmd.Source }),
+    $(if ($env:ANDROID_SDK_ROOT) { Join-Path $env:ANDROID_SDK_ROOT "platform-tools\adb.exe" }),
+    $(if ($env:ANDROID_HOME) { Join-Path $env:ANDROID_HOME "platform-tools\adb.exe" }),
+    $(if ($env:ANDROID_BUILD_ROOT) { Join-Path $env:ANDROID_BUILD_ROOT "sdk\platform-tools\adb.exe" }),
+    "C:\android-build\sdk\platform-tools\adb.exe"
+)
+$adb = $adbCandidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+if (-not $adb) { throw "adb not found. Add platform-tools to PATH or set ANDROID_SDK_ROOT." }
 
 if (-not $Serial) {
     $lines = & $adb devices | Select-String "\tdevice$"

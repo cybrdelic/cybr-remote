@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { NativeProviderHistory, codexStdio } from "./native-provider-history.mjs";
+import { NativeProviderHistory, codexStdio } from "../native-provider-history.mjs";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 

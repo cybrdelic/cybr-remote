@@ -160,7 +160,7 @@ test("createProviderRegistry routes conversation IDs to matching adapter", async
   assert.equal(registry.forConversation("provider:native:claude:s1").kind, "claude");
   const acp = registry.forConversation("acp:1");
   assert.equal(acp.kind, "acp");
-  assert.equal(registry.forConversation("0d4026b4-8208-4f5a-b73e-e11e742ff8a9").kind, "gemini");
+  assert.equal(registry.forConversation("11111111-2222-3333-4444-555555555555").kind, "gemini");
   assert.equal(await acp.isReadyForQueue("acp:1"), true);
   await acp.stopTurn("acp:1");
   assert.ok(calls.some((c) => c[0] === "acp.cancelSession" && c[1] === "acp:1"));

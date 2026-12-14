@@ -331,8 +331,8 @@ test("detectClaudeExternalActivity detects open external tool_use vs finished tu
 test("git-workspace inspects diffs/commits, executes stage/unstage/commit, and blocks traversal", async () => {
   const ws = await fs.mkdtemp(path.join(os.tmpdir(), "cybr-git-"));
   await execFileAsync("git", ["-C", ws, "init"]);
-  await execFileAsync("git", ["-C", ws, "config", "user.email", "test@cybr.local"]);
-  await execFileAsync("git", ["-C", ws, "config", "user.name", "Cybr Test"]);
+  await execFileAsync("git", ["-C", ws, "config", "user.email", "test@example.com"]);
+  await execFileAsync("git", ["-C", ws, "config", "user.name", "Test User"]);
 
   const f1 = path.join(ws, "app.txt");
   await fs.writeFile(f1, "line1\nline2\n");
@@ -1108,10 +1108,10 @@ test("claudeRichItems and ClaudeManager hide task-notifications, bridge compact_
 test("Claude and Codex extract local markdown/bare MP4 videos into turn.media + gallery and pass CybrRemote inline media instructions", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "cybr-media-vid-"));
   try {
-    const subDir = path.join(dir, "cybr-geo", "demo_outputs");
+    const subDir = path.join(dir, "sample-project", "demo_outputs");
     await fs.mkdir(subDir, { recursive: true });
-    const mp4A = path.join(subDir, "pistol_reel.mp4");
-    const mp4B = path.join(subDir, "shotgun_reel.mp4");
+    const mp4A = path.join(subDir, "demo_clip_a.mp4");
+    const mp4B = path.join(subDir, "demo_clip_b.mp4");
     await fs.writeFile(mp4A, Buffer.from("fake-mp4-a"));
     await fs.writeFile(mp4B, Buffer.from("fake-mp4-b"));
 
@@ -1129,7 +1129,7 @@ test("Claude and Codex extract local markdown/bare MP4 videos into turn.media + 
           content: [
             {
               type: "text",
-              text: `Here are the reels:\n- [Pistol Reel](demo_outputs/pistol_reel.mp4)\n- Shot 2: \`${mp4B}\``,
+              text: `Here are the clips:\n- [Demo Clip](demo_outputs/demo_clip_a.mp4)\n- Shot 2: \`${mp4B}\``,
             },
           ],
         },
@@ -1142,7 +1142,7 @@ test("Claude and Codex extract local markdown/bare MP4 videos into turn.media + 
     assert.equal(rich.items[1].media[0].mimeType, "video/mp4");
     assert.match(rich.items[1].media[0].thumbUrlPath, /&thumb=1$/);
     assert.match(rich.items[1].media[0].urlPath, /&raw=1$/);
-    assert.equal(rich.items[1].media[1].name, "shotgun_reel.mp4");
+    assert.equal(rich.items[1].media[1].name, "demo_clip_b.mp4");
     assert.ok(rich.referencedPaths.includes(path.normalize(mp4A)));
     assert.ok(rich.referencedPaths.includes(path.normalize(mp4B)));
 
@@ -1186,7 +1186,7 @@ test("Claude and Codex extract local markdown/bare MP4 videos into turn.media + 
               status: "completed",
               items: [
                 { id: "u1", type: "userMessage", content: [{ type: "text", text: "output vids" }] },
-                { id: "a1", type: "agentMessage", text: `![Pistol](${mp4A})` },
+                { id: "a1", type: "agentMessage", text: `![Demo Clip](${mp4A})` },
               ],
             },
           ],

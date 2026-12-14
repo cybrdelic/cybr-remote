@@ -2139,7 +2139,10 @@ process.on("uncaughtException", (err) => {
 
 server.listen(config.port, "0.0.0.0", () => {
   console.log(`[${new Date().toISOString()}] Antigravity Native Bridge listening on http://0.0.0.0:${config.port} (mode=${BRIDGE_SESSION_MODE}, pid=${process.pid})`);
-  console.log(`LAN: http://${config.lanHost}:${config.port} | Tailscale: http://${config.tailscaleHost}:${config.port}`);
+  const tsDisplay = config.tailscaleUrl
+    ? config.tailscaleUrl
+    : (config.tailscaleHost ? `http://${config.tailscaleHost}:${config.port}` : "unconfigured");
+  console.log(`LAN: http://${config.lanHost}:${config.port} | Tailscale: ${tsDisplay}`);
   console.log(`LS connected: ${Boolean(lsEnv.lsAddress && lsEnv.csrfToken)}`);
   try {
     let lsWatchTimer = null;
@@ -2205,24 +2208,26 @@ server.listen(config.port, "0.0.0.0", () => {
   }, 15_000);
   lsDiscoveryInterval.unref?.();
 
-  setTimeout(async () => {
-    await rediscoverLiveLsEnv({ reason: "startup", force: true }).catch(() => null);
-    readChatFeed("desktop:active:25", () => callConversationService("ListConversations", { pageSize: 25, includeArchived: false }, AbortSignal.timeout(30000))).catch(() => {});
-    if (codexManager.isConfigured()) {
-      readChatFeed("codex:active", async () => {
-        const active = await codexManager.listThreads({ limit: 35, archived: false });
-        return { rows: active.rows, nextCursors: { codex: active.nextCursor || "" } };
-      }).catch(() => {});
-    }
-    if (claudeManager.isConfigured()) {
-      readChatFeed("claude:active", async () => {
-        const active = await claudeManager.listSessions({ limit: 45, archived: false });
-        return { rows: active.rows, nextCursors: { claude: active.nextCursor || "" } };
-      }).catch(() => {});
-    }
-    setTimeout(() => {
-      providerModels().catch(() => {});
-      refreshUsageMemoAsync().catch(() => {});
-    }, 300).unref?.();
-  }, 150).unref?.();
+  if (process.env.CYBR_BRIDGE_DISABLE_WARMUP !== "1") {
+    setTimeout(async () => {
+      await rediscoverLiveLsEnv({ reason: "startup", force: true }).catch(() => null);
+      readChatFeed("desktop:active:25", () => callConversationService("ListConversations", { pageSize: 25, includeArchived: false }, AbortSignal.timeout(30000))).catch(() => {});
+      if (codexManager.isConfigured()) {
+        readChatFeed("codex:active", async () => {
+          const active = await codexManager.listThreads({ limit: 35, archived: false });
+          return { rows: active.rows, nextCursors: { codex: active.nextCursor || "" } };
+        }).catch(() => {});
+      }
+      if (claudeManager.isConfigured()) {
+        readChatFeed("claude:active", async () => {
+          const active = await claudeManager.listSessions({ limit: 45, archived: false });
+          return { rows: active.rows, nextCursors: { claude: active.nextCursor || "" } };
+        }).catch(() => {});
+      }
+      setTimeout(() => {
+        providerModels().catch(() => {});
+        refreshUsageMemoAsync().catch(() => {});
+      }, 300).unref?.();
+    }, 150).unref?.();
+  }
 });

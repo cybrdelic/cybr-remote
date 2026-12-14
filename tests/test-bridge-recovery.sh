@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 android=src/com/cybrdelic/antigravity
-java com.sun.tools.javac.Main -d "$out" "$android"/{BridgeEndpointPolicy,ApiClient,Models,ProviderLimits}.java \
+java com.sun.tools.javac.Main -d "$out" "$android"/{BridgeEndpointPolicy,ApiClient,Models,ProviderLimits,UsagePercent}.java \
   "$json"/org/json/*.java $(find tests/android-stubs -name '*.java') tests/Bridge*Test.java
 java -cp "$out" com.cybrdelic.antigravity.BridgeEndpointPolicyTest
 java -cp "$out" com.cybrdelic.antigravity.BridgeRecoveryLoopbackTest
