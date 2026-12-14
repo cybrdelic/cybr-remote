@@ -17,7 +17,13 @@ build/
 # Live bridge / language-server tokens & machine-specific defaults
 bridge/bridge-config.json
 bridge/ls-env.json
+bridge/ls-env.json.*
+bridge/*.bak
 bridge/bridge.pid
+bridge/watchdog.json
+bridge/watchdog.lock
+bridge/handoff.req
+bridge/logs/
 res/values/bridge_defaults.xml
 
 # Node & OS artifacts

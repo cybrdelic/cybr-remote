@@ -1764,6 +1764,10 @@ export class CodexManager {
     };
   }
 
+  async createThread(opts = {}) {
+    return this.createSession(opts);
+  }
+
   async sendMessage(convId, { text = "", model = "", reasoningEffort = "", approvalMode = "", images = [], mode = "send" } = {}) {
     const rawId = await this.resolveRawId(convId);
     if (!rawId) throw Object.assign(new Error("Codex conversation not found"), { statusCode: 404 });

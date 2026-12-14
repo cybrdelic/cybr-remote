@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
 Supervised standalone launcher & service manager for Antigravity Native Bridge.
 
@@ -15,7 +15,8 @@ param(
     [switch]$Stop,
     [switch]$Restart,
     [switch]$InstallStartup,
-    [switch]$UninstallStartup
+    [switch]$UninstallStartup,
+    [ValidateSet('interactive')][string]$SessionMode = 'interactive'
 )
 
 $ErrorActionPreference = "Stop"
@@ -41,21 +42,75 @@ $serverJs = Join-Path $PSScriptRoot "server.mjs"
 $lsEnvPath = Join-Path $PSScriptRoot "ls-env.json"
 $pidFile = Join-Path $PSScriptRoot "bridge.pid"
 
+function Get-LiveAntigravityDaemonLs {
+    $daemonDir = Join-Path $env:USERPROFILE ".gemini\antigravity\daemon"
+    if (-not (Test-Path $daemonDir)) { return $null }
+    try {
+        $files = Get-ChildItem -Path $daemonDir -Filter "hub_*.json" -File -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending
+        foreach ($f in $files) {
+            try {
+                $raw = [System.IO.File]::ReadAllText($f.FullName, [System.Text.Encoding]::UTF8).TrimStart([char]0xFEFF)
+                $obj = $raw | ConvertFrom-Json
+                $httpPort = 0
+                if (-not [int]::TryParse([string]$obj.httpPort, [ref]$httpPort) -or $httpPort -lt 1 -or $httpPort -gt 65535) { continue }
+                $tok = [string]$obj.csrfToken
+                if ([string]::IsNullOrWhiteSpace($tok)) { continue }
+                $lsPid = 0
+                if (-not [int]::TryParse([string]$obj.pid, [ref]$lsPid) -or $lsPid -le 0) { continue }
+                $proc = Get-Process -Id $lsPid -ErrorAction SilentlyContinue
+                if (-not $proc -or $proc.ProcessName -notmatch 'language_server') { continue }
+                return @{
+                    lsAddress = "localhost:$httpPort"
+                    csrfToken = $tok.Trim()
+                    pid = $lsPid
+                    source = "daemon:$($f.Name)"
+                }
+            } catch {}
+        }
+    } catch {}
+    return $null
+}
+
 function Sync-LsEnvFromEnvironment {
+    $liveDaemon = Get-LiveAntigravityDaemonLs
     $addr = [string]$env:ANTIGRAVITY_LS_ADDRESS
     $tok = [string]$env:ANTIGRAVITY_CSRF_TOKEN
-    if ([string]::IsNullOrWhiteSpace($addr) -or [string]::IsNullOrWhiteSpace($tok)) { return $false }
+    $hasEnv = (-not [string]::IsNullOrWhiteSpace($addr)) -and (-not [string]::IsNullOrWhiteSpace($tok))
+
+    $chosen = $null
+    if ($hasEnv) {
+        $envPort = if ($addr -match '(?:^|:)(\d{1,5})$') { $Matches[1] } else { "" }
+        $daemonPort = if ($liveDaemon -and $liveDaemon.lsAddress -match '(?:^|:)(\d{1,5})$') { $Matches[1] } else { "" }
+        if (-not $liveDaemon -or ($envPort -and $envPort -eq $daemonPort)) {
+            $chosen = @{
+                lsAddress = $addr.Trim()
+                csrfToken = $tok.Trim()
+                pid = if ($liveDaemon) { $liveDaemon.pid } else { 0 }
+                source = if ($liveDaemon) { "env+daemon" } else { "env" }
+            }
+        }
+    }
+    if (-not $chosen -and $liveDaemon) {
+        $chosen = $liveDaemon
+    }
+    if (-not $chosen) { return $false }
+
     try {
         $existing = $null
         if (Test-Path $lsEnvPath) {
-            $existing = Get-Content $lsEnvPath -Raw | ConvertFrom-Json
+            $rawExisting = [System.IO.File]::ReadAllText($lsEnvPath, [System.Text.Encoding]::UTF8).TrimStart([char]0xFEFF)
+            $existing = $rawExisting | ConvertFrom-Json
         }
-        if ($existing -and $existing.lsAddress -eq $addr -and $existing.csrfToken -eq $tok) { return $false }
-        $payload = [ordered]@{
-            lsAddress = $addr
-            csrfToken = $tok
-            updatedAt = (Get-Date).ToUniversalTime().ToString("o")
-        } | ConvertTo-Json
+        if ($existing -and $existing.lsAddress -eq $chosen.lsAddress -and $existing.csrfToken -eq $chosen.csrfToken) { return $false }
+        $payloadObj = [ordered]@{
+            lsAddress = $chosen.lsAddress
+            csrfToken = $chosen.csrfToken
+        }
+        if ($chosen.pid -gt 0) { $payloadObj.pid = $chosen.pid }
+        if ($chosen.source) { $payloadObj.source = $chosen.source }
+        $payloadObj.updatedAt = (Get-Date).ToUniversalTime().ToString("o")
+        $payload = $payloadObj | ConvertTo-Json
         [System.IO.File]::WriteAllText($lsEnvPath, $payload, (New-Object System.Text.UTF8Encoding $false))
         return $true
     } catch {
@@ -209,7 +264,7 @@ $proc = $null
 try {
     while (-not $cleanExit) {
         Sync-LsEnvFromEnvironment | Out-Null
-        $proc = Start-Process -FilePath $nodeCmd.Source -ArgumentList "`"$serverJs`"" -WorkingDirectory $PSScriptRoot -NoNewWindow -PassThru
+        $proc = Start-Process -FilePath $nodeCmd.Source -ArgumentList "`"$serverJs`"" -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -PassThru
         Set-Content -Path $pidFile -Value $proc.Id -Encoding ASCII
         $startAt = Get-Date
         $proc.WaitForExit()

@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import path from "node:path";
 
 const MODEL_SLUG_ALIASES = new Map([
   ["gemini-4-neon-high", ["gemini 4 neon (high)"]],
@@ -49,64 +50,312 @@ export function resolveAgentApiCommand(
   return { command: "cmd.exe", prefixArgs: ["/c", targetPath], direct: false };
 }
 
+function stripBom(text) {
+  return String(text || "").replace(/^\uFEFF/, "");
+}
+
+function extractPortKey(lsAddress) {
+  const raw = String(lsAddress || "").trim();
+  if (!raw) return "";
+  const m = raw.match(/(?:^|:)(\d{1,5})$/);
+  if (!m) return "";
+  const port = Number(m[1]);
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? String(port) : "";
+}
+
+function safeStatMtimeMs(targetPath, { existsSync = fs.existsSync, statSync = fs.statSync } = {}) {
+  try {
+    if (targetPath && existsSync(targetPath)) {
+      return Math.round(statSync(targetPath).mtimeMs);
+    }
+  } catch {}
+  return -1;
+}
+
+export function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+
+export function listDaemonLsCandidates(
+  daemonDir,
+  {
+    existsSync = fs.existsSync,
+    readdirSync = fs.readdirSync,
+    statSync = fs.statSync,
+    readFileSync = fs.readFileSync,
+    isPidAliveFn = isPidAlive,
+  } = {},
+) {
+  if (!daemonDir) return [];
+  let entries;
+  try {
+    if (!existsSync(daemonDir)) return [];
+    entries = readdirSync(daemonDir);
+  } catch {
+    return [];
+  }
+
+  const candidates = [];
+  for (const entry of entries) {
+    const fileName = String(entry || "");
+    if (!fileName.toLowerCase().endsWith(".json")) continue;
+    const filePath = path.join(daemonDir, fileName);
+    try {
+      const parsed = JSON.parse(stripBom(readFileSync(filePath, "utf8")));
+      const httpPort = Number(parsed?.httpPort);
+      const csrfToken = String(parsed?.csrfToken || "").trim();
+      if (!Number.isInteger(httpPort) || httpPort < 1 || httpPort > 65535 || !csrfToken) continue;
+      const rawPid = Number(parsed?.pid);
+      const pid = Number.isInteger(rawPid) && rawPid > 0 ? rawPid : 0;
+      const rawHttpsPort = Number(parsed?.httpsPort);
+      const httpsPort = Number.isInteger(rawHttpsPort) && rawHttpsPort >= 1 && rawHttpsPort <= 65535 ? rawHttpsPort : 0;
+      const lsVersion = typeof parsed?.lsVersion === "string" ? parsed.lsVersion.trim() : "";
+      const isHub = /^hub_\d+\.json$/i.test(fileName);
+      const pidAlive = pid > 0 ? Boolean(isPidAliveFn(pid)) : false;
+      const mtimeMs = Math.round(statSync(filePath).mtimeMs);
+      candidates.push({
+        fileName,
+        filePath,
+        lsAddress: `localhost:${httpPort}`,
+        httpPort,
+        httpsPort,
+        pid,
+        lsVersion,
+        csrfToken,
+        isHub,
+        pidAlive,
+        mtimeMs,
+      });
+    } catch {}
+  }
+
+  candidates.sort((a, b) => {
+    if (a.pidAlive !== b.pidAlive) return a.pidAlive ? -1 : 1;
+    if (a.isHub !== b.isHub) return a.isHub ? -1 : 1;
+    if (a.mtimeMs !== b.mtimeMs) return b.mtimeMs - a.mtimeMs;
+    return a.fileName.localeCompare(b.fileName);
+  });
+
+  return candidates;
+}
+
+export function persistLsEnvFile(
+  lsEnvPath,
+  { lsAddress = "", csrfToken = "", pid = 0, source = "" } = {},
+  {
+    existsSync = fs.existsSync,
+    readFileSync = fs.readFileSync,
+    writeFileSync = fs.writeFileSync,
+    renameSync = fs.renameSync,
+    statSync = fs.statSync,
+  } = {},
+) {
+  const cleanAddr = String(lsAddress || "").trim();
+  const cleanToken = String(csrfToken || "").trim();
+  if (!lsEnvPath || !cleanAddr || !cleanToken) {
+    return { written: false, mtimeMs: -1 };
+  }
+
+  let currentMtimeMs = safeStatMtimeMs(lsEnvPath, { existsSync, statSync });
+  try {
+    if (existsSync(lsEnvPath)) {
+      const existing = JSON.parse(stripBom(readFileSync(lsEnvPath, "utf8")));
+      if (existing?.lsAddress === cleanAddr && existing?.csrfToken === cleanToken) {
+        return { written: false, mtimeMs: currentMtimeMs };
+      }
+    }
+  } catch {}
+
+  const payload = {
+    lsAddress: cleanAddr,
+    csrfToken: cleanToken,
+    ...(Number.isInteger(pid) && pid > 0 ? { pid } : {}),
+    ...(source ? { source: String(source) } : {}),
+    updatedAt: new Date().toISOString(),
+  };
+  const body = JSON.stringify(payload, null, 2);
+  const tmpPath = `${lsEnvPath}.${process.pid}.${Date.now()}.tmp`;
+
+  try {
+    writeFileSync(tmpPath, body, "utf8");
+    try {
+      renameSync(tmpPath, lsEnvPath);
+    } catch {
+      writeFileSync(lsEnvPath, body, "utf8");
+      try { fs.unlinkSync(tmpPath); } catch {}
+    }
+    currentMtimeMs = safeStatMtimeMs(lsEnvPath, { existsSync, statSync });
+    return { written: true, mtimeMs: currentMtimeMs };
+  } catch {
+    try { fs.unlinkSync(tmpPath); } catch {}
+    try {
+      writeFileSync(lsEnvPath, body, "utf8");
+      currentMtimeMs = safeStatMtimeMs(lsEnvPath, { existsSync, statSync });
+      return { written: true, mtimeMs: currentMtimeMs };
+    } catch {
+      return { written: false, mtimeMs: currentMtimeMs };
+    }
+  }
+}
+
+export async function probeLsCandidate(candidate, { fetchFn = fetch, timeoutMs = 1500 } = {}) {
+  const lsAddress = String(candidate?.lsAddress || "").trim();
+  const csrfToken = String(candidate?.csrfToken || "").trim();
+  if (!lsAddress || !csrfToken) return false;
+  const addr = lsAddress.replace(/^localhost:/i, "127.0.0.1:");
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.max(200, timeoutMs));
+  timer.unref?.();
+  try {
+    const res = await fetchFn(`http://${addr}/exa.language_server_pb.LanguageServerService/GetUserStatus`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Connect-Protocol-Version": "1",
+        "x-antigravity-csrf-token": csrfToken,
+        "x-codeium-csrf-token": csrfToken,
+      },
+      body: "{}",
+      signal: controller.signal,
+    });
+    return Boolean(res && res.ok);
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
- * Reads LS address/CSRF from process env or disk, reloading whenever ls-env.json updates on disk.
+ * Reads LS address/CSRF from process env, live daemon discovery, or disk,
+ * reloading whenever ls-env.json or daemonDir updates.
  */
 export function readLiveLsEnv(
   lsEnvPath,
   {
+    daemonDir = "",
     env = process.env,
     prevState = null,
     force = false,
     existsSync = fs.existsSync,
+    readdirSync = fs.readdirSync,
     statSync = fs.statSync,
     readFileSync = fs.readFileSync,
     writeFileSync = fs.writeFileSync,
+    renameSync = fs.renameSync,
+    isPidAliveFn = isPidAlive,
   } = {},
 ) {
-  const envAddr = env?.ANTIGRAVITY_LS_ADDRESS || "";
-  const envToken = env?.ANTIGRAVITY_CSRF_TOKEN || "";
+  const envAddr = String(env?.ANTIGRAVITY_LS_ADDRESS || "").trim();
+  const envToken = String(env?.ANTIGRAVITY_CSRF_TOKEN || "").trim();
 
-  let mtimeMs = -1;
-  try {
-    if (existsSync(lsEnvPath)) {
-      mtimeMs = Math.round(statSync(lsEnvPath).mtimeMs);
-    }
-  } catch {}
+  let mtimeMs = safeStatMtimeMs(lsEnvPath, { existsSync, statSync });
+  const daemonMtimeMs = daemonDir ? safeStatMtimeMs(daemonDir, { existsSync, statSync }) : -1;
 
-  // Initial load: seed ls-env.json from startup process env if provided
-  if (!prevState && envAddr && envToken) {
-    let seededMtime = mtimeMs;
-    try {
-      let existing = null;
-      if (existsSync(lsEnvPath)) {
-        existing = JSON.parse(String(readFileSync(lsEnvPath, "utf8") || "").replace(/^\uFEFF/, ""));
-      }
-      if (!existing || existing.lsAddress !== envAddr || existing.csrfToken !== envToken) {
-        writeFileSync(
-          lsEnvPath,
-          JSON.stringify({ lsAddress: envAddr, csrfToken: envToken, updatedAt: new Date().toISOString() }, null, 2),
-          "utf8",
-        );
-        seededMtime = Math.round(statSync(lsEnvPath).mtimeMs);
-      }
-    } catch {}
-    return { lsAddress: envAddr, csrfToken: envToken, mtimeMs: seededMtime, reloaded: false };
+  const prevPidDead = Boolean(daemonDir && prevState?.pid > 0 && !isPidAliveFn(prevState.pid));
+  const daemonDirChanged = Boolean(daemonDir && prevState && prevState.daemonMtimeMs !== daemonMtimeMs);
+
+  if (
+    !force
+    && prevState
+    && prevState.lsAddress
+    && prevState.csrfToken
+    && mtimeMs >= 0
+    && prevState.mtimeMs === mtimeMs
+    && !daemonDirChanged
+    && !prevPidDead
+  ) {
+    return { ...prevState, reloaded: false };
   }
 
-  if (!force && prevState && prevState.lsAddress && prevState.csrfToken && mtimeMs >= 0 && prevState.mtimeMs === mtimeMs) {
-    return { ...prevState, reloaded: false };
+  const liveCandidates = daemonDir
+    ? listDaemonLsCandidates(daemonDir, { existsSync, readdirSync, statSync, readFileSync, isPidAliveFn }).filter((c) => c.pidAlive)
+    : [];
+
+  // Initial load: seed ls-env.json from startup process env if provided and not stale vs live daemon
+  if (!prevState && envAddr && envToken) {
+    const matchedLive = liveCandidates.find((c) => extractPortKey(c.lsAddress) === extractPortKey(envAddr));
+    if (liveCandidates.length === 0 || matchedLive) {
+      const persisted = persistLsEnvFile(
+        lsEnvPath,
+        { lsAddress: envAddr, csrfToken: envToken, pid: matchedLive?.pid || 0, source: matchedLive ? "env+daemon" : "env" },
+        { existsSync, readFileSync, writeFileSync, renameSync, statSync },
+      );
+      if (persisted.mtimeMs >= 0) mtimeMs = persisted.mtimeMs;
+      return {
+        lsAddress: envAddr,
+        csrfToken: envToken,
+        pid: matchedLive?.pid || 0,
+        mtimeMs,
+        daemonMtimeMs,
+        reloaded: false,
+      };
+    }
+
+    const top = liveCandidates[0];
+    const persisted = persistLsEnvFile(
+      lsEnvPath,
+      { lsAddress: top.lsAddress, csrfToken: top.csrfToken, pid: top.pid, source: `daemon:${top.fileName}` },
+      { existsSync, readFileSync, writeFileSync, renameSync, statSync },
+    );
+    if (persisted.mtimeMs >= 0) mtimeMs = persisted.mtimeMs;
+    return {
+      lsAddress: top.lsAddress,
+      csrfToken: top.csrfToken,
+      pid: top.pid,
+      mtimeMs,
+      daemonMtimeMs,
+      reloaded: false,
+    };
   }
 
   let lsAddress = "";
   let csrfToken = "";
   try {
     if (existsSync(lsEnvPath)) {
-      const saved = JSON.parse(String(readFileSync(lsEnvPath, "utf8") || "").replace(/^\uFEFF/, ""));
-      lsAddress = saved?.lsAddress || "";
-      csrfToken = saved?.csrfToken || "";
+      const saved = JSON.parse(stripBom(readFileSync(lsEnvPath, "utf8")));
+      lsAddress = String(saved?.lsAddress || "").trim();
+      csrfToken = String(saved?.csrfToken || "").trim();
     }
   } catch {}
+
+  if (liveCandidates.length > 0) {
+    const matchedSaved = lsAddress
+      ? liveCandidates.find((c) => extractPortKey(c.lsAddress) === extractPortKey(lsAddress))
+      : null;
+    if (matchedSaved && csrfToken) {
+      return {
+        lsAddress,
+        csrfToken,
+        pid: matchedSaved.pid,
+        mtimeMs,
+        daemonMtimeMs,
+        reloaded: Boolean(prevState && (prevState.lsAddress !== lsAddress || prevState.csrfToken !== csrfToken)),
+      };
+    }
+
+    const top = liveCandidates[0];
+    const persisted = persistLsEnvFile(
+      lsEnvPath,
+      { lsAddress: top.lsAddress, csrfToken: top.csrfToken, pid: top.pid, source: `daemon:${top.fileName}` },
+      { existsSync, readFileSync, writeFileSync, renameSync, statSync },
+    );
+    if (persisted.mtimeMs >= 0) mtimeMs = persisted.mtimeMs;
+    return {
+      lsAddress: top.lsAddress,
+      csrfToken: top.csrfToken,
+      pid: top.pid,
+      mtimeMs,
+      daemonMtimeMs,
+      reloaded: Boolean(prevState && (prevState.lsAddress !== top.lsAddress || prevState.csrfToken !== top.csrfToken)),
+    };
+  }
 
   if (!lsAddress || !csrfToken) {
     lsAddress = lsAddress || envAddr;
@@ -116,8 +365,128 @@ export function readLiveLsEnv(
   return {
     lsAddress,
     csrfToken,
+    pid: 0,
     mtimeMs,
+    daemonMtimeMs,
     reloaded: Boolean(prevState && (prevState.lsAddress !== lsAddress || prevState.csrfToken !== csrfToken)),
+  };
+}
+
+export async function discoverLiveLsEnvAsync(
+  lsEnvPath,
+  {
+    daemonDir = "",
+    env = process.env,
+    prevState = null,
+    fetchFn = fetch,
+    probeTimeoutMs = 1500,
+    isPidAliveFn = isPidAlive,
+    existsSync = fs.existsSync,
+    readdirSync = fs.readdirSync,
+    statSync = fs.statSync,
+    readFileSync = fs.readFileSync,
+    writeFileSync = fs.writeFileSync,
+    renameSync = fs.renameSync,
+    nowMs = Date.now(),
+  } = {},
+) {
+  const candidates = [];
+  const seen = new Set();
+  const pushCandidate = (cand) => {
+    const lsAddress = String(cand?.lsAddress || "").trim();
+    const csrfToken = String(cand?.csrfToken || "").trim();
+    if (!lsAddress || !csrfToken) return;
+    const portKey = extractPortKey(lsAddress) || lsAddress.toLowerCase();
+    const key = `${portKey}|${csrfToken}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    candidates.push({
+      lsAddress,
+      csrfToken,
+      pid: Number.isInteger(cand?.pid) && cand.pid > 0 ? cand.pid : 0,
+      source: String(cand?.source || ""),
+    });
+  };
+
+  const allDaemon = daemonDir
+    ? listDaemonLsCandidates(daemonDir, { existsSync, readdirSync, statSync, readFileSync, isPidAliveFn })
+    : [];
+
+  for (const c of allDaemon) {
+    if (c.pidAlive) {
+      pushCandidate({ lsAddress: c.lsAddress, csrfToken: c.csrfToken, pid: c.pid, source: `daemon:${c.fileName}` });
+    }
+  }
+
+  let savedAddr = "";
+  let savedToken = "";
+  try {
+    if (lsEnvPath && existsSync(lsEnvPath)) {
+      const saved = JSON.parse(stripBom(readFileSync(lsEnvPath, "utf8")));
+      savedAddr = String(saved?.lsAddress || "").trim();
+      savedToken = String(saved?.csrfToken || "").trim();
+    }
+  } catch {}
+  if (savedAddr && savedToken) {
+    const matchedPid = allDaemon.find((c) => c.pidAlive && extractPortKey(c.lsAddress) === extractPortKey(savedAddr))?.pid || 0;
+    pushCandidate({ lsAddress: savedAddr, csrfToken: savedToken, pid: matchedPid, source: "ls-env" });
+  }
+
+  const envAddr = String(env?.ANTIGRAVITY_LS_ADDRESS || "").trim();
+  const envToken = String(env?.ANTIGRAVITY_CSRF_TOKEN || "").trim();
+  if (envAddr && envToken) {
+    const matchedPid = allDaemon.find((c) => c.pidAlive && extractPortKey(c.lsAddress) === extractPortKey(envAddr))?.pid || 0;
+    pushCandidate({ lsAddress: envAddr, csrfToken: envToken, pid: matchedPid, source: "env" });
+  }
+
+  const recentCutoffMs = nowMs - 10 * 60 * 1000;
+  let recentFallbackCount = 0;
+  for (const c of allDaemon) {
+    if (c.pidAlive) continue;
+    if (c.mtimeMs < recentCutoffMs) continue;
+    pushCandidate({ lsAddress: c.lsAddress, csrfToken: c.csrfToken, pid: c.pid, source: `daemon-recent:${c.fileName}` });
+    recentFallbackCount++;
+    if (recentFallbackCount >= 4) break;
+  }
+
+  const daemonMtimeMs = daemonDir ? safeStatMtimeMs(daemonDir, { existsSync, statSync }) : -1;
+
+  for (const cand of candidates) {
+    const ok = await probeLsCandidate(cand, { fetchFn, timeoutMs: probeTimeoutMs });
+    if (!ok) continue;
+
+    const persisted = persistLsEnvFile(
+      lsEnvPath,
+      { lsAddress: cand.lsAddress, csrfToken: cand.csrfToken, pid: cand.pid, source: cand.source },
+      { existsSync, readFileSync, writeFileSync, renameSync, statSync },
+    );
+    const mtimeMs = persisted.mtimeMs >= 0
+      ? persisted.mtimeMs
+      : safeStatMtimeMs(lsEnvPath, { existsSync, statSync });
+
+    return {
+      found: true,
+      reachable: true,
+      lsAddress: cand.lsAddress,
+      csrfToken: cand.csrfToken,
+      pid: cand.pid,
+      source: cand.source,
+      mtimeMs,
+      daemonMtimeMs,
+      reloaded: Boolean(prevState && (prevState.lsAddress !== cand.lsAddress || prevState.csrfToken !== cand.csrfToken)),
+    };
+  }
+
+  return {
+    found: false,
+    reachable: false,
+    lsAddress: prevState?.lsAddress || "",
+    csrfToken: prevState?.csrfToken || "",
+    pid: 0,
+    source: "",
+    mtimeMs: prevState?.mtimeMs ?? safeStatMtimeMs(lsEnvPath, { existsSync, statSync }),
+    daemonMtimeMs,
+    reloaded: false,
   };
 }
 

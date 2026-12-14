@@ -29,7 +29,9 @@ import {
   buildCascadeAskQuestionPayload,
   buildGeminiModelCandidates,
   buildModelPlaceholderMap,
+  discoverLiveLsEnvAsync,
   isLsConnectionError,
+  isPidAlive,
   normalizeDesktopConversation,
   readLiveLsEnv,
   resolveAgentApiCommand,
@@ -66,9 +68,13 @@ const readChatFeed = createChatFeedCache({
 const acpManager = new AcpManager({ onEvent: (ev) => handleBridgeEvent(ev) });
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HOME_DIR = os.homedir();
+const BRIDGE_STARTED_AT = new Date().toISOString();
+const HOST_BOOT_TIME = new Date(Date.now() - Math.round(os.uptime() * 1000)).toISOString();
+const BRIDGE_SESSION_MODE = String(process.env.CYBR_BRIDGE_SESSION_MODE || "interactive").trim() || "interactive";
 const CONFIG_PATH = path.join(__dirname, "bridge-config.json");
 const LS_ENV_PATH = path.join(__dirname, "ls-env.json");
 const BRAIN_ROOT = process.env.ANTIGRAVITY_BRAIN_ROOT || path.join(HOME_DIR, ".gemini", "antigravity", "brain");
+const DAEMON_DIR = process.env.ANTIGRAVITY_DAEMON_DIR || path.join(path.dirname(BRAIN_ROOT), "daemon");
 const localGeminiHistory = createLocalGeminiFeed({
   brainRoot: BRAIN_ROOT,
   annotationsRoot: path.join(path.dirname(BRAIN_ROOT), "annotations"),
@@ -125,6 +131,8 @@ function loadOrCreateConfig() {
 }
 
 let lsReachable = false;
+let lsDiscoveryInflight = null;
+let lastFailedLsDiscoveryAt = 0;
 const lsReloadHooks = [];
 
 function resetLsCachesOnReload() {
@@ -142,19 +150,89 @@ function resetLsCachesOnReload() {
   }
 }
 
-function getLiveLsEnv(force = false) {
-  const next = readLiveLsEnv(LS_ENV_PATH, { prevState: lsEnv, force });
-  lsEnv = { lsAddress: next.lsAddress, csrfToken: next.csrfToken, mtimeMs: next.mtimeMs };
-  if (next.reloaded) {
+function safeStatMtime(targetPath) {
+  try {
+    if (targetPath && fs.existsSync(targetPath)) {
+      return Math.round(fs.statSync(targetPath).mtimeMs);
+    }
+  } catch {}
+  return -1;
+}
+
+function applyLsEnvTransition(next, reason = "") {
+  const prevAddr = lsEnv?.lsAddress || "";
+  const prevTok = lsEnv?.csrfToken || "";
+  const nextAddr = next?.lsAddress || "";
+  const nextTok = next?.csrfToken || "";
+  const changed = Boolean(nextAddr !== prevAddr || nextTok !== prevTok);
+  lsEnv = {
+    lsAddress: nextAddr,
+    csrfToken: nextTok,
+    mtimeMs: typeof next?.mtimeMs === "number" ? next.mtimeMs : (lsEnv?.mtimeMs ?? -1),
+    daemonMtimeMs: typeof next?.daemonMtimeMs === "number" ? next.daemonMtimeMs : (lsEnv?.daemonMtimeMs ?? -1),
+    pid: Number.isInteger(next?.pid) ? next.pid : 0,
+  };
+  if (changed) {
     resetLsCachesOnReload();
+    if (nextAddr) {
+      console.log(`[bridge] Switched Antigravity LS -> ${nextAddr}${reason ? ` (${reason})` : ""}`);
+    }
     sseHub?.emit?.("conversations_dirty", { scope: "desktop" });
     sseHub?.emit?.("settings_dirty", { scope: "ls" });
   }
+  return changed;
+}
+
+function getLiveLsEnv(force = false) {
+  const next = readLiveLsEnv(LS_ENV_PATH, { prevState: lsEnv, force, daemonDir: DAEMON_DIR });
+  applyLsEnvTransition(next, "ls-env/daemon");
   return lsEnv;
 }
 
+async function rediscoverLiveLsEnv({ reason = "", force = false } = {}) {
+  if (lsDiscoveryInflight) return lsDiscoveryInflight;
+  const now = Date.now();
+  if (!force && lastFailedLsDiscoveryAt && now - lastFailedLsDiscoveryAt < 2000) {
+    return { ...lsEnv, reachable: lsReachable, changed: false };
+  }
+  lsDiscoveryInflight = (async () => {
+    try {
+      const res = await discoverLiveLsEnvAsync(LS_ENV_PATH, {
+        daemonDir: DAEMON_DIR,
+        prevState: lsEnv,
+      });
+      if (res.found) {
+        lastFailedLsDiscoveryAt = 0;
+        const wasReachable = lsReachable;
+        const changed = applyLsEnvTransition(res, reason || res.source);
+        lsReachable = true;
+        if (changed || !wasReachable) {
+          sseHub?.emit?.("conversations_dirty", { scope: "desktop" });
+          sseHub?.emit?.("settings_dirty", { scope: "ls" });
+          setTimeout(() => {
+            callConversationService("ListConversations", { pageSize: 25, includeArchived: false }, AbortSignal.timeout(15000)).catch(() => {});
+            providerModels().catch(() => {});
+            refreshUsageMemoAsync().catch(() => {});
+          }, 25).unref?.();
+        }
+        return { ...lsEnv, reachable: true, changed };
+      }
+      lsReachable = false;
+      lastFailedLsDiscoveryAt = Date.now();
+      return { ...lsEnv, reachable: false, changed: false };
+    } catch {
+      lsReachable = false;
+      lastFailedLsDiscoveryAt = Date.now();
+      return { ...lsEnv, reachable: false, changed: false };
+    } finally {
+      lsDiscoveryInflight = null;
+    }
+  })();
+  return lsDiscoveryInflight;
+}
+
 const config = loadOrCreateConfig();
-let lsEnv = readLiveLsEnv(LS_ENV_PATH);
+let lsEnv = readLiveLsEnv(LS_ENV_PATH, { daemonDir: DAEMON_DIR });
 const providerHistory = new ProviderHistory(config.providerHistory);
 const providerAnnotations = new ProviderAnnotations();
 const providerSettings = new ProviderSettingsStore();
@@ -449,8 +527,15 @@ const providerUsage = (codexManager.isConfigured() || claudeManager.isConfigured
           }
         },
         gemini: async () => {
-          const liveLs = await antigravityRead({ resolveEnv: () => getLiveLsEnv() });
+          let liveLs = await antigravityRead({ resolveEnv: () => getLiveLsEnv() });
           if (liveLs?.windows?.length) return liveLs;
+          if (["offline", "auth_required", "unsupported"].includes(liveLs?.status)) {
+            const rediscovered = await rediscoverLiveLsEnv({ reason: "usage_retry", force: true });
+            if (rediscovered?.reachable && rediscovered.lsAddress && rediscovered.csrfToken) {
+              liveLs = await antigravityRead({ lsAddress: rediscovered.lsAddress, csrfToken: rediscovered.csrfToken });
+              if (liveLs?.windows?.length) return liveLs;
+            }
+          }
           try { return await readUsageCapture("gemini"); } catch (e) {
             return {
               id: "gemini",
@@ -580,9 +665,14 @@ lsReloadHooks.push(() => {
 });
 
 async function postLsRpc(servicePath, body = {}, { signal = null, timeoutMs = 12000 } = {}) {
-  const curLs = getLiveLsEnv();
+  let curLs = getLiveLsEnv();
   if (!curLs.lsAddress || !curLs.csrfToken) {
-    throw new Error("ANTIGRAVITY_LS_ADDRESS or ANTIGRAVITY_CSRF_TOKEN is unavailable");
+    const discovered = await rediscoverLiveLsEnv({ reason: "rpc_missing", force: true });
+    if (discovered?.lsAddress && discovered?.csrfToken) {
+      curLs = discovered;
+    } else {
+      throw new Error("ANTIGRAVITY_LS_ADDRESS or ANTIGRAVITY_CSRF_TOKEN is unavailable");
+    }
   }
   const invoke = async (envObj) => {
     const addr = envObj.lsAddress.replace(/^localhost:/i, "127.0.0.1:");
@@ -616,8 +706,14 @@ async function postLsRpc(servicePath, body = {}, { signal = null, timeoutMs = 12
     if (!signal?.aborted && isLsConnectionError(err)) {
       const prevAddr = curLs.lsAddress;
       const prevTok = curLs.csrfToken;
-      const refreshed = getLiveLsEnv(true);
-      if (refreshed.lsAddress && refreshed.csrfToken && (refreshed.lsAddress !== prevAddr || refreshed.csrfToken !== prevTok)) {
+      const wasReachable = lsReachable;
+      const refreshed = await rediscoverLiveLsEnv({ reason: "rpc_retry", force: true });
+      if (
+        refreshed?.reachable
+        && refreshed.lsAddress
+        && refreshed.csrfToken
+        && (refreshed.lsAddress !== prevAddr || refreshed.csrfToken !== prevTok || !wasReachable)
+      ) {
         const retried = await invoke(refreshed);
         lsReachable = true;
         return retried;
@@ -633,9 +729,14 @@ async function callConversationService(method, body = {}, signal) {
 }
 
 async function runAgentApi(args) {
-  const curLs = getLiveLsEnv();
+  let curLs = getLiveLsEnv();
   if (!curLs.lsAddress || !curLs.csrfToken) {
-    throw new Error("ANTIGRAVITY_LS_ADDRESS or ANTIGRAVITY_CSRF_TOKEN is unavailable");
+    const discovered = await rediscoverLiveLsEnv({ reason: "agentapi_missing", force: true });
+    if (discovered?.lsAddress && discovered?.csrfToken) {
+      curLs = discovered;
+    } else {
+      throw new Error("ANTIGRAVITY_LS_ADDRESS or ANTIGRAVITY_CSRF_TOKEN is unavailable");
+    }
   }
   const target = resolveAgentApiCommand(AGENTAPI_BAT);
   if (!target) throw new Error("agentapi executable / wrapper not found on host");
@@ -657,8 +758,15 @@ async function runAgentApi(args) {
     ({ stdout, stderr } = await execWithEnv(curLs));
   } catch (err) {
     if (isLsConnectionError(err)) {
-      const refreshed = getLiveLsEnv(true);
-      if (refreshed.lsAddress && refreshed.csrfToken && (refreshed.lsAddress !== curLs.lsAddress || refreshed.csrfToken !== curLs.csrfToken)) {
+      const prevAddr = curLs.lsAddress;
+      const prevTok = curLs.csrfToken;
+      const refreshed = await rediscoverLiveLsEnv({ reason: "agentapi_retry", force: true });
+      if (
+        refreshed?.reachable
+        && refreshed.lsAddress
+        && refreshed.csrfToken
+        && (refreshed.lsAddress !== prevAddr || refreshed.csrfToken !== prevTok)
+      ) {
         ({ stdout, stderr } = await execWithEnv(refreshed));
       } else {
         throw err;
@@ -1338,7 +1446,7 @@ async function handleCreateConversation(req, res) {
       prompt: fullText,
       images: isCodex ? split.codexImages : split.claudeImages,
     };
-    const created = isCodex ? await mgr.createThread(opts) : await mgr.createSession(opts);
+    const created = await mgr.createSession(opts);
     readChatFeed.invalidate();
     sseHub.emit("conversations_dirty", { convId: created?.conversationId || created?.conversation?.id || "" });
     return sendJson(res, 200, created);
@@ -1428,7 +1536,7 @@ async function handleHandoff(req, res, id) {
     const resolvedEff = String(body.effort || providerSettings.resolveEffort(targetProvider) || "").trim();
     const resolvedAppr = normalizeApprovalMode(body.approvalMode, "") || providerSettings.resolveApprovalMode(targetProvider) || "ask";
     const opts = { cwd, model: targetModel, reasoningEffort: resolvedEff, approvalMode: resolvedAppr, prompt: handoffText, title: newTitle };
-    const created = targetProvider === "codex" ? await mgr.createThread(opts) : await mgr.createSession(opts);
+    const created = await mgr.createSession(opts);
     sseHub.emit("conversations_dirty", { convId: created.conversationId });
     return sendJson(res, 200, { ok: true, targetProvider, ...created });
   }
@@ -1518,7 +1626,26 @@ async function handleUsageAndModelRoute(req, res, url, pathname) {
   if (req.method === "POST" && pathname === "/api/usage/antigravity/claim-reset") {
     const body = await readJsonBody(req);
     try {
-      const claim = await claimAntigravityBankedReset({ resolveEnv: () => getLiveLsEnv(), resetId: body.resetId || "", project: body.project || "" });
+      let claim;
+      try {
+        claim = await claimAntigravityBankedReset({ resolveEnv: () => getLiveLsEnv(), resetId: body.resetId || "", project: body.project || "" });
+      } catch (err) {
+        if (isLsConnectionError(err) || err?.statusCode === 503) {
+          const rediscovered = await rediscoverLiveLsEnv({ reason: "claim_reset_retry", force: true });
+          if (rediscovered?.reachable && rediscovered.lsAddress && rediscovered.csrfToken) {
+            claim = await claimAntigravityBankedReset({
+              lsAddress: rediscovered.lsAddress,
+              csrfToken: rediscovered.csrfToken,
+              resetId: body.resetId || "",
+              project: body.project || "",
+            });
+          } else {
+            throw err;
+          }
+        } else {
+          throw err;
+        }
+      }
       sendJson(res, 200, { ok: true, claim, ...(await buildEnrichedProviderUsage()) });
     } catch (err) {
       sendJson(res, err?.statusCode || 400, { error: err?.message || "Failed to claim quota reset" });
@@ -1883,6 +2010,10 @@ const server = http.createServer(async (req, res) => {
         lsConnected: Boolean(curLs.lsAddress && curLs.csrfToken),
         lsReachable,
         pid: process.pid,
+        startedAt: BRIDGE_STARTED_AT,
+        uptimeSec: Math.floor(process.uptime()),
+        hostBootTime: HOST_BOOT_TIME,
+        sessionMode: BRIDGE_SESSION_MODE,
         codexEnabled: codexManager.isConfigured(), claudeEnabled: claudeManager.isConfigured(),
         claudeAuthMode: (process.env.ANTHROPIC_API_KEY && String(process.env.ANTHROPIC_API_KEY).trim()) ? "api_key" : "cli_session",
         codexRunningCount: codexRunning, claudeRunningCount: claudeRunning,
@@ -1979,36 +2110,103 @@ server.on("clientError", (err, socket) => {
   if (err?.code === "ECONNRESET" || !socket.writable) return;
   try { socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n"); } catch {}
 });
+server.on("error", (err) => {
+  console.error(`[${new Date().toISOString()}] [bridge server error] ${err?.code || ""} ${err?.message || err}`);
+  process.exit(1);
+});
+let shuttingDown = false;
+let lsEnvWatcher = null;
+let daemonWatcher = null;
+let lsDiscoveryInterval = null;
+function gracefulShutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`[${new Date().toISOString()}] [bridge] Received ${signal}, shutting down...`);
+  try { lsEnvWatcher?.close?.(); } catch {}
+  try { daemonWatcher?.close?.(); } catch {}
+  try { if (lsDiscoveryInterval) clearInterval(lsDiscoveryInterval); } catch {}
+  try { server.close(() => process.exit(0)); } catch { process.exit(0); }
+  setTimeout(() => process.exit(0), 3000).unref?.();
+}
+process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
+process.on("SIGINT", () => gracefulShutdown("SIGINT"));
 process.on("unhandledRejection", (reason) => {
-  console.error("[bridge unhandledRejection]", reason && reason.stack ? reason.stack : reason);
+  console.error(`[${new Date().toISOString()}] [bridge unhandledRejection]`, reason && reason.stack ? reason.stack : reason);
 });
 process.on("uncaughtException", (err) => {
-  console.error("[bridge uncaughtException]", err && err.stack ? err.stack : err);
+  console.error(`[${new Date().toISOString()}] [bridge uncaughtException]`, err && err.stack ? err.stack : err);
 });
 
 server.listen(config.port, "0.0.0.0", () => {
-  console.log(`Antigravity Native Bridge listening on http://0.0.0.0:${config.port}`);
+  console.log(`[${new Date().toISOString()}] Antigravity Native Bridge listening on http://0.0.0.0:${config.port} (mode=${BRIDGE_SESSION_MODE}, pid=${process.pid})`);
   console.log(`LAN: http://${config.lanHost}:${config.port} | Tailscale: http://${config.tailscaleHost}:${config.port}`);
   console.log(`LS connected: ${Boolean(lsEnv.lsAddress && lsEnv.csrfToken)}`);
   try {
     let lsWatchTimer = null;
-    fs.watch(__dirname, (_ev, filename) => {
+    lsEnvWatcher = fs.watch(__dirname, (_ev, filename) => {
       if (filename && String(filename) !== "ls-env.json") return;
       clearTimeout(lsWatchTimer);
       lsWatchTimer = setTimeout(() => {
+        const diskMtime = safeStatMtime(LS_ENV_PATH);
+        if (diskMtime >= 0 && diskMtime === lsEnv.mtimeMs) return;
         const prevAddr = lsEnv.lsAddress;
         const prevTok = lsEnv.csrfToken;
         const next = getLiveLsEnv(true);
         if (next.lsAddress && next.csrfToken && (next.lsAddress !== prevAddr || next.csrfToken !== prevTok)) {
           console.log(`[bridge] Reloaded LS credentials from ls-env.json (${next.lsAddress})`);
-          callConversationService("ListConversations", { pageSize: 25, includeArchived: false }, AbortSignal.timeout(10000)).catch(() => {});
-          providerModels().catch(() => {});
+          rediscoverLiveLsEnv({ reason: "ls_env_watch", force: true }).catch(() => {});
         }
       }, 100);
       lsWatchTimer.unref?.();
-    }).unref?.();
+    });
+    lsEnvWatcher.unref?.();
   } catch {}
-  setTimeout(() => {
+
+  function attachDaemonWatcher() {
+    if (daemonWatcher || !fs.existsSync(DAEMON_DIR)) return;
+    try {
+      let daemonWatchTimer = null;
+      let daemonRetryTimer = null;
+      daemonWatcher = fs.watch(DAEMON_DIR, (_ev, filename) => {
+        if (filename && !String(filename).toLowerCase().endsWith(".json")) return;
+        clearTimeout(daemonWatchTimer);
+        clearTimeout(daemonRetryTimer);
+        daemonWatchTimer = setTimeout(async () => {
+          const res = await rediscoverLiveLsEnv({ reason: "daemon_watch", force: true }).catch(() => null);
+          if (!res?.reachable && !shuttingDown) {
+            daemonRetryTimer = setTimeout(() => {
+              rediscoverLiveLsEnv({ reason: "daemon_watch_retry", force: true }).catch(() => {});
+            }, 1500);
+            daemonRetryTimer.unref?.();
+          }
+        }, 250);
+        daemonWatchTimer.unref?.();
+      });
+      daemonWatcher.on?.("error", () => {
+        try { daemonWatcher?.close?.(); } catch {}
+        daemonWatcher = null;
+      });
+      daemonWatcher.unref?.();
+    } catch {
+      daemonWatcher = null;
+    }
+  }
+  attachDaemonWatcher();
+
+  lsDiscoveryInterval = setInterval(() => {
+    if (!daemonWatcher && fs.existsSync(DAEMON_DIR)) {
+      attachDaemonWatcher();
+    }
+    const dirMtime = safeStatMtime(DAEMON_DIR);
+    const pidDead = Boolean(lsEnv.pid > 0 && !isPidAlive(lsEnv.pid));
+    if (!lsReachable || pidDead || (dirMtime >= 0 && dirMtime !== lsEnv.daemonMtimeMs)) {
+      rediscoverLiveLsEnv({ reason: pidDead ? "pid_exited" : "periodic" }).catch(() => {});
+    }
+  }, 15_000);
+  lsDiscoveryInterval.unref?.();
+
+  setTimeout(async () => {
+    await rediscoverLiveLsEnv({ reason: "startup", force: true }).catch(() => null);
     readChatFeed("desktop:active:25", () => callConversationService("ListConversations", { pageSize: 25, includeArchived: false }, AbortSignal.timeout(30000))).catch(() => {});
     if (codexManager.isConfigured()) {
       readChatFeed("codex:active", async () => {
