@@ -3,6 +3,17 @@
 Independent native Android remote companion (`com.cybrdelic.antigravity`) and local Node.js bridge daemon for monitoring, inspecting, and interacting with Google Antigravity™ sessions over LAN or Tailscale.
 
 <p align="center">
+  <a href="docs/media/CybrRemote-R2-Command.mp4">
+    <img src="docs/media/CybrRemote-R2-Command_preview.gif" alt="CybrRemote — Command Product Film" width="100%" />
+  </a>
+  <br />
+  <sub>
+    <b>CybrRemote &mdash; Command</b> &middot; 1080p 24fps with audio &mdash;
+    <a href="docs/media/CybrRemote-R2-Command.mp4">▶ Watch Full 1080p Video (MP4)</a>
+  </sub>
+</p>
+
+<p align="center">
   <a href="docs/media/trailer.mp4">
     <img src="docs/media/trailer_preview.gif" alt="CybrRemote for Antigravity Cinematic Reveal Trailer" width="100%" />
   </a>
@@ -68,7 +79,7 @@ Independent native Android remote companion (`com.cybrdelic.antigravity`) and lo
 - `src/com/cybrdelic/antigravity/` — Native Java Android client (`MainActivity`, `SheetsController`, `ApiClient`, `MarkdownRenderer`, `MediaViewer`, `UiWidgets`, AGSL shaders, springs, gestures, themes).
 - `bridge/` — Dependency-free Node.js HTTP/SSE bridge (`server.mjs`, `acp-manager.mjs`, `start-bridge.ps1`).
 - `res/`, `assets/`, `AndroidManifest.xml` — Android resources and Material icon font.
-- `docs/` — Curated device screenshots (`docs/screenshots/`) and cinematic reveal trailer (`docs/media/`).
+- `docs/` — Curated device screenshots (`docs/screenshots/`) and product videos (`docs/media/`).
 - `build.ps1` — Command-line APK build & signing script targeting Android SDK 35 (`minSdk 29`).
 
 ## Quick Start
