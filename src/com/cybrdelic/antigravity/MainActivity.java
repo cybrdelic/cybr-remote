@@ -304,11 +304,21 @@ public class MainActivity extends Activity implements SheetsController.Host {
     private FrameLayout homeScreen;
     private ScrollView homeScroll;
     private LiveBlurBackdropView homeTopBlur;
+    private final List<LiquidGlassLensView> homeLenses = new ArrayList<>();
+    private final List<LiquidGlassLensView> chatLenses = new ArrayList<>();
+    private LiquidGlassLensView homeSearchLens;
+    private LiquidGlassLensView homeSwitchLens;
     private LiquidGlassLensView homeQuickLens;
     private LiquidGlassLensView homeRefreshLens;
     private LinearLayout homeTopChrome;
+    private LinearLayout homeTopBar;
+    private LiquidGlassContainer homeFilterIsland;
+    private boolean homeFilterTucked = false;
+    private int homeScrollAccumDy = 0;
+    private View homeBottomFade;
     private LinearLayout homeBottomDock;
     private View homeDockActiveDot;
+    private Theme.HaloDotDrawable homeDockActiveHalo;
     private FrameLayout homeFabWrap;
     private ImageView homeFabProviderIcon;
     private FrameLayout homeRefreshOrb;
@@ -345,6 +355,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
     private LinearLayout chatBottomChrome;
     private LinearLayout chatHeaderRow;
     private View chatStatusDot;
+    private Theme.HaloDotDrawable chatStatusHalo;
     private TextView chatTitleTv;
     private TextView chatSubtitleTv;
     private LinearLayout chatFindBar;
@@ -522,6 +533,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
         if (savedFilter != null && !savedFilter.isEmpty()) listFilter = savedFilter;
 
         createdAtMs = android.os.SystemClock.elapsedRealtime();
+        Typography.ensureInit(this);
         theme = new Theme(themeId, accentId);
         applyKeepAwakeFlag();
         buildUi();
@@ -974,6 +986,8 @@ public class MainActivity extends Activity implements SheetsController.Host {
         lastHomeGrouped = false;
         homeScrollTouching = false;
         pendingHomeStructuralRender = false;
+        homeFilterTucked = false;
+        homeScrollAccumDy = 0;
         cachedQuestionView = null;
         lastPermSig = "";
         cachedPermView = null;
@@ -1040,6 +1054,15 @@ public class MainActivity extends Activity implements SheetsController.Host {
                 homeBottomDock.setLayoutParams(dockLp);
             }
         }
+        if (homeBottomFade != null && homeBottomFade.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams fLp = (FrameLayout.LayoutParams) homeBottomFade.getLayoutParams();
+            int targetH = insetBottom + dp(78);
+            if (fLp.height != targetH) {
+                fLp.height = targetH;
+                homeBottomFade.setLayoutParams(fLp);
+            }
+            homeBottomFade.setVisibility(imeVisible ? View.GONE : View.VISIBLE);
+        }
         if (homeUndoBanner != null && homeUndoBanner.getLayoutParams() instanceof FrameLayout.LayoutParams) {
             FrameLayout.LayoutParams uLp = (FrameLayout.LayoutParams) homeUndoBanner.getLayoutParams();
             int targetUndoBot = bot + dp(74);
@@ -1102,8 +1125,10 @@ public class MainActivity extends Activity implements SheetsController.Host {
         int topH = (homeTopChrome != null && homeTopChrome.getHeight() > 0)
             ? homeTopChrome.getHeight() : (insetTop + dp(96));
         int botH = (imeVisible ? imeBottom : insetBottom) + dp(82);
-        homeScroll.setPadding(0, topH + dp(6), 0, botH);
-        syncBlurHeight(homeTopBlur, topH + dp(24), -1);
+        homeScroll.setPadding(0, topH + dp(10), 0, botH);
+        int compactTopH = (homeTopBar != null && homeTopBar.getHeight() > 0)
+            ? (insetTop + homeTopBar.getHeight()) : (insetTop + dp(56));
+        syncBlurHeight(homeTopBlur, (homeFilterTucked ? compactTopH : topH) + dp(4), -1);
         if (homeRefreshOrb != null && homeRefreshOrb.getLayoutParams() instanceof FrameLayout.LayoutParams) {
             final FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) homeRefreshOrb.getLayoutParams();
             final int targetTop = Math.max(insetTop + dp(50), topH - dp(12));
@@ -1116,7 +1141,42 @@ public class MainActivity extends Activity implements SheetsController.Host {
                 });
             }
         }
-        if (homeQuickLens != null) homeQuickLens.requestRefresh();
+        for (LiquidGlassLensView l : homeLenses) {
+            if (l != null) l.requestRefresh();
+        }
+    }
+
+    private void setHomeFilterTucked(boolean tucked) {
+        if (homeFilterIsland == null) return;
+        if (tucked && (searchVisible || homeSelectMode || (homeScroll != null && homeScroll.getScrollY() < dp(24)))) {
+            return;
+        }
+        if (homeFilterTucked == tucked) return;
+        homeFilterTucked = tucked;
+        Spring.cancelAll(homeFilterIsland);
+        int topH = (homeTopChrome != null && homeTopChrome.getHeight() > 0)
+            ? homeTopChrome.getHeight() : (insetTop + dp(96));
+        int compactTopH = (homeTopBar != null && homeTopBar.getHeight() > 0)
+            ? (insetTop + homeTopBar.getHeight()) : (insetTop + dp(56));
+        if (tucked) {
+            homeFilterIsland.setClickable(false);
+            Spring.springTranslate(homeFilterIsland, 0f, -dp(20), 740f, 38f);
+            Spring.springScaleXY(homeFilterIsland, 0.96f, 0.88f, 740f, 38f);
+            Spring.springAlpha(homeFilterIsland, 0f, 760f, 40f, () -> {
+                if (homeFilterTucked && homeFilterIsland != null) {
+                    homeFilterIsland.setVisibility(View.INVISIBLE);
+                }
+            });
+            syncBlurHeight(homeTopBlur, compactTopH + dp(4), -1);
+        } else {
+            homeFilterIsland.setVisibility(View.VISIBLE);
+            homeFilterIsland.setClickable(true);
+            Spring.springTranslate(homeFilterIsland, 0f, 0f, 780f, 36f);
+            Spring.springScaleXY(homeFilterIsland, 1f, 1f, 780f, 36f);
+            Spring.springAlpha(homeFilterIsland, 1f, 780f, 38f, null);
+            syncBlurHeight(homeTopBlur, topH + dp(4), -1);
+            homeFilterIsland.getLens().requestRefresh();
+        }
     }
 
     private void syncChatScrollPadding() {
@@ -1129,6 +1189,9 @@ public class MainActivity extends Activity implements SheetsController.Host {
         chatScroll.setPadding(0, topH + dp(10), 0, botH + dp(14));
         syncBlurHeight(chatTopBlur, topH + dp(28), -1);
         syncBlurHeight(chatBottomBlur, Math.max(dp(40), botH - bot) + dp(16), bot);
+        for (LiquidGlassLensView l : chatLenses) {
+            if (l != null) l.requestRefresh();
+        }
         if (chatComposerLens != null) chatComposerLens.requestRefresh();
         if (chatScrollOrbLens != null) chatScrollOrbLens.requestRefresh();
         if (chatLiveDock != null && chatLiveDock.getLayoutParams() instanceof FrameLayout.LayoutParams) {
@@ -1266,8 +1329,28 @@ public class MainActivity extends Activity implements SheetsController.Host {
                 giBackdrop.setScrollParallax(scrollY);
             }
             if (!inChatScreen) {
+                int dy = scrollY - oldScrollY;
+                if (scrollY <= dp(20)) {
+                    homeScrollAccumDy = 0;
+                    if (homeFilterTucked) setHomeFilterTucked(false);
+                } else if (!searchVisible && !homeSelectMode) {
+                    if ((dy > 0 && homeScrollAccumDy < 0) || (dy < 0 && homeScrollAccumDy > 0)) {
+                        homeScrollAccumDy = dy;
+                    } else {
+                        homeScrollAccumDy += dy;
+                    }
+                    if (!homeFilterTucked && scrollY > dp(48) && homeScrollAccumDy > dp(28)) {
+                        homeScrollAccumDy = 0;
+                        setHomeFilterTucked(true);
+                    } else if (homeFilterTucked && homeScrollAccumDy < -dp(16)) {
+                        homeScrollAccumDy = 0;
+                        setHomeFilterTucked(false);
+                    }
+                }
                 if (homeTopBlur != null) homeTopBlur.notifyScrollMoved();
-                if (homeQuickLens != null) homeQuickLens.notifyScrollMoved();
+                for (LiquidGlassLensView l : homeLenses) {
+                    if (l != null) l.notifyScrollMoved();
+                }
             }
         });
         screen.addView(homeScroll, matchFrame());
@@ -1279,57 +1362,60 @@ public class MainActivity extends Activity implements SheetsController.Host {
         homeScroll.addView(homeListCol, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // Layer 2a: Seamless Edge-to-Edge Live GPU Blur Strip behind Home Top Bar
-        float initBlur = "subtle".equals(glassMode) ? 16f : 34f;
+        // Layer 2a: Soft Top Edge Atmospheric Blur Strip (so content glides & refracts under floating glass islands)
+        homeLenses.clear();
+        float initBlur = "subtle".equals(glassMode) ? 14f : 26f;
         float initLensBlur = "subtle".equals(glassMode) ? 8f : 14f;
+        int glassTint = Theme.withAlpha(theme.GLASS_SHEET, theme.lightMode ? 214 : 168);
+        int glassAccentTint = Theme.withAlpha(
+            Theme.blendColor(theme.GLASS_SHEET, theme.BLUE, theme.lightMode ? 0.08f : 0.14f),
+            theme.lightMode ? 222 : 182);
+
         homeTopBlur = new LiveBlurBackdropView(this);
         homeTopBlur.setBlurRadiusPx(initBlur);
         homeTopBlur.setSources(giBackdrop, homeScroll, true);
         screen.addView(homeTopBlur, new FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, insetTop + dp(122), Gravity.TOP));
+            ViewGroup.LayoutParams.MATCH_PARENT, insetTop + dp(126), Gravity.TOP));
 
-        // Layer 2b: Clean Borderless Top Header + Search + Sliding Filter Capsule over Live Blur
+        // Layer 2b: Transparent Floating Chrome Container holding iOS 26 Liquid Glass Header Islands + Filter Capsule
         homeTopChrome = new LinearLayout(this);
         homeTopChrome.setOrientation(LinearLayout.VERTICAL);
-        homeTopChrome.setBackground(GlassSurfaceDrawable.floatingBar(this, theme, true));
-        homeTopChrome.setElevation(dp(8));
+        homeTopChrome.setBackgroundColor(Color.TRANSPARENT);
+        homeTopChrome.setClipChildren(false);
+        homeTopChrome.setClipToPadding(false);
+        homeTopChrome.setElevation(0f);
         homeTopChrome.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             if ((b - t) != (ob - ot)) syncHomeScrollPadding();
         });
         screen.addView(homeTopChrome, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
 
-        // Clean borderless Top Bar (2-line Brand + Connection status stack so "LAN · N running" never truncates)
+        // Row 1: Two Floating Liquid Glass Islands ([Brand · Status] <---> [Credits | Settings])
         LinearLayout topBar = new LinearLayout(this);
+        homeTopBar = topBar;
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setPadding(dp(8), dp(4), dp(6), dp(4));
+        topBar.setClipChildren(false);
+        topBar.setPadding(dp(14), dp(6), dp(14), dp(8));
         attachHeaderDoubleTap(topBar, homeScroll);
         homeTopChrome.addView(topBar, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(54)));
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        ImageView logo = new ImageView(this);
-        logo.setImageDrawable(new AgIcons("brand", theme.INK).size(dp(20)));
-        logo.setContentDescription("Scroll to top");
-        logo.setClickable(true);
-        Spring.attachPressSpring(logo, 0.88f);
-        logo.setOnClickListener(v -> {
-            haptics.tick(v);
-            if (homeScroll != null) homeScroll.smoothScrollTo(0, 0);
-        });
-        LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(dp(20), dp(20));
-        lLp.leftMargin = dp(8);
-        topBar.addView(logo, lLp);
-
-        LinearLayout brandStack = new LinearLayout(this);
-        brandStack.setOrientation(LinearLayout.VERTICAL);
-        brandStack.setGravity(Gravity.CENTER_VERTICAL);
-        brandStack.setPadding(dp(2), dp(2), dp(4), dp(2));
-        brandStack.setClickable(true);
-        brandStack.setOnClickListener(v -> {
+        // Left Floating Liquid Glass Brand & Live Status Island
+        LiquidGlassContainer brandIsland = new LiquidGlassContainer(
+            this, giBackdrop, homeScroll, 99, initLensBlur, 15f, glassTint, theme.BLUE, theme.lightMode);
+        homeLenses.add(brandIsland.getLens());
+        brandIsland.setClickable(true);
+        attachGlassPressSpring(brandIsland, 0.96f, brandIsland.getLens());
+        brandIsland.setOnClickListener(v -> {
             haptics.tick(v);
             if ("Offline".equals(api.getActiveLabel()) || !listError.isEmpty()) {
                 reconnectBridgeNow(true);
+                return;
+            }
+            if (homeScroll != null && homeScroll.getScrollY() > dp(24)) {
+                setHomeFilterTucked(false);
+                homeScroll.smoothScrollTo(0, 0);
                 return;
             }
             List<Models.ConversationItem> runningNow = new ArrayList<>();
@@ -1344,45 +1430,73 @@ public class MainActivity extends Activity implements SheetsController.Host {
                 sheets.showSettingsSheet();
             }
         });
-        LinearLayout.LayoutParams bsLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        bsLp.leftMargin = dp(10);
-        topBar.addView(brandStack, bsLp);
 
-        TextView brand = UiWidgets.text(this, "CybrRemote", 16.5f, theme.INK, true);
+        LinearLayout brandInner = new LinearLayout(this);
+        brandInner.setOrientation(LinearLayout.HORIZONTAL);
+        brandInner.setGravity(Gravity.CENTER_VERTICAL);
+        brandInner.setPadding(dp(12), dp(7), dp(15), dp(7));
+        brandIsland.addView(brandInner, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        ImageView logo = new ImageView(this);
+        logo.setImageDrawable(new AgIcons("brand", theme.INK).size(dp(19)));
+        brandInner.addView(logo, new LinearLayout.LayoutParams(dp(19), dp(19)));
+
+        LinearLayout brandStack = new LinearLayout(this);
+        brandStack.setOrientation(LinearLayout.VERTICAL);
+        brandStack.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams bsLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bsLp.leftMargin = dp(9);
+        brandInner.addView(brandStack, bsLp);
+
+        TextView brand = UiWidgets.boldText(this, "CybrRemote", 15.5f, theme.INK);
+        Typography.styleDisplay(brand);
         brand.setSingleLine(true);
         brandStack.addView(brand);
 
         LinearLayout connRow = new LinearLayout(this);
         connRow.setOrientation(LinearLayout.HORIZONTAL);
         connRow.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams crRowLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        crRowLp.topMargin = dp(1);
-        brandStack.addView(connRow, crRowLp);
+        brandStack.addView(connRow);
 
         homeConnDot = new View(this);
         homeConnDot.setBackground(Theme.circle(theme.FAINT, Color.TRANSPARENT, 0));
-        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(dp(6), dp(6));
+        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(dp(5.5f), dp(5.5f));
         dLp.rightMargin = dp(5);
         connRow.addView(homeConnDot, dLp);
 
-        homeConnLabel = UiWidgets.text(this, "Connecting", 11.5f, theme.FAINT, false);
+        homeConnLabel = UiWidgets.text(this, "Connecting", 10.8f, theme.FAINT, false);
+        homeConnLabel.setFontFeatureSettings("tnum");
         homeConnLabel.setSingleLine(true);
         homeConnLabel.setEllipsize(TextUtils.TruncateAt.END);
+        homeConnLabel.setMaxWidth(dp(135));
         connRow.addView(homeConnLabel);
 
-        topBar.addView(UiWidgets.framelessIconBtn(this, theme, "search", theme.MUTED, 18, 44, "Search conversations", v -> {
-            haptics.tick(v);
-            toggleHomeSearch(!searchVisible);
-        }));
+        topBar.addView(brandIsland, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // Compact borderless AI Credits + Quota readout button
+        // Open breathing space between the two floating glass islands so content glides through!
+        topBar.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+
+        // Right Grouped Floating Liquid Glass Utility Island ([Credits | Settings])
+        LiquidGlassContainer utilIsland = new LiquidGlassContainer(
+            this, giBackdrop, homeScroll, 99, initLensBlur, 15f, glassTint, theme.BLUE, theme.lightMode);
+        homeLenses.add(utilIsland.getLens());
+
+        LinearLayout utilRow = new LinearLayout(this);
+        utilRow.setOrientation(LinearLayout.HORIZONTAL);
+        utilRow.setGravity(Gravity.CENTER_VERTICAL);
+        utilRow.setPadding(dp(4), dp(2), dp(4), dp(2));
+        utilIsland.addView(utilRow, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         LinearLayout quotaBtn = new LinearLayout(this);
         quotaBtn.setOrientation(LinearLayout.HORIZONTAL);
         quotaBtn.setGravity(Gravity.CENTER_VERTICAL);
-        quotaBtn.setMinimumHeight(dp(44));
-        quotaBtn.setPadding(dp(8), dp(8), dp(8), dp(8));
-        quotaBtn.setBackground(Theme.hoverBg(Color.TRANSPARENT, theme.SURFACE_HOVER, dp(99)));
+        quotaBtn.setMinimumHeight(dp(40));
+        quotaBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
+        quotaBtn.setBackground(Theme.hoverBg(Color.TRANSPARENT, Theme.withAlpha(theme.INK, 16), dp(99)));
         quotaBtn.setContentDescription("Usage and credits");
         quotaBtn.setClickable(true);
         Spring.attachPressSpring(quotaBtn, 0.92f);
@@ -1391,8 +1505,8 @@ public class MainActivity extends Activity implements SheetsController.Host {
             onOpenUsageSheet();
         });
         ImageView gIc = new ImageView(this);
-        gIc.setImageDrawable(new AgIcons("gauge", theme.MUTED).size(dp(17)));
-        quotaBtn.addView(gIc, new LinearLayout.LayoutParams(dp(17), dp(17)));
+        gIc.setImageDrawable(new AgIcons("gauge", theme.INK).size(dp(16)));
+        quotaBtn.addView(gIc, new LinearLayout.LayoutParams(dp(16), dp(16)));
         homeCreditBadgeTv = UiWidgets.text(this, lastCreditBadgeText, 11.5f,
             lastCreditBadgeColor != 0 ? lastCreditBadgeColor : theme.MUTED, true);
         homeCreditBadgeTv.setFontFeatureSettings("tnum");
@@ -1400,27 +1514,33 @@ public class MainActivity extends Activity implements SheetsController.Host {
         homeCreditBadgeTv.setVisibility(lastCreditBadgeText.isEmpty() ? View.GONE : View.VISIBLE);
         LinearLayout.LayoutParams crLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        crLp.leftMargin = dp(4);
+        crLp.leftMargin = dp(5);
         quotaBtn.addView(homeCreditBadgeTv, crLp);
-        topBar.addView(quotaBtn);
+        utilRow.addView(quotaBtn);
 
-        topBar.addView(UiWidgets.framelessIconBtn(this, theme, "settings", theme.MUTED, 18, 44, "Settings", v -> {
+        View uDiv = new View(this);
+        uDiv.setBackgroundColor(Theme.withAlpha(theme.INK, theme.lightMode ? 24 : 28));
+        utilRow.addView(uDiv, new LinearLayout.LayoutParams(Math.max(1, dp(0.8f)), dp(18)));
+
+        utilRow.addView(UiWidgets.framelessIconBtn(this, theme, "settings", theme.INK, 17, 40, "Settings", v -> {
             haptics.tick(v);
             sheets.showSettingsSheet();
         }));
+        topBar.addView(utilIsland, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // Expandable borderless recessed search bar inside blurred top chrome
+        // Expandable Floating Liquid Glass Search Capsule
         searchBarContainer = new LinearLayout(this);
         searchBarContainer.setOrientation(LinearLayout.HORIZONTAL);
         searchBarContainer.setGravity(Gravity.CENTER_VERTICAL);
-        searchBarContainer.setPadding(dp(12), 0, dp(6), 0);
-        searchBarContainer.setBackground(Theme.rect(theme.SURFACE, Color.TRANSPARENT, 0, dp(12)));
+        searchBarContainer.setPadding(dp(14), 0, dp(8), 0);
+        searchBarContainer.setBackground(GlassSurfaceDrawable.floatingComposer(this, theme, 99, false));
         searchBarContainer.setVisibility(searchVisible || !searchQuery.isEmpty() ? View.VISIBLE : View.GONE);
         LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(42));
         sbLp.leftMargin = dp(14);
         sbLp.rightMargin = dp(14);
-        sbLp.bottomMargin = dp(6);
+        sbLp.bottomMargin = dp(8);
         homeTopChrome.addView(searchBarContainer, sbLp);
 
         ImageView sIc = new ImageView(this);
@@ -1431,7 +1551,8 @@ public class MainActivity extends Activity implements SheetsController.Host {
         searchInput.setHint("Search titles, prompts, replies, or projects\u2026");
         searchInput.setHintTextColor(theme.FAINT);
         searchInput.setTextColor(theme.INK);
-        searchInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        searchInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.8f);
+        Typography.styleBody(searchInput);
         searchInput.setSingleLine(true);
         searchInput.setBackgroundColor(Color.TRANSPARENT);
         searchInput.setPadding(dp(10), 0, dp(6), 0);
@@ -1466,13 +1587,23 @@ public class MainActivity extends Activity implements SheetsController.Host {
         searchClearBtn.setVisibility(searchQuery.isEmpty() ? View.GONE : View.VISIBLE);
         searchBarContainer.addView(searchClearBtn);
 
-        // Scrollable Filter Strip with Sliding Liquid Glass Pill + Project Group Toggle
+        // Row 2: Floating Continuous Liquid Glass Filter Capsule ([All · Active · Gemini · Codex · Claude | sliders])
+        LiquidGlassContainer filterIsland = new LiquidGlassContainer(
+            this, giBackdrop, homeScroll, 99, initLensBlur, 15f, glassTint, theme.BLUE, theme.lightMode);
+        homeFilterIsland = filterIsland;
+        homeLenses.add(filterIsland.getLens());
+        LinearLayout.LayoutParams fiWrapLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(42));
+        fiWrapLp.leftMargin = dp(14);
+        fiWrapLp.rightMargin = dp(14);
+        fiWrapLp.bottomMargin = dp(6);
+        homeTopChrome.addView(filterIsland, fiWrapLp);
+
         LinearLayout stripBar = new LinearLayout(this);
         stripBar.setOrientation(LinearLayout.HORIZONTAL);
         stripBar.setGravity(Gravity.CENTER_VERTICAL);
-        stripBar.setPadding(dp(12), dp(2), dp(10), dp(6));
-        homeTopChrome.addView(stripBar, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(42)));
+        stripBar.setPadding(dp(4), dp(3), dp(4), dp(3));
+        filterIsland.addView(stripBar, matchFrame());
 
         filterScroll = new HorizontalScrollView(this);
         filterScroll.setHorizontalScrollBarEnabled(false);
@@ -1484,9 +1615,9 @@ public class MainActivity extends Activity implements SheetsController.Host {
         filterScroll.addView(tabsHost, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // Sliding Liquid Glass Capsule behind active tab
+        // Sliding borderless luminous inner lens behind active tab (zero double-rim inside outer glass shell)
         filterIndicator = new View(this);
-        filterIndicator.setBackground(GlassSurfaceDrawable.pill(this, theme, 99, true));
+        filterIndicator.setBackground(Theme.innerGlassLens(theme.lightMode, dp(99)));
         FrameLayout.LayoutParams fiLp = new FrameLayout.LayoutParams(
             dp(48), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.LEFT | Gravity.CENTER_VERTICAL);
         fiLp.topMargin = dp(2);
@@ -1625,48 +1756,59 @@ public class MainActivity extends Activity implements SheetsController.Host {
         undoLp.bottomMargin = insetBottom + dp(74);
         screen.addView(homeUndoBanner, undoLp);
 
-        // Layer 4: One-Handed Bottom Quick-Action Dock ([Search] [Active/Switch] [New Chat])
+        // Subtle edge-to-edge bottom fade beneath floating Liquid Glass dock & system nav bar
+        homeBottomFade = new View(this);
+        android.graphics.drawable.GradientDrawable fadeGd = new android.graphics.drawable.GradientDrawable(
+            android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+            new int[]{Color.TRANSPARENT, Theme.withAlpha(theme.BG, theme.lightMode ? 175 : 190), theme.BG});
+        homeBottomFade.setBackground(fadeGd);
+        screen.addView(homeBottomFade, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, insetBottom + dp(78), Gravity.BOTTOM));
+
+        // Layer 4: Balanced Apple iOS 26 Floating Liquid Glass Bottom Command Bar
         homeBottomDock = new LinearLayout(this);
         homeBottomDock.setOrientation(LinearLayout.HORIZONTAL);
         homeBottomDock.setGravity(Gravity.CENTER_VERTICAL);
         homeBottomDock.setClipChildren(false);
 
-        FrameLayout dockSearchBtn = new FrameLayout(this);
-        dockSearchBtn.setClickable(true);
-        dockSearchBtn.setContentDescription("Search conversations");
-        dockSearchBtn.setElevation(dp(8));
-        dockSearchBtn.setBackground(Theme.circle(
-            Theme.withAlpha(theme.SURFACE_HOVER, theme.lightMode ? 236 : 226),
-            theme.BORDER, Math.max(1, dp(1))));
-        Spring.attachPressSpring(dockSearchBtn, 0.90f);
-        ImageView dsIc = new ImageView(this);
-        dsIc.setImageDrawable(new AgIcons("search", theme.INK).size(dp(17)));
-        dockSearchBtn.addView(dsIc, new FrameLayout.LayoutParams(dp(17), dp(17), Gravity.CENTER));
-        dockSearchBtn.setOnClickListener(v -> {
+        // Left Grouped Floating Liquid Glass Capsule ([Search | Switch | Terminal])
+        LiquidGlassContainer leftToolsIsland = new LiquidGlassContainer(
+            this, giBackdrop, homeScroll, 99, initLensBlur, 16f, glassTint, theme.BLUE, theme.lightMode);
+        homeSearchLens = leftToolsIsland.getLens();
+        homeSwitchLens = null;
+        homeLenses.add(leftToolsIsland.getLens());
+
+        LinearLayout toolsRow = new LinearLayout(this);
+        toolsRow.setOrientation(LinearLayout.HORIZONTAL);
+        toolsRow.setGravity(Gravity.CENTER_VERTICAL);
+        toolsRow.setPadding(dp(5), dp(3), dp(5), dp(3));
+        leftToolsIsland.addView(toolsRow, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        toolsRow.addView(UiWidgets.framelessIconBtn(this, theme, "search", theme.INK, 17, 42, "Search conversations", v -> {
             haptics.tick(v);
             toggleHomeSearch(!searchVisible);
-        });
-        LinearLayout.LayoutParams dsLp = new LinearLayout.LayoutParams(dp(44), dp(44));
-        dsLp.rightMargin = dp(8);
-        homeBottomDock.addView(dockSearchBtn, dsLp);
+        }));
+
+        View dSep1 = new View(this);
+        dSep1.setBackgroundColor(Theme.withAlpha(theme.INK, theme.lightMode ? 22 : 26));
+        toolsRow.addView(dSep1, new LinearLayout.LayoutParams(Math.max(1, dp(0.8f)), dp(18)));
 
         FrameLayout dockSwitchBtn = new FrameLayout(this);
         dockSwitchBtn.setClickable(true);
         dockSwitchBtn.setContentDescription("Jump to active or switch conversation");
-        dockSwitchBtn.setElevation(dp(8));
-        dockSwitchBtn.setBackground(Theme.circle(
-            Theme.withAlpha(theme.SURFACE_HOVER, theme.lightMode ? 236 : 226),
-            theme.BORDER, Math.max(1, dp(1))));
+        dockSwitchBtn.setBackground(Theme.hoverBg(Color.TRANSPARENT, Theme.withAlpha(theme.INK, 16), dp(99)));
         Spring.attachPressSpring(dockSwitchBtn, 0.90f);
         ImageView swIc = new ImageView(this);
         swIc.setImageDrawable(new AgIcons("switch_arrows", theme.INK).size(dp(16)));
         dockSwitchBtn.addView(swIc, new FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER));
         homeDockActiveDot = new View(this);
-        homeDockActiveDot.setBackground(Theme.circle(theme.GREEN, Color.TRANSPARENT, 0));
+        homeDockActiveHalo = new Theme.HaloDotDrawable(theme.GREEN, true);
+        homeDockActiveDot.setBackground(homeDockActiveHalo);
         homeDockActiveDot.setVisibility(View.GONE);
-        FrameLayout.LayoutParams dadLp = new FrameLayout.LayoutParams(dp(7), dp(7), Gravity.TOP | Gravity.RIGHT);
-        dadLp.topMargin = dp(8);
-        dadLp.rightMargin = dp(8);
+        FrameLayout.LayoutParams dadLp = new FrameLayout.LayoutParams(dp(9), dp(9), Gravity.TOP | Gravity.RIGHT);
+        dadLp.topMargin = dp(7);
+        dadLp.rightMargin = dp(7);
         dockSwitchBtn.addView(homeDockActiveDot, dadLp);
         dockSwitchBtn.setOnClickListener(v -> {
             haptics.tick(v);
@@ -1680,33 +1822,41 @@ public class MainActivity extends Activity implements SheetsController.Host {
                 showThreadSwitcherDialog();
             }
         });
-        LinearLayout.LayoutParams swLp = new LinearLayout.LayoutParams(dp(44), dp(44));
-        swLp.rightMargin = dp(8);
-        homeBottomDock.addView(dockSwitchBtn, swLp);
+        toolsRow.addView(dockSwitchBtn, new LinearLayout.LayoutParams(dp(42), dp(42)));
 
-        // Primary Floating Liquid Glass New Chat Pill (tap = New Chat, long-press = Model Picker, swipe-up = Search)
-        homeFabWrap = new FrameLayout(this);
-        homeFabWrap.setElevation(dp(10));
-        homeFabWrap.setOutlineProvider(Theme.roundOutline(dp(24)));
-        homeFabWrap.setClipToOutline(true);
+        View dSep2 = new View(this);
+        dSep2.setBackgroundColor(Theme.withAlpha(theme.INK, theme.lightMode ? 22 : 26));
+        toolsRow.addView(dSep2, new LinearLayout.LayoutParams(Math.max(1, dp(0.8f)), dp(18)));
+
+        toolsRow.addView(UiWidgets.framelessIconBtn(this, theme, "terminal", theme.INK, 16, 42, "PC Terminal", v -> {
+            haptics.tick(v);
+            sheets.showTerminalSheet(selectedWorkspace);
+        }));
+
+        homeBottomDock.addView(leftToolsIsland, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // Open breathing center gap so the feed flows visibly between the two bottom glass islands
+        homeBottomDock.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+
+        // Right Primary Floating Liquid Glass New Chat Pill
+        LiquidGlassContainer fabIsland = new LiquidGlassContainer(
+            this, giBackdrop, homeScroll, 99, initLensBlur, 16f, glassAccentTint, theme.BLUE, theme.lightMode);
+        homeFabWrap = fabIsland;
+        homeQuickLens = fabIsland.getLens();
+        homeLenses.add(homeQuickLens);
         homeFabWrap.setClickable(true);
         homeFabWrap.setContentDescription("New chat (swipe up to search)");
-
-        homeQuickLens = new LiquidGlassLensView(this);
-        homeQuickLens.setSources(giBackdrop, homeScroll);
-        homeQuickLens.setOptics(24, 24, 24, 24, initLensBlur, 22f, 4.6f,
-            Theme.withAlpha(theme.GLASS_SHEET, theme.lightMode ? 204 : 158), theme.BLUE, theme.lightMode);
-        homeFabWrap.addView(homeQuickLens, matchFrame());
         GestureHelper.attachSwipeUpAction(homeFabWrap, homeQuickLens, haptics, () -> toggleHomeSearch(true));
 
         LinearLayout fabContent = new LinearLayout(this);
         fabContent.setOrientation(LinearLayout.HORIZONTAL);
         fabContent.setGravity(Gravity.CENTER_VERTICAL);
-        fabContent.setPadding(dp(15), dp(12), dp(17), dp(12));
+        fabContent.setPadding(dp(18), dp(14), dp(20), dp(14));
         homeFabProviderIcon = new ImageView(this);
         fabContent.addView(homeFabProviderIcon, new LinearLayout.LayoutParams(dp(15), dp(15)));
 
-        TextView fabTxt = UiWidgets.boldText(this, "New Chat", 13.5f, theme.INK);
+        TextView fabTxt = UiWidgets.boldText(this, "New Chat", 14f, theme.INK);
         LinearLayout.LayoutParams ftLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         ftLp.leftMargin = dp(8);
@@ -1728,9 +1878,10 @@ public class MainActivity extends Activity implements SheetsController.Host {
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         FrameLayout.LayoutParams dockLp = new FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM | Gravity.RIGHT);
-        dockLp.rightMargin = dp(14);
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM);
+        dockLp.leftMargin = dp(16);
+        dockLp.rightMargin = dp(16);
         dockLp.bottomMargin = insetBottom + dp(14);
         screen.addView(homeBottomDock, dockLp);
 
@@ -1792,6 +1943,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
 
     private void toggleHomeSearch(boolean show) {
         searchVisible = show;
+        if (show) setHomeFilterTucked(false);
         if (searchBarContainer != null) {
             FlipAnimator.animateVisibility(homeTopChrome != null ? homeTopChrome : homeScreen,
                 searchBarContainer, show, 0f, -dp(12), 0.96f);
@@ -1914,6 +2066,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
         LinearLayout childrenCol;
         View hairline;
         View statusDot;
+        Theme.HaloDotDrawable statusDotHalo;
         TextView titleTv;
         ImageView providerIcon;
         TextView stateTagTv;
@@ -1978,13 +2131,17 @@ public class MainActivity extends Activity implements SheetsController.Host {
 
     private void refreshHomeBlurs() {
         if (homeTopBlur != null) homeTopBlur.post(() -> { if (homeTopBlur != null) homeTopBlur.requestRefresh(); });
-        if (homeQuickLens != null) homeQuickLens.post(() -> { if (homeQuickLens != null) homeQuickLens.requestRefresh(); });
+        for (final LiquidGlassLensView l : homeLenses) {
+            if (l != null) l.post(() -> { if (l.isAttachedToWindow()) l.requestRefresh(); });
+        }
     }
 
     private void refreshChatBlurs() {
         if (chatTopBlur != null) chatTopBlur.post(() -> { if (chatTopBlur != null) chatTopBlur.requestRefresh(); });
         if (chatBottomBlur != null) chatBottomBlur.post(() -> { if (chatBottomBlur != null) chatBottomBlur.requestRefresh(); });
-        if (chatComposerLens != null) chatComposerLens.post(() -> { if (chatComposerLens != null) chatComposerLens.requestRefresh(); });
+        for (final LiquidGlassLensView l : chatLenses) {
+            if (l != null) l.post(() -> { if (l.isAttachedToWindow()) l.requestRefresh(); });
+        }
         if (chatScrollOrbLens != null) chatScrollOrbLens.post(() -> { if (chatScrollOrbLens != null) chatScrollOrbLens.requestRefresh(); });
     }
 
@@ -2212,7 +2369,12 @@ public class MainActivity extends Activity implements SheetsController.Host {
                 }
             }
             if (anyWait || anyRun) {
-                homeDockActiveDot.setBackground(Theme.circle(anyWait ? theme.AMBER : theme.GREEN, Color.TRANSPARENT, 0));
+                if (homeDockActiveHalo == null) {
+                    homeDockActiveHalo = new Theme.HaloDotDrawable(anyWait ? theme.AMBER : theme.GREEN, true);
+                    homeDockActiveDot.setBackground(homeDockActiveHalo);
+                } else {
+                    homeDockActiveHalo.setDotColor(anyWait ? theme.AMBER : theme.GREEN, true);
+                }
                 homeDockActiveDot.setVisibility(View.VISIBLE);
             } else {
                 homeDockActiveDot.setVisibility(View.GONE);
@@ -2424,8 +2586,8 @@ public class MainActivity extends Activity implements SheetsController.Host {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.HORIZONTAL);
         card.setGravity(Gravity.CENTER_VERTICAL);
-        card.setPadding(dp(13), dp(10), dp(10), dp(10));
-        card.setBackground(Theme.hoverBorderedBg(bg, theme.SURFACE_HOVER, border, Math.max(1, dp(1)), dp(14)));
+        card.setPadding(dp(14), dp(11), dp(11), dp(11));
+        card.setBackground(GlassSurfaceDrawable.floatingComposer(this, theme, 20, false));
         card.setClickable(true);
         Spring.attachPressSpring(card, 0.985f);
         FlipAnimator.tag(card, "home_attention");
@@ -2610,7 +2772,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
         h.titleTv = new TextView(this);
         h.titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
         h.titleTv.setTextColor(theme.INK);
-        h.titleTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        Typography.styleTitle(h.titleTv);
         h.titleTv.setSingleLine(true);
         h.titleTv.setEllipsize(TextUtils.TruncateAt.END);
         top.addView(h.titleTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -2651,9 +2813,11 @@ public class MainActivity extends Activity implements SheetsController.Host {
         subRow.addView(h.providerIcon, pvLp);
 
         h.statusDot = new View(this);
+        h.statusDotHalo = new Theme.HaloDotDrawable(theme.GREEN, false);
+        h.statusDot.setBackground(h.statusDotHalo);
         h.statusDot.setVisibility(View.GONE);
-        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(5), dp(5));
-        dotLp.rightMargin = dp(5);
+        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(11), dp(11));
+        dotLp.rightMargin = dp(4);
         subRow.addView(h.statusDot, dotLp);
 
         h.stateTagTv = UiWidgets.text(this, "", 12f, theme.FAINT, true);
@@ -2668,18 +2832,19 @@ public class MainActivity extends Activity implements SheetsController.Host {
         h.previewTv = new TextView(this);
         h.previewTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.8f);
         h.previewTv.setTextColor(theme.MUTED);
+        Typography.styleBody(h.previewTv);
         h.previewTv.setSingleLine(true);
         h.previewTv.setEllipsize(TextUtils.TruncateAt.END);
         subRow.addView(h.previewTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        // Optional Line 3: Compact Orchestrator Accordion Toggle Pill (crisp bordered pill with comfortable tap target)
+        // Slim inline translucent glass micro-chip for nested subagents / chats
         h.accordionToggle = new LinearLayout(this);
         h.accordionToggle.setOrientation(LinearLayout.HORIZONTAL);
         h.accordionToggle.setGravity(Gravity.CENTER_VERTICAL);
-        h.accordionToggle.setMinimumHeight(dp(30));
-        h.accordionToggle.setPadding(dp(11), dp(6), dp(10), dp(6));
-        h.accordionToggle.setBackground(Theme.hoverBorderedBg(theme.SURFACE, theme.SURFACE_HOVER,
-            theme.BORDER, Math.max(1, dp(1)), dp(99)));
+        h.accordionToggle.setMinimumHeight(dp(24));
+        h.accordionToggle.setPadding(dp(9), dp(3), dp(8), dp(3));
+        h.accordionToggle.setBackground(Theme.hoverBg(
+            Theme.withAlpha(theme.INK, theme.lightMode ? 11 : 15), theme.SURFACE_HOVER, dp(99)));
         h.accordionToggle.setContentDescription("Toggle nested subagents and spawned chats");
         h.accordionToggle.setClickable(true);
         h.accordionToggle.setVisibility(View.GONE);
@@ -2698,12 +2863,12 @@ public class MainActivity extends Activity implements SheetsController.Host {
         });
 
         h.accordionIcon = new ImageView(this);
-        h.accordionIcon.setImageDrawable(new AgIcons("subagent", theme.BLUE_TEXT).size(dp(13)));
-        LinearLayout.LayoutParams aiLp = new LinearLayout.LayoutParams(dp(13), dp(13));
-        aiLp.rightMargin = dp(6);
+        h.accordionIcon.setImageDrawable(new AgIcons("subagent", theme.BLUE_TEXT).size(dp(12)));
+        LinearLayout.LayoutParams aiLp = new LinearLayout.LayoutParams(dp(12), dp(12));
+        aiLp.rightMargin = dp(5);
         h.accordionToggle.addView(h.accordionIcon, aiLp);
 
-        h.accordionLabelTv = UiWidgets.text(this, "", 11.5f, theme.INK, true);
+        h.accordionLabelTv = UiWidgets.text(this, "", 11.4f, theme.MUTED, true);
         h.accordionLabelTv.setSingleLine(true);
         h.accordionToggle.addView(h.accordionLabelTv);
 
@@ -2716,14 +2881,14 @@ public class MainActivity extends Activity implements SheetsController.Host {
         h.accordionToggle.addView(h.accordionLiveTv, alLp);
 
         h.accordionChevron = new ImageView(this);
-        h.accordionChevron.setImageDrawable(new AgIcons("chevron_right", theme.MUTED).size(dp(13)));
-        LinearLayout.LayoutParams acLp = new LinearLayout.LayoutParams(dp(13), dp(13));
-        acLp.leftMargin = dp(5);
+        h.accordionChevron.setImageDrawable(new AgIcons("chevron_right", theme.FAINT).size(dp(12)));
+        LinearLayout.LayoutParams acLp = new LinearLayout.LayoutParams(dp(12), dp(12));
+        acLp.leftMargin = dp(4);
         h.accordionToggle.addView(h.accordionChevron, acLp);
 
         LinearLayout.LayoutParams atLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        atLp.topMargin = dp(8);
+        atLp.topMargin = dp(6);
         row.addView(h.accordionToggle, atLp);
 
         rowWrap.addView(row, new FrameLayout.LayoutParams(
@@ -2814,8 +2979,15 @@ public class MainActivity extends Activity implements SheetsController.Host {
             boolean unreadDone = unreadFinishedIds.contains(c.id);
 
             if (running || waiting || stopping || stopped || unreadDone) {
-                int dotCol = waiting ? theme.BLUE : (running ? theme.GREEN : (stopped ? theme.STOPPED : (unreadDone ? theme.BLUE : theme.AMBER)));
-                h.statusDot.setBackground(Theme.circle(dotCol, Color.TRANSPARENT, 0));
+                int dotCol = waiting ? (c.statusLabel != null && c.statusLabel.contains("Approval") ? theme.AMBER : theme.BLUE)
+                    : (running ? theme.GREEN : (stopped ? theme.STOPPED : (unreadDone ? theme.BLUE : theme.AMBER)));
+                boolean breathe = running || waiting || stopping;
+                if (h.statusDotHalo == null) {
+                    h.statusDotHalo = new Theme.HaloDotDrawable(dotCol, breathe);
+                    h.statusDot.setBackground(h.statusDotHalo);
+                } else {
+                    h.statusDotHalo.setDotColor(dotCol, breathe);
+                }
                 h.statusDot.setVisibility(View.VISIBLE);
             } else {
                 h.statusDot.setVisibility(View.GONE);
@@ -2936,15 +3108,17 @@ public class MainActivity extends Activity implements SheetsController.Host {
 
         if (h.accordionToggle != null) {
             h.accordionToggle.setVisibility(View.VISIBLE);
-            int pillBg = effectiveLiveCount > 0 ? theme.GREEN_BG
-                : (waitChildCount > 0 ? theme.BLUE_SUBTLE : theme.SURFACE);
-            int pillBorder = effectiveLiveCount > 0 ? Theme.withAlpha(theme.GREEN, 120)
-                : (waitChildCount > 0 ? Theme.withAlpha(theme.BLUE, 120) : theme.BORDER);
+            int pillBg = effectiveLiveCount > 0 ? Theme.withAlpha(theme.GREEN, theme.lightMode ? 24 : 28)
+                : (waitChildCount > 0 ? Theme.withAlpha(theme.BLUE, theme.lightMode ? 24 : 28)
+                : Theme.withAlpha(theme.INK, theme.lightMode ? 11 : 15));
+            int pillBorder = effectiveLiveCount > 0 ? Theme.withAlpha(theme.GREEN, 68)
+                : (waitChildCount > 0 ? Theme.withAlpha(theme.BLUE, 72) : Color.TRANSPARENT);
             int icTint = effectiveLiveCount > 0 ? theme.GREEN : theme.BLUE_TEXT;
-            h.accordionToggle.setBackground(Theme.hoverBorderedBg(pillBg, theme.SURFACE_HOVER,
-                pillBorder, Math.max(1, dp(1)), dp(99)));
+            h.accordionToggle.setBackground(pillBorder != Color.TRANSPARENT
+                ? Theme.hoverBorderedBg(pillBg, theme.SURFACE_HOVER, pillBorder, Math.max(1, dp(0.75f)), dp(99))
+                : Theme.hoverBg(pillBg, theme.SURFACE_HOVER, dp(99)));
             if (h.accordionIcon != null) {
-                h.accordionIcon.setImageDrawable(new AgIcons("subagent", icTint).size(dp(13)));
+                h.accordionIcon.setImageDrawable(new AgIcons("subagent", icTint).size(dp(12)));
             }
             int showSubs = extraSubs.isEmpty() ? effectiveSubCount : extraSubs.size();
             String countLabel;
@@ -2962,7 +3136,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
             }
             if (h.accordionLabelTv != null) {
                 h.accordionLabelTv.setText(countLabel);
-                h.accordionLabelTv.setTextColor(effectiveLiveCount > 0 ? theme.INK : (waitChildCount > 0 ? theme.BLUE_TEXT : theme.INK));
+                h.accordionLabelTv.setTextColor(effectiveLiveCount > 0 ? theme.INK : (waitChildCount > 0 ? theme.BLUE_TEXT : theme.MUTED));
             }
             if (h.accordionLiveTv != null) {
                 if (effectiveLiveCount > 0) {
@@ -3064,7 +3238,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
         tLp.rightMargin = dp(6);
         top.addView(tagTv, tLp);
 
-        String displayT = child.displayTitle();
+        String displayT = Models.shortenInlinePaths(child.displayTitle());
         if (!parentTitle.isEmpty() && displayT.length() > parentTitle.length() + 2
                 && displayT.toLowerCase(Locale.US).startsWith(parentTitle.toLowerCase(Locale.US))) {
             String trimmed = displayT.substring(parentTitle.length()).replaceFirst("^[\\s\u00b7\\-:]+", "").trim();
@@ -3220,7 +3394,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
         }
         if (subFocus != null && !subFocus.trim().isEmpty()) {
             if (subLine.length() > 0) subLine.append(" \u00b7 ");
-            subLine.append(subFocus.trim().replaceAll("\\s+", " "));
+            subLine.append(Models.shortenInlinePaths(subFocus.trim().replaceAll("\\s+", " ")));
         }
         if (subLine.length() > 0) {
             TextView fTv = UiWidgets.text(this, subLine.toString(), 11.2f, running ? theme.INK : theme.MUTED, false);
@@ -3260,57 +3434,64 @@ public class MainActivity extends Activity implements SheetsController.Host {
         chatScroll.addView(chatStreamCol, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // Layer 2a: Seamless Edge-to-Edge Live GPU Blur Strip behind Chat Top Header
-        float initBlur = "subtle".equals(glassMode) ? 16f : 34f;
+        // Layer 2a: Soft Top Edge Blur Strip behind Floating iOS 26 Chat Header Islands
+        chatLenses.clear();
+        float initBlur = "subtle".equals(glassMode) ? 14f : 26f;
         float initLensBlur = "subtle".equals(glassMode) ? 8f : 14f;
+        int chatGlassTint = Theme.withAlpha(theme.GLASS_SHEET, theme.lightMode ? 218 : 172);
         chatTopBlur = new LiveBlurBackdropView(this);
         chatTopBlur.setBlurRadiusPx(initBlur);
         chatTopBlur.setSources(giBackdrop, chatScroll, true);
         screen.addView(chatTopBlur, new FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, insetTop + dp(82), Gravity.TOP));
+            ViewGroup.LayoutParams.MATCH_PARENT, insetTop + dp(78), Gravity.TOP));
 
-        // Layer 2b: Clean Borderless Top Header over Live Blur + Context Hairline Track
+        // Layer 2b: Transparent Floating Chrome holding iOS 26 Chat Header Islands ((<-) [Title · Model] (Overview))
         chatTopChrome = new LinearLayout(this);
         chatTopChrome.setOrientation(LinearLayout.VERTICAL);
-        chatTopChrome.setBackground(GlassSurfaceDrawable.floatingBar(this, theme, true));
-        chatTopChrome.setElevation(dp(8));
+        chatTopChrome.setBackgroundColor(Color.TRANSPARENT);
+        chatTopChrome.setClipChildren(false);
+        chatTopChrome.setClipToPadding(false);
+        chatTopChrome.setElevation(0f);
         chatTopChrome.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             if ((b - t) != (ob - ot)) syncChatScrollPadding();
         });
         screen.addView(chatTopChrome, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
 
-        // Clean borderless Chat Header (NO pills in top bar; pure blur + crisp typography)
         chatHeaderRow = new LinearLayout(this);
         LinearLayout hdr = chatHeaderRow;
         hdr.setOrientation(LinearLayout.HORIZONTAL);
         hdr.setGravity(Gravity.CENTER_VERTICAL);
-        hdr.setPadding(dp(6), dp(4), dp(6), dp(6));
+        hdr.setClipChildren(false);
+        hdr.setPadding(dp(12), dp(6), dp(12), dp(6));
         attachHeaderDoubleTap(hdr, chatScroll);
         chatTopChrome.addView(hdr, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        hdr.addView(UiWidgets.framelessIconBtn(this, theme, "back", theme.INK, 19, 44, "Back to conversations", v -> {
+        // Left Floating Liquid Glass Back Orb
+        LiquidGlassContainer backOrb = new LiquidGlassContainer(
+            this, giBackdrop, chatScroll, 99, initLensBlur, 15f, chatGlassTint, theme.BLUE, theme.lightMode);
+        chatLenses.add(backOrb.getLens());
+        backOrb.setClickable(true);
+        backOrb.setContentDescription("Back to conversations");
+        attachGlassPressSpring(backOrb, 0.90f, backOrb.getLens());
+        ImageView bkIc = new ImageView(this);
+        bkIc.setImageDrawable(new AgIcons("back", theme.INK).size(dp(18)));
+        backOrb.addView(bkIc, new FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER));
+        backOrb.setOnClickListener(v -> {
             haptics.tick(v);
             closeChatToHome();
-        }));
+        });
+        hdr.addView(backOrb, new LinearLayout.LayoutParams(dp(44), dp(44)));
 
-        chatStatusDot = new View(this);
-        chatStatusDot.setBackground(Theme.circle(theme.GREEN, Color.TRANSPARENT, 0));
-        chatStatusDot.setVisibility(View.GONE);
-        LinearLayout.LayoutParams sdLp = new LinearLayout.LayoutParams(dp(6), dp(6));
-        sdLp.leftMargin = dp(2);
-        sdLp.rightMargin = dp(7);
-        hdr.addView(chatStatusDot, sdLp);
-
-        LinearLayout titleStack = new LinearLayout(this);
-        titleStack.setOrientation(LinearLayout.VERTICAL);
-        titleStack.setGravity(Gravity.CENTER_VERTICAL);
-        titleStack.setPadding(dp(4), dp(4), dp(6), dp(4));
-        titleStack.setBackground(Theme.hoverBg(Color.TRANSPARENT, theme.SURFACE_HOVER, dp(10)));
-        titleStack.setClickable(true);
-        titleStack.setContentDescription("Conversation details and actions");
-        titleStack.setOnClickListener(v -> {
+        // Center Floating Liquid Glass Title & Status Capsule
+        LiquidGlassContainer titleIsland = new LiquidGlassContainer(
+            this, giBackdrop, chatScroll, 99, initLensBlur, 15f, chatGlassTint, theme.BLUE, theme.lightMode);
+        chatLenses.add(titleIsland.getLens());
+        titleIsland.setClickable(true);
+        titleIsland.setContentDescription("Conversation details and actions");
+        attachGlassPressSpring(titleIsland, 0.97f, titleIsland.getLens());
+        titleIsland.setOnClickListener(v -> {
             if (activeTranscript != null && activeTranscript.conversation != null) {
                 haptics.tick(v);
                 sheets.showManageConversationSheet(activeTranscript.conversation);
@@ -3319,26 +3500,69 @@ public class MainActivity extends Activity implements SheetsController.Host {
                 onOpenUsageSheet();
             }
         });
-        titleStack.setOnLongClickListener(v -> {
+        titleIsland.setOnLongClickListener(v -> {
             haptics.confirm(v);
             showThreadSwitcherDialog();
             return true;
         });
-        chatTitleTv = UiWidgets.text(this, "New Conversation", 15.5f, theme.INK, true);
+
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        titleRow.setMinimumHeight(dp(44));
+        titleRow.setPadding(dp(14), dp(5), dp(14), dp(5));
+        titleIsland.addView(titleRow, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        chatStatusDot = new View(this);
+        chatStatusHalo = new Theme.HaloDotDrawable(theme.GREEN, true);
+        chatStatusDot.setBackground(chatStatusHalo);
+        chatStatusDot.setVisibility(View.GONE);
+        LinearLayout.LayoutParams sdLp = new LinearLayout.LayoutParams(dp(12), dp(12));
+        sdLp.rightMargin = dp(6);
+        titleRow.addView(chatStatusDot, sdLp);
+
+        LinearLayout titleStack = new LinearLayout(this);
+        titleStack.setOrientation(LinearLayout.VERTICAL);
+        titleStack.setGravity(Gravity.CENTER_VERTICAL);
+        chatTitleTv = UiWidgets.boldText(this, "New Conversation", 14.5f, theme.INK);
         chatTitleTv.setSingleLine(true);
         chatTitleTv.setEllipsize(TextUtils.TruncateAt.END);
         titleStack.addView(chatTitleTv);
 
-        chatSubtitleTv = UiWidgets.text(this, "", 11.5f, theme.MUTED, false);
+        chatSubtitleTv = UiWidgets.text(this, "", 10.8f, theme.MUTED, false);
         chatSubtitleTv.setFontFeatureSettings("tnum");
         chatSubtitleTv.setSingleLine(true);
         chatSubtitleTv.setEllipsize(TextUtils.TruncateAt.END);
-        chatSubtitleTv.setPadding(0, dp(2), 0, 0);
+        chatSubtitleTv.setPadding(0, dp(1), 0, 0);
         chatSubtitleTv.setVisibility(View.GONE);
         titleStack.addView(chatSubtitleTv);
-        hdr.addView(titleStack, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        titleRow.addView(titleStack, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        chatOverviewBtn = UiWidgets.framelessIconBtn(this, theme, "overview", theme.MUTED, 18, 44, "Conversation overview", v -> {
+        LinearLayout.LayoutParams tiLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tiLp.leftMargin = dp(8);
+        tiLp.rightMargin = dp(8);
+        hdr.addView(titleIsland, tiLp);
+
+        // Right Floating Liquid Glass Overview Orb
+        LiquidGlassContainer overviewOrb = new LiquidGlassContainer(
+            this, giBackdrop, chatScroll, 99, initLensBlur, 15f, chatGlassTint, theme.BLUE, theme.lightMode);
+        chatLenses.add(overviewOrb.getLens());
+        chatOverviewBtn = overviewOrb;
+        overviewOrb.setClickable(true);
+        overviewOrb.setContentDescription("Conversation overview");
+        attachGlassPressSpring(overviewOrb, 0.90f, overviewOrb.getLens());
+        ImageView ovIc = new ImageView(this);
+        ovIc.setImageDrawable(new AgIcons("overview", theme.INK).size(dp(17)));
+        overviewOrb.addView(ovIc, new FrameLayout.LayoutParams(dp(17), dp(17), Gravity.CENTER));
+        chatOverviewDot = new View(this);
+        chatOverviewDot.setBackground(Theme.circle(theme.BLUE, Color.TRANSPARENT, 0));
+        chatOverviewDot.setVisibility(View.GONE);
+        FrameLayout.LayoutParams odLp = new FrameLayout.LayoutParams(dp(6), dp(6), Gravity.TOP | Gravity.RIGHT);
+        odLp.topMargin = dp(9);
+        odLp.rightMargin = dp(9);
+        overviewOrb.addView(chatOverviewDot, odLp);
+        overviewOrb.setOnClickListener(v -> {
             haptics.tick(v);
             if (activeTranscript != null) {
                 sheets.showOverviewPanel(activeTranscript);
@@ -3346,14 +3570,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
                 onOpenUsageSheet();
             }
         });
-        chatOverviewDot = new View(this);
-        chatOverviewDot.setBackground(Theme.circle(theme.BLUE, Color.TRANSPARENT, 0));
-        chatOverviewDot.setVisibility(View.GONE);
-        FrameLayout.LayoutParams odLp = new FrameLayout.LayoutParams(dp(5), dp(5), Gravity.TOP | Gravity.RIGHT);
-        odLp.topMargin = dp(9);
-        odLp.rightMargin = dp(9);
-        chatOverviewBtn.addView(chatOverviewDot, odLp);
-        hdr.addView(chatOverviewBtn);
+        hdr.addView(overviewOrb, new LinearLayout.LayoutParams(dp(44), dp(44)));
 
         // Inline Find-in-Chat search bar under header (borderless recessed surface)
         chatFindBar = new LinearLayout(this);
@@ -3364,8 +3581,8 @@ public class MainActivity extends Activity implements SheetsController.Host {
         LinearLayout findWrap = new LinearLayout(this);
         findWrap.setOrientation(LinearLayout.HORIZONTAL);
         findWrap.setGravity(Gravity.CENTER_VERTICAL);
-        findWrap.setPadding(dp(10), dp(5), dp(8), dp(5));
-        findWrap.setBackground(Theme.rect(theme.SURFACE, Color.TRANSPARENT, 0, dp(10)));
+        findWrap.setPadding(dp(12), dp(5), dp(8), dp(5));
+        findWrap.setBackground(GlassSurfaceDrawable.floatingComposer(this, theme, 99, false));
         chatFindInput = new EditText(this);
         chatFindInput.setHint("Find in conversation\u2026");
         chatFindInput.setHintTextColor(theme.FAINT);
@@ -3448,12 +3665,17 @@ public class MainActivity extends Activity implements SheetsController.Host {
         offlineReplayBanner.addView(retryNowBtn);
         chatTopChrome.addView(offlineReplayBanner);
 
-        // Flush edge-to-edge Liquid Glass Progress Line / Context Hairline (non-interactive indicator)
+        // Delicate centered progress hairline tucked beneath the Floating Title Island
         chatCtxBarHost = new FrameLayout(this);
+        chatCtxBarHost.setOutlineProvider(Theme.roundOutline(dp(2)));
+        chatCtxBarHost.setClipToOutline(true);
         chatHeaderProgressLine = new UiWidgets.HeaderProgressLine(this, theme);
         chatCtxBarHost.addView(chatHeaderProgressLine, matchFrame());
-        chatTopChrome.addView(chatCtxBarHost, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, Math.max(2, dp(2f))));
+        LinearLayout.LayoutParams ctxLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, Math.max(2, dp(2f)));
+        ctxLp.leftMargin = dp(68);
+        ctxLp.rightMargin = dp(68);
+        chatTopChrome.addView(chatCtxBarHost, ctxLp);
         refreshChatContextBar(0.0, false);
 
         // Layer 2c: Floating Live Activity Dock (shown beneath top bar when working AND user scrolled up)
@@ -3550,7 +3772,9 @@ public class MainActivity extends Activity implements SheetsController.Host {
             if (inChatScreen) {
                 if (chatTopBlur != null) chatTopBlur.notifyScrollMoved();
                 if (chatBottomBlur != null) chatBottomBlur.notifyScrollMoved();
-                if (chatComposerLens != null) chatComposerLens.notifyScrollMoved();
+                for (LiquidGlassLensView l : chatLenses) {
+                    if (l != null) l.notifyScrollMoved();
+                }
                 if (chatScrollOrbLens != null) chatScrollOrbLens.notifyScrollMoved();
             }
             if (openConvId == null || chatStreamCol == null) {
@@ -3583,11 +3807,13 @@ public class MainActivity extends Activity implements SheetsController.Host {
         screen.addView(chatBottomBlur, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, insetBottom + dp(126), Gravity.BOTTOM));
 
-        // Layer 4b: Floating Bottom Liquid Glass Chrome (Autocomplete, Checklist, Project, Attachments, Composer Capsule)
+        // Layer 4b: Transparent Floating Bottom Container (messages scroll & refract freely around the Composer Island)
         chatBottomChrome = new LinearLayout(this);
         chatBottomChrome.setOrientation(LinearLayout.VERTICAL);
-        chatBottomChrome.setBackground(GlassSurfaceDrawable.floatingBar(this, theme, false));
-        chatBottomChrome.setElevation(dp(10));
+        chatBottomChrome.setBackgroundColor(Color.TRANSPARENT);
+        chatBottomChrome.setClipChildren(false);
+        chatBottomChrome.setClipToPadding(false);
+        chatBottomChrome.setElevation(0f);
         chatBottomChrome.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             if ((b - t) != (ob - ot)) syncChatScrollPadding();
         });
@@ -3701,21 +3927,16 @@ public class MainActivity extends Activity implements SheetsController.Host {
         chatBottomChrome.addView(attachStripScroll, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // Floating Refracting Liquid Glass Composer Capsule
-        FrameLayout chatComposerWrap = new FrameLayout(this);
-        chatComposerWrap.setElevation(dp(8));
-        chatComposerWrap.setOutlineProvider(Theme.roundOutline(dp(16)));
-        chatComposerWrap.setClipToOutline(true);
-
-        chatComposerLens = new LiquidGlassLensView(this);
-        chatComposerLens.setSources(giBackdrop, chatScroll);
-        chatComposerLens.setOptics(16, 16, 16, 16, initLensBlur, 22f, 4.6f,
-            Theme.withAlpha(theme.GLASS_SHEET, theme.lightMode ? 190 : 142), theme.BLUE, theme.lightMode);
-        chatComposerWrap.addView(chatComposerLens, matchFrame());
+        // Floating iOS 26 Refracting Liquid Glass Composer Island
+        LiquidGlassContainer chatComposerWrap = new LiquidGlassContainer(
+            this, giBackdrop, chatScroll, 26, initLensBlur, 16f,
+            Theme.withAlpha(theme.GLASS_SHEET, theme.lightMode ? 228 : 176), theme.BLUE, theme.lightMode);
+        chatComposerLens = chatComposerWrap.getLens();
+        chatLenses.add(chatComposerLens);
 
         composerCard = new LinearLayout(this);
         composerCard.setOrientation(LinearLayout.VERTICAL);
-        composerCard.setPadding(dp(14), dp(10), dp(10), dp(8));
+        composerCard.setPadding(dp(16), dp(12), dp(11), dp(9));
         composerCard.setBackgroundColor(Color.TRANSPARENT);
         chatComposerWrap.addView(composerCard, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -3730,7 +3951,8 @@ public class MainActivity extends Activity implements SheetsController.Host {
         chatInput = new EditText(this);
         chatInput.setHintTextColor(theme.FAINT);
         chatInput.setTextColor(theme.INK);
-        chatInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        chatInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.8f);
+        Typography.styleBody(chatInput);
         chatInput.setMaxLines(5);
         chatInput.setBackgroundColor(Color.TRANSPARENT);
         chatInput.setPadding(dp(2), dp(2), dp(4), dp(8));
@@ -4540,10 +4762,13 @@ public class MainActivity extends Activity implements SheetsController.Host {
         }
         if (homeScreen != null && homeScreen.getVisibility() == View.VISIBLE) {
             Spring.springTranslate(homeScreen, -dp(24), 0f, 780f, 38f);
+            Spring.springScale(homeScreen, 0.96f, 780f, 38f);
             Spring.springAlpha(homeScreen, 0f, 820f, 38f, () -> {
                 if (screenTransGen == gen && inChatScreen && homeScreen != null) {
                     homeScreen.setVisibility(View.GONE);
                     homeScreen.setTranslationX(0f);
+                    homeScreen.setScaleX(1f);
+                    homeScreen.setScaleY(1f);
                     homeScreen.setAlpha(1f);
                 }
             });
@@ -4561,9 +4786,12 @@ public class MainActivity extends Activity implements SheetsController.Host {
             if (!alreadyPeeking) {
                 homeScreen.setAlpha(0f);
                 homeScreen.setTranslationX(-dp(22));
+                homeScreen.setScaleX(0.96f);
+                homeScreen.setScaleY(0.96f);
             }
             Spring.springAlpha(homeScreen, 1f, 760f, 36f, null);
             Spring.springTranslate(homeScreen, 0f, 0f, 780f, 36f);
+            Spring.springScale(homeScreen, 1f, 780f, 36f);
             refreshHomeBlurs();
         }
         if (chatScreen != null && chatScreen.getVisibility() == View.VISIBLE) {
@@ -4630,11 +4858,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
         if (chatTitleTv != null) chatTitleTv.setText("New Conversation");
         if (chatSubtitleTv != null) chatSubtitleTv.setVisibility(View.GONE);
         if (chatOverviewDot != null) chatOverviewDot.setVisibility(View.GONE);
-        if (projectBarRow != null) projectBarRow.setVisibility(View.VISIBLE);
-        if (projectBarLabel != null) {
-            String wsTxt = (selectedWorkspace != null && !selectedWorkspace.isEmpty()) ? selectedWorkspace : selectedProject;
-            projectBarLabel.setText(wsTxt);
-        }
+        if (projectBarRow != null) projectBarRow.setVisibility(View.GONE);
         syncComposerLabels();
         if (scrollDownBtn != null) scrollDownBtn.setVisibility(View.GONE);
         refreshChatContextBar(0.0, false);
@@ -4889,7 +5113,13 @@ public class MainActivity extends Activity implements SheetsController.Host {
             } else {
                 c = theme.STOPPED;
             }
-            chatStatusDot.setBackground(Theme.circle(c, Color.TRANSPARENT, 0));
+            if (chatStatusHalo == null) {
+                chatStatusHalo = new Theme.HaloDotDrawable(c, chatDotShouldPulse);
+                chatStatusDot.setBackground(chatStatusHalo);
+            } else {
+                chatStatusHalo.setDotColor(c, chatDotShouldPulse);
+            }
+            chatStatusDot.setAlpha(1f);
         }
         if (chatSubtitleTv != null) {
             SpannableStringBuilder ssb = new SpannableStringBuilder();
@@ -5337,10 +5567,19 @@ public class MainActivity extends Activity implements SheetsController.Host {
         mark.setImageDrawable(new AgIcons("brand", theme.FAINT).size(dp(34)));
         center.addView(mark, new LinearLayout.LayoutParams(dp(34), dp(34)));
 
-        String wsTitle = (selectedWorkspace != null && !selectedWorkspace.isEmpty())
-            ? selectedWorkspace
-            : (selectedProject != null && !selectedProject.isEmpty() ? selectedProject : "New Conversation");
-        TextView hi = UiWidgets.text(this, wsTitle, 18f, theme.INK, true);
+        String wsTitle;
+        if (selectedWorkspace != null && !selectedWorkspace.trim().isEmpty()) {
+            String cleanWs = selectedWorkspace.trim().replace('\\', '/').replaceAll("/+$", "");
+            int sl = cleanWs.lastIndexOf('/');
+            wsTitle = sl >= 0 ? cleanWs.substring(sl + 1) : cleanWs;
+        } else if (selectedProject != null && !selectedProject.trim().isEmpty()
+                && !"outside-of-project".equalsIgnoreCase(selectedProject.trim())) {
+            wsTitle = selectedProject.trim();
+        } else {
+            wsTitle = "Default Scratch";
+        }
+        TextView hi = UiWidgets.boldText(this, wsTitle, 20f, theme.INK);
+        Typography.styleDisplay(hi);
         hi.setSingleLine(true);
         hi.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(
@@ -5364,12 +5603,10 @@ public class MainActivity extends Activity implements SheetsController.Host {
             LinearLayout chip = new LinearLayout(this);
             chip.setOrientation(LinearLayout.HORIZONTAL);
             chip.setGravity(Gravity.CENTER_VERTICAL);
-            chip.setPadding(dp(12), dp(7), dp(13), dp(7));
-            chip.setBackground(Theme.hoverBorderedBg(
-                sel ? theme.SURFACE_HOVER : theme.SURFACE,
-                theme.SURFACE_HOVER,
-                sel ? theme.BORDER : Color.TRANSPARENT,
-                sel ? Math.max(1, dp(1)) : 0, dp(99)));
+            chip.setPadding(dp(13), dp(8), dp(14), dp(8));
+            chip.setBackground(sel
+                ? GlassSurfaceDrawable.pill(this, theme, 99, true)
+                : GlassSurfaceDrawable.pill(this, theme, 99, false));
             chip.setClickable(true);
             Spring.attachPressSpring(chip, 0.94f);
             chip.setOnClickListener(v -> {
@@ -5395,10 +5632,10 @@ public class MainActivity extends Activity implements SheetsController.Host {
         prLp.bottomMargin = dp(22);
         center.addView(provRow, prLp);
 
-        // Utilitarian Session Configuration Card (Workspace, Model & Permissions — zero cliché starter prompts)
+        // Clean Liquid Glass Session Configuration Card
         LinearLayout cfgCard = new LinearLayout(this);
         cfgCard.setOrientation(LinearLayout.VERTICAL);
-        cfgCard.setBackground(Theme.rect(theme.SURFACE, theme.BORDER_SUBTLE, Math.max(1, dp(1)), dp(14)));
+        cfgCard.setBackground(GlassSurfaceDrawable.floatingComposer(this, theme, 16, false));
         LinearLayout.LayoutParams ccLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         cfgCard.setLayoutParams(ccLp);
@@ -6373,8 +6610,9 @@ public class MainActivity extends Activity implements SheetsController.Host {
             TextView streamTv = new TextView(this);
             streamTv.setText(item.text != null ? item.text : "");
             streamTv.setTextColor(theme.INK);
-            streamTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
-            streamTv.setLineSpacing(0f, 1.42f);
+            streamTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.8f);
+            Typography.styleBody(streamTv);
+            streamTv.setLineSpacing(dp(4.5f), 1.13f);
             streamTv.setTextIsSelectable(true);
             streamTv.setPadding(0, dp(4), 0, dp(4));
             streamTv.setVisibility((item.text == null || item.text.isEmpty()) ? View.GONE : View.VISIBLE);
@@ -7854,15 +8092,40 @@ public class MainActivity extends Activity implements SheetsController.Host {
         pulseAnim.setRepeatCount(ValueAnimator.INFINITE);
         pulseAnim.addUpdateListener(a -> {
             float v = (Float) a.getAnimatedValue();
-            if (chatStatusDot != null && chatStatusDot.getVisibility() == View.VISIBLE) {
-                chatStatusDot.setAlpha(chatDotShouldPulse ? v : 1f);
-            }
-            if (liveWorkingStreamRow != null && liveWorkingStreamRow.getParent() != null) {
-                View pDot = liveWorkingStreamRow.findViewWithTag("pulse_dot");
-                if (pDot != null) pDot.setAlpha(v);
-            }
-            if (chatLiveDockDot != null && chatLiveDock != null && chatLiveDock.getVisibility() == View.VISIBLE) {
-                chatLiveDockDot.setAlpha(v);
+            float haloPhase = Math.max(0f, Math.min(1f, (1f - v) / 0.65f));
+            if (inChatScreen) {
+                if (chatStatusDot != null && chatStatusDot.getVisibility() == View.VISIBLE) {
+                    if (chatStatusHalo != null && chatDotShouldPulse) {
+                        chatStatusHalo.setPulse(haloPhase);
+                    } else {
+                        chatStatusDot.setAlpha(1f);
+                    }
+                }
+                if (liveWorkingStreamRow != null && liveWorkingStreamRow.getParent() != null) {
+                    View pDot = liveWorkingStreamRow.findViewWithTag("pulse_dot");
+                    if (pDot != null) pDot.setAlpha(v);
+                }
+                if (chatStreamCol != null && wasOpenConvRunning) {
+                    View hDot = chatStreamCol.findViewWithTag("pulse_halo_dot");
+                    if (hDot != null && hDot.getBackground() instanceof Theme.HaloDotDrawable) {
+                        ((Theme.HaloDotDrawable) hDot.getBackground()).setPulse(haloPhase);
+                    }
+                }
+                if (chatLiveDockDot != null && chatLiveDock != null && chatLiveDock.getVisibility() == View.VISIBLE) {
+                    chatLiveDockDot.setAlpha(v);
+                }
+            } else {
+                if (homeDockActiveDot != null && homeDockActiveDot.getVisibility() == View.VISIBLE
+                        && homeDockActiveHalo != null) {
+                    homeDockActiveHalo.setPulse(haloPhase);
+                }
+                for (HomeRowHolder h : homeRowHolders.values()) {
+                    if (h.statusDot != null && h.statusDot.getVisibility() == View.VISIBLE
+                            && h.statusDot.getParent() != null
+                            && h.statusDotHalo != null && h.statusDotHalo.isHaloActive()) {
+                        h.statusDotHalo.setPulse(haloPhase);
+                    }
+                }
             }
             long nowMs = System.currentTimeMillis();
             if (nowMs - lastLiveTimerTickMs >= 950L) {
@@ -8167,7 +8430,12 @@ public class MainActivity extends Activity implements SheetsController.Host {
         if (homeTopBlur != null) homeTopBlur.setBlurRadiusPx(barBlur);
         if (chatTopBlur != null) chatTopBlur.setBlurRadiusPx(barBlur);
         if (chatBottomBlur != null) chatBottomBlur.setBlurRadiusPx(barBlur);
-        if (homeQuickLens != null) homeQuickLens.setBlurRadiusPx(lensBlur);
+        for (LiquidGlassLensView l : homeLenses) {
+            if (l != null) l.setBlurRadiusPx(lensBlur);
+        }
+        for (LiquidGlassLensView l : chatLenses) {
+            if (l != null) l.setBlurRadiusPx(lensBlur);
+        }
         if (homeRefreshLens != null) homeRefreshLens.setBlurRadiusPx(lensBlur);
         if (chatComposerLens != null) chatComposerLens.setBlurRadiusPx(lensBlur);
         if (chatScrollOrbLens != null) chatScrollOrbLens.setBlurRadiusPx(lensBlur);
@@ -8197,14 +8465,14 @@ public class MainActivity extends Activity implements SheetsController.Host {
 
         if (composerModelLabel != null) {
             composerModelLabel.setText(pillLabel);
-            composerModelLabel.setTextColor(isYolo ? theme.AMBER : theme.INK);
+            composerModelLabel.setTextColor(isYolo && !theme.lightMode ? theme.AMBER : theme.INK);
         }
         if (composerModelIcon != null) {
             composerModelIcon.setImageDrawable(new AgIcons(isYolo ? "bolt" : ic, isYolo ? theme.AMBER : pvCol).size(dp(12)));
         }
         if (composerModelPill != null) {
-            int pillBg = isYolo ? theme.AMBER_BG : theme.SURFACE_ALT;
-            int pillBd = isYolo ? Theme.withAlpha(theme.AMBER, 110) : theme.BORDER_SUBTLE;
+            int pillBg = (isYolo && !theme.lightMode) ? theme.AMBER_BG : theme.SURFACE_ALT;
+            int pillBd = (isYolo && !theme.lightMode) ? Theme.withAlpha(theme.AMBER, 100) : theme.BORDER_SUBTLE;
             composerModelPill.setBackground(Theme.hoverBorderedBg(pillBg, theme.SURFACE_HOVER,
                 pillBd, Math.max(1, dp(1)), dp(99)));
         }
@@ -9546,6 +9814,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
 
     private void toggleHomeSelectMode(boolean on) {
         homeSelectMode = on;
+        if (on) setHomeFilterTucked(false);
         selectedHomeIds.clear();
         if (homeSelectBar != null) homeSelectBar.setVisibility(on ? View.VISIBLE : View.GONE);
         updateHomeSelectBarCount();

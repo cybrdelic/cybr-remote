@@ -677,6 +677,10 @@ final class Models {
         }
 
         String displayPreview() {
+            return shortenInlinePaths(displayPreviewRaw());
+        }
+
+        private String displayPreviewRaw() {
             if (matchSnippet != null && !matchSnippet.isEmpty()) {
                 return matchSnippet;
             }
@@ -1699,6 +1703,51 @@ final class Models {
         int h = m / 60;
         int rm = m % 60;
         return rm == 0 ? (h + "h") : (h + "h " + rm + "m");
+    }
+
+    private static final java.util.regex.Pattern INLINE_ABS_PATH_PAT = java.util.regex.Pattern.compile(
+        "(?<![A-Za-z0-9_:/])(?:file:///)?(?:/?[A-Za-z]:[/\\\\]|/(?:Users|home|var|tmp|opt|mnt|workspace|workspaces|root)/)[^\\s\"'`<>()\\]]+");
+
+    /**
+     * Shortens verbose absolute Windows/POSIX paths embedded in previews or nested tool titles
+     * (e.g. "/C:/Users/dev/projects/app/src/Main.java" -> "src/Main.java") while preserving URLs.
+     */
+    static String shortenInlinePaths(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        if (raw.indexOf('/') < 0 && raw.indexOf('\\') < 0) return raw;
+        java.util.regex.Matcher m = INLINE_ABS_PATH_PAT.matcher(raw);
+        if (!m.find()) return raw;
+        StringBuffer sb = new StringBuffer(raw.length());
+        do {
+            String tok = m.group();
+            int end = tok.length();
+            while (end > 0) {
+                char ch = tok.charAt(end - 1);
+                if (ch == '.' || ch == ',' || ch == ';' || ch == ':') end--;
+                else break;
+            }
+            String pathPart = tok.substring(0, end);
+            String trail = tok.substring(end);
+            if (pathPart.startsWith("file:///")) pathPart = pathPart.substring(8);
+            String norm = pathPart.replace('\\', '/');
+            while (norm.endsWith("/") && norm.length() > 1) norm = norm.substring(0, norm.length() - 1);
+            while (norm.startsWith("/")) norm = norm.substring(1);
+            String[] parts = norm.split("/");
+            String rep;
+            if (parts.length >= 2) {
+                String p1 = parts[parts.length - 2];
+                String p2 = parts[parts.length - 1];
+                if (p1.isEmpty() || p1.endsWith(":")) rep = p2;
+                else rep = p1 + "/" + p2;
+            } else if (parts.length == 1 && !parts[0].isEmpty()) {
+                rep = parts[0];
+            } else {
+                rep = pathPart;
+            }
+            m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(rep + trail));
+        } while (m.find());
+        m.appendTail(sb);
+        return sb.toString();
     }
 
     static String formatFreshnessAgo(long mtimeMs) {

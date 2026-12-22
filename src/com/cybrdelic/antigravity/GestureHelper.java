@@ -307,6 +307,9 @@ final class GestureHelper {
                     if (homeScreen != null) {
                         homeScreen.setAlpha(0.35f + 0.65f * prog);
                         homeScreen.setTranslationX(-Theme.dp(chatScreen.getContext(), 28) * (1f - prog));
+                        float homeScale = 0.96f + 0.04f * prog;
+                        homeScreen.setScaleX(homeScale);
+                        homeScreen.setScaleY(homeScale);
                     }
                     return true;
                 }
@@ -337,11 +340,14 @@ final class GestureHelper {
                                 homeScreen.setVisibility(View.GONE);
                                 homeScreen.setAlpha(1f);
                                 homeScreen.setTranslationX(0f);
+                                homeScreen.setScaleX(1f);
+                                homeScreen.setScaleY(1f);
                             }
                         });
                         Spring.springAlpha(chatScreen, 1f, 760f, 36f, null);
                         if (homeScreen != null) {
                             Spring.springAlpha(homeScreen, 0f, 760f, 36f, null);
+                            Spring.springScale(homeScreen, 0.96f, 760f, 36f);
                         }
                     }
                     return true;
@@ -502,6 +508,9 @@ final class GestureHelper {
                     if (homeScreen != null) {
                         homeScreen.setAlpha(0.35f + 0.65f * prog);
                         homeScreen.setTranslationX(-Theme.dp(chatScreen.getContext(), 28) * (1f - prog));
+                        float homeScale = 0.96f + 0.04f * prog;
+                        homeScreen.setScaleX(homeScale);
+                        homeScreen.setScaleY(homeScale);
                     }
                     return true;
                 }
@@ -538,11 +547,14 @@ final class GestureHelper {
                                 homeScreen.setVisibility(View.GONE);
                                 homeScreen.setAlpha(1f);
                                 homeScreen.setTranslationX(0f);
+                                homeScreen.setScaleX(1f);
+                                homeScreen.setScaleY(1f);
                             }
                         });
                         Spring.springAlpha(chatScreen, 1f, 760f, 36f, null);
                         if (homeScreen != null) {
                             Spring.springAlpha(homeScreen, 0f, 760f, 36f, null);
+                            Spring.springScale(homeScreen, 0.96f, 760f, 36f);
                         }
                     }
                     return true;

@@ -1,7 +1,13 @@
 package com.cybrdelic.antigravity;
 
 import android.content.Context;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorFilter;
+import android.graphics.Paint;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.util.StateSet;
@@ -462,5 +468,85 @@ final class Theme {
         sld.addState(new int[]{android.R.attr.state_pressed}, rect(pressedColor, strokeColor, strokePx, radiusPx));
         sld.addState(StateSet.WILD_CARD, rect(normalColor, strokeColor, strokePx, radiusPx));
         return sld;
+    }
+
+    /** Borderless luminous inner lens for segmented controls inside a floating Liquid Glass capsule. */
+    static GradientDrawable innerGlassLens(boolean lightMode, float radiusPx) {
+        int top = lightMode ? 0xE6FFFFFF : 0x28FFFFFF;
+        int bot = lightMode ? 0xC8FFFFFF : 0x15FFFFFF;
+        GradientDrawable gd = new GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM, new int[]{top, bot});
+        gd.setCornerRadius(radiusPx);
+        return gd;
+    }
+
+    /** Top-rounded translucent header surface (e.g. frosted code-block headers). */
+    static GradientDrawable topRoundedRect(int fill, float radiusPx) {
+        GradientDrawable gd = new GradientDrawable();
+        gd.setColor(fill);
+        gd.setCornerRadii(new float[]{radiusPx, radiusPx, radiusPx, radiusPx, 0f, 0f, 0f, 0f});
+        return gd;
+    }
+
+    /**
+     * Zero-bloat status dot drawable with an optional calm breathing halo ring.
+     * Core dot stays crisp at 100% opacity while the soft concentric halo gently breathes.
+     */
+    static final class HaloDotDrawable extends Drawable {
+        private final Paint corePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint haloPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private int color;
+        private boolean withHalo;
+        private float pulsePhase = 0.35f;
+
+        HaloDotDrawable(int color, boolean withHalo) {
+            this.color = color;
+            this.withHalo = withHalo;
+            corePaint.setStyle(Paint.Style.FILL);
+            haloPaint.setStyle(Paint.Style.FILL);
+            corePaint.setColor(color);
+        }
+
+        void setDotColor(int color, boolean withHalo) {
+            if (this.color == color && this.withHalo == withHalo) return;
+            this.color = color;
+            this.withHalo = withHalo;
+            corePaint.setColor(color);
+            invalidateSelf();
+        }
+
+        boolean isHaloActive() {
+            return withHalo;
+        }
+
+        void setPulse(float phase) {
+            if (!withHalo) return;
+            float clamped = Math.max(0f, Math.min(1f, phase));
+            if (Math.abs(clamped - pulsePhase) < 0.01f) return;
+            pulsePhase = clamped;
+            invalidateSelf();
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            Rect b = getBounds();
+            if (b.isEmpty()) return;
+            float cx = b.exactCenterX();
+            float cy = b.exactCenterY();
+            float maxR = Math.min(b.width(), b.height()) * 0.5f;
+            if (withHalo) {
+                float haloR = maxR * (0.72f + 0.28f * pulsePhase);
+                int haloAlpha = Math.round(78f - 48f * pulsePhase);
+                haloPaint.setColor(withAlpha(color, haloAlpha));
+                canvas.drawCircle(cx, cy, haloR, haloPaint);
+                canvas.drawCircle(cx, cy, maxR * 0.48f, corePaint);
+            } else {
+                canvas.drawCircle(cx, cy, maxR * 0.52f, corePaint);
+            }
+        }
+
+        @Override public void setAlpha(int alpha) { corePaint.setAlpha(alpha); invalidateSelf(); }
+        @Override public void setColorFilter(ColorFilter cf) { corePaint.setColorFilter(cf); haloPaint.setColorFilter(cf); invalidateSelf(); }
+        @Override @SuppressWarnings("deprecation") public int getOpacity() { return PixelFormat.TRANSLUCENT; }
     }
 }

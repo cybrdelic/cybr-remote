@@ -797,7 +797,7 @@ final class FilesAndDiffSheets {
                     sv.setVisibility(View.VISIBLE);
                     EditText editor = new EditText(ctx);
                     editor.setText(curContent[0]);
-                    editor.setTypeface(Typeface.MONOSPACE);
+                    Typography.styleMono(editor, false);
                     editor.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
                     editor.setTextColor(th.INK);
                     editor.setGravity(Gravity.TOP | Gravity.START);
@@ -889,7 +889,7 @@ final class FilesAndDiffSheets {
         SpannableStringBuilder ssb = SyntaxHighlighter.highlightNumberedCode(code, fileName, th, syntaxHighlight);
         TextView tv = new TextView(ctx);
         tv.setText(ssb);
-        tv.setTypeface(Typeface.MONOSPACE);
+        Typography.styleMono(tv, false);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         tv.setTextColor(th.INK);
         tv.setTextIsSelectable(true);
@@ -960,7 +960,7 @@ final class FilesAndDiffSheets {
 
         final TextView tv = new TextView(ctx);
         tv.setText(SyntaxHighlighter.formatDiff(cleanDiff, fileLabel, th));
-        tv.setTypeface(Typeface.MONOSPACE);
+        Typography.styleMono(tv, false);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f);
         tv.setLineSpacing(Math.round(3 * dens), 1.08f);
         tv.setTextColor(th.INK);

@@ -100,7 +100,8 @@ final class UiWidgets {
         tv.setText(s);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
         tv.setTextColor(color);
-        if (bold) tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        if (bold) Typography.styleMedium(tv);
+        else Typography.styleBody(tv);
         return tv;
     }
 
@@ -109,7 +110,7 @@ final class UiWidgets {
         tv.setText(s);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
         tv.setTextColor(color);
-        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        Typography.styleTitle(tv);
         return tv;
     }
 
@@ -1614,9 +1615,21 @@ final class UiWidgets {
         LinearLayout header = new LinearLayout(ctx);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(0, Theme.dp(ctx, 4), Theme.dp(ctx, 4), Theme.dp(ctx, 6));
+        header.setPadding(Theme.dp(ctx, 10), Theme.dp(ctx, 5), Theme.dp(ctx, 9), Theme.dp(ctx, 5));
+        int hdrFill = item.isLive
+            ? Theme.withAlpha(theme.GREEN, theme.lightMode ? 22 : 26)
+            : (item.wasStopped
+                ? Theme.withAlpha(theme.STOPPED, theme.lightMode ? 18 : 22)
+                : Theme.withAlpha(theme.INK, theme.lightMode ? 10 : 14));
+        int hdrRim = item.isLive
+            ? Theme.withAlpha(theme.GREEN, 68)
+            : (item.wasStopped
+                ? Theme.withAlpha(theme.STOPPED, 64)
+                : Theme.withAlpha(theme.INK, theme.lightMode ? 18 : 20));
+        header.setBackground(Theme.hoverBorderedBg(
+            hdrFill, theme.SURFACE_HOVER, hdrRim, Math.max(1, Theme.dp(ctx, 0.75f)), Theme.dp(ctx, 99)));
         header.setClickable(true);
-        Spring.attachPressSpring(header, 0.985f);
+        Spring.attachPressSpring(header, 0.97f);
         FlipAnimator.tag(header, "act_hdr:" + item.stepIndex);
         header.setOnClickListener(v -> {
             if (haptics != null) haptics.tick(v);
@@ -1632,14 +1645,15 @@ final class UiWidgets {
 
         if (item.isLive) {
             View dot = new View(ctx);
-            dot.setBackground(Theme.circle(theme.GREEN, Color.TRANSPARENT, 0));
-            LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(Theme.dp(ctx, 6), Theme.dp(ctx, 6));
-            dLp.rightMargin = dpPx(ctx, 7);
+            dot.setBackground(new Theme.HaloDotDrawable(theme.GREEN, true));
+            dot.setTag("pulse_halo_dot");
+            LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(Theme.dp(ctx, 10), Theme.dp(ctx, 10));
+            dLp.rightMargin = dpPx(ctx, 6);
             header.addView(dot, dLp);
         } else if (item.wasStopped) {
             ImageView si = new ImageView(ctx);
-            si.setImageDrawable(new AgIcons("stop_circle", theme.STOPPED).size(Theme.dp(ctx, 13)));
-            LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(Theme.dp(ctx, 13), Theme.dp(ctx, 13));
+            si.setImageDrawable(new AgIcons("stop_circle", theme.STOPPED).size(Theme.dp(ctx, 12)));
+            LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(Theme.dp(ctx, 12), Theme.dp(ctx, 12));
             sLp.rightMargin = Theme.dp(ctx, 6);
             header.addView(si, sLp);
         }
@@ -1647,7 +1661,7 @@ final class UiWidgets {
         String label;
         int stepTotal = act != null ? act.steps.size() : 0;
         if (item.isLive) {
-            label = (latestFocus != null && !latestFocus.isEmpty()) ? latestFocus : "Working\u2026";
+            label = (latestFocus != null && !latestFocus.isEmpty()) ? Models.shortenInlinePaths(latestFocus) : "Working\u2026";
         } else if (item.wasStopped) {
             label = (act != null && act.durationSec > 0)
                 ? ("Stopped \u00b7 " + Models.formatDuration(act.durationSec))
@@ -1660,7 +1674,8 @@ final class UiWidgets {
                 : ("Worked for " + dur);
         }
         int lblColor = item.isLive ? theme.INK : (item.wasStopped ? theme.STOPPED : theme.MUTED);
-        TextView lblTv = text(ctx, label, 13f, lblColor, item.isLive || item.wasStopped);
+        TextView lblTv = text(ctx, label, 12.4f, lblColor, item.isLive || item.wasStopped);
+        lblTv.setFontFeatureSettings("tnum");
         lblTv.setSingleLine(true);
         lblTv.setEllipsize(TextUtils.TruncateAt.END);
         header.addView(lblTv, new LinearLayout.LayoutParams(
@@ -1668,14 +1683,17 @@ final class UiWidgets {
 
         if (hasThoughts || hasTools || hasEvents) {
             ImageView chev = new ImageView(ctx);
-            chev.setImageDrawable(new AgIcons("chevron_right", theme.FAINT).size(Theme.dp(ctx, 13)));
+            chev.setImageDrawable(new AgIcons("chevron_right", theme.FAINT).size(Theme.dp(ctx, 12)));
             chev.setRotation(isExpanded ? 90f : 0f);
-            LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(Theme.dp(ctx, 14), Theme.dp(ctx, 14));
-            cLp.leftMargin = Theme.dp(ctx, 4);
+            LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(Theme.dp(ctx, 13), Theme.dp(ctx, 13));
+            cLp.leftMargin = Theme.dp(ctx, 5);
             header.addView(chev, cLp);
         }
 
-        wrap.addView(header);
+        LinearLayout.LayoutParams hdrLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hdrLp.bottomMargin = isExpanded ? Theme.dp(ctx, 6) : Theme.dp(ctx, 4);
+        wrap.addView(header, hdrLp);
 
         if (isExpanded && (hasThoughts || hasTools || hasEvents)) {
             LinearLayout tree = new LinearLayout(ctx);

@@ -157,7 +157,7 @@ final class TerminalAndPreviewSheets {
         consoleSv.setBackground(Theme.rect(th.BG, th.BORDER_SUBTLE, Math.max(1, Theme.dp(ctx, 1)), Theme.dp(ctx, 12)));
         consoleSv.setPadding(Theme.dp(ctx, 11), Theme.dp(ctx, 10), Theme.dp(ctx, 11), Theme.dp(ctx, 10));
         final TextView consoleTv = new TextView(ctx);
-        consoleTv.setTypeface(Typeface.MONOSPACE);
+        Typography.styleMono(consoleTv, false);
         consoleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         consoleTv.setTextColor(th.INK);
         consoleTv.setLineSpacing(Theme.dp(ctx, 2.5f), 1.06f);
@@ -176,7 +176,7 @@ final class TerminalAndPreviewSheets {
         inputRow.setOrientation(LinearLayout.HORIZONTAL);
         inputRow.setGravity(Gravity.CENTER_VERTICAL);
         final EditText cmdEt = ctrl.settingsInput("", "Command (e.g. git status, npm test)\u2026");
-        cmdEt.setTypeface(Typeface.MONOSPACE);
+        Typography.styleMono(cmdEt, false);
         cmdEt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         cmdEt.setSingleLine(true);
         cmdEt.setImeOptions(EditorInfo.IME_ACTION_GO);
@@ -348,7 +348,7 @@ final class TerminalAndPreviewSheets {
             chipsRow.removeAllViews();
             for (final String cmd : presets) {
                 TextView ch = UiWidgets.text(ctx, cmd, 11.5f, th.MUTED, true);
-                ch.setTypeface(Typeface.MONOSPACE);
+                Typography.styleMono(ch, true);
                 ch.setPadding(Theme.dp(ctx, 10), Theme.dp(ctx, 6), Theme.dp(ctx, 10), Theme.dp(ctx, 6));
                 ch.setBackground(Theme.hoverBorderedBg(th.SURFACE, th.SURFACE_HOVER, th.BORDER_SUBTLE, Math.max(1, Theme.dp(ctx, 1)), Theme.dp(ctx, 8)));
                 ch.setClickable(true);
@@ -633,7 +633,7 @@ final class TerminalAndPreviewSheets {
                             topLine.setOrientation(LinearLayout.HORIZONTAL);
                             topLine.setGravity(Gravity.CENTER_VERTICAL);
                             TextView trigTv = UiWidgets.boldText(ctx, "/" + m.trigger, 12.5f, th.BLUE_TEXT);
-                            trigTv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+                            Typography.styleMono(trigTv, true);
                             topLine.addView(trigTv);
                             if (m.title != null && !m.title.isEmpty() && !m.title.equalsIgnoreCase(m.trigger)) {
                                 TextView tTv = UiWidgets.text(ctx, " \u00b7 " + m.title, 12.5f, th.INK, true);

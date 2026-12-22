@@ -118,6 +118,7 @@ function makeStubDeps(overrides = {}) {
       return { ok: true };
     },
     runAgentApi: async (args) => { calls.push(["agentapi", args]); return { stdout: "ok" }; },
+    sendDesktopUser: async (data) => { calls.push(["desktop-user", data]); return { accepted:true, delivered:true }; },
     resolveGeminiPermission: async (id, body) => { calls.push(["resolveGeminiPermission", id, body]); return { ok: true }; },
     parseTranscriptQuick: () => ({ isWorking: false, derivedState: "idle", lastReplySnippet: "gem reply" }),
     parseTranscriptFull: () => ({ items: [], totalSteps: 0 }),
@@ -197,6 +198,8 @@ test("desktopAdapter sendMessage invalidates preview caches and resolveHandoffCw
   assert.equal(await gem.isReadyForQueue("gem-1"), true);
 
   await gem.sendMessage("gem-1", { prompt: "hello" });
+  assert.ok(ctx.calls.some(c=>c[0]==="desktop-user"&&c[1].prompt==="hello"));
+  assert.ok(!ctx.calls.some(c=>c[0]==="agentapi"&&c[1][0]==="send-message"));
   assert.equal(ctx.desktopFeedPreviews.has("gem-1"), false);
   assert.equal(ctx.transcriptCache.has("gem-1"), false);
   assert.equal(ctx.quickCache.has("gem-1"), false);

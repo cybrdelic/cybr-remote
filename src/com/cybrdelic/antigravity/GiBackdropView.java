@@ -44,33 +44,33 @@ final class GiBackdropView extends View {
         "    float drift = 0.025 * cos(uTime * 0.27);\n" +
         "    float parallax = clamp(uScroll * 0.00014, -0.14, 0.14);\n" +
         "\n" +
-        "    // 1. Tight upper skylight horizon + slow caustic ripple under floating header\n" +
-        "    float w1 = sin(p.x * 5.2 + uTime * 0.35 + sin(uv.y * 4.0 - uTime * 0.22));\n" +
-        "    float w2 = cos(p.x * 3.7 - uTime * 0.28 + cos(uv.y * 3.4 + uTime * 0.18));\n" +
-        "    float caust = pow(clamp(0.5 + 0.5 * (w1 * w2), 0.0, 1.0), 2.2);\n" +
-        "    float horizonLum = exp(-uv.y * 5.4) * (0.48 + 0.52 * caust + breath);\n" +
+        "    // 1. Luminous studio skylight & calm atmospheric depth behind floating Liquid Glass\n" +
+        "    float w1 = sin(p.x * 3.2 + uTime * 0.25);\n" +
+        "    float w2 = cos(p.x * 2.1 - uTime * 0.18 + uv.y * 2.0);\n" +
+        "    float softWave = 0.5 + 0.5 * (w1 * w2);\n" +
+        "    float horizonLum = exp(-uv.y * 4.2) * (0.62 + 0.38 * softWave + breath);\n" +
         "\n" +
-        "    // 2. Localized upper-left directional corner key falloff\n" +
-        "    float2 keyPos = float2(-0.38 * aspect + drift, -0.46 + parallax * 0.45);\n" +
+        "    // 2. Soft upper-left & upper-right studio key illumination for glass refraction\n" +
+        "    float2 keyPos = float2(-0.34 * aspect + drift, -0.44 + parallax * 0.35);\n" +
         "    float2 dKey = p - keyPos;\n" +
-        "    float keyLum = exp(-dot(dKey, dKey) * 6.8) * 0.88;\n" +
+        "    float keyLum = exp(-dot(dKey, dKey) * 4.6) * 0.92;\n" +
         "\n" +
-        "    // 3. Localized bottom composer radiosity bounce (softly breathes when agent active)\n" +
-        "    float bncMask = exp(-(1.0 - uv.y) * 5.8) * exp(-p.x * p.x * 2.6);\n" +
-        "    float bncLum = bncMask * (0.52 + uActiveBoost * 0.46);\n" +
+        "    // 3. Soft lower-dock radiosity bounce (illuminates floating bottom Liquid Glass dock)\n" +
+        "    float bncMask = exp(-(1.0 - uv.y) * 4.6) * exp(-p.x * p.x * 1.9);\n" +
+        "    float bncLum = bncMask * (0.62 + uActiveBoost * 0.45);\n" +
         "\n" +
         "    // 4. Crisp localized reactive touch illumination\n" +
         "    float2 tUv = uTouch / res;\n" +
         "    float2 dTouch = float2((uv.x - tUv.x) * aspect, uv.y - tUv.y);\n" +
-        "    float touchLum = uTouchStrength * exp(-dot(dTouch, dTouch) * 16.0) * 0.42;\n" +
+        "    float touchLum = uTouchStrength * exp(-dot(dTouch, dTouch) * 14.0) * 0.45;\n" +
         "\n" +
-        "    float scale = uIntensity * mix(0.068, 0.095, uLightMode);\n" +
+        "    float scale = uIntensity * mix(0.115, 0.105, uLightMode);\n" +
         "    float3 base = uBg.rgb;\n" +
-        "    float3 light = uKey.rgb * (keyLum * 0.78 + horizonLum * 0.38 + touchLum * 0.72)\n" +
-        "                 + uBounce.rgb * (bncLum * 0.56)\n" +
-        "                 + uAmbient.rgb * (horizonLum * 0.45);\n" +
+        "    float3 light = uKey.rgb * (keyLum * 0.82 + horizonLum * 0.46 + touchLum * 0.72)\n" +
+        "                 + uBounce.rgb * (bncLum * 0.64)\n" +
+        "                 + uAmbient.rgb * (horizonLum * 0.48);\n" +
         "\n" +
-        "    float vignette = 1.0 - 0.12 * clamp(dot(p, p), 0.0, 1.0);\n" +
+        "    float vignette = 1.0 - 0.10 * clamp(dot(p, p), 0.0, 1.0);\n" +
         "    float3 col;\n" +
         "    if (uLightMode > 0.5) {\n" +
         "        col = mix(base, base + light * 0.18 - float3(0.015) * bncLum, clamp(scale * 1.6, 0.0, 0.40));\n" +

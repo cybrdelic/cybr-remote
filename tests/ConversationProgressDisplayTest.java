@@ -316,6 +316,14 @@ final class ConversationProgressDisplayTest {
         eq("Review uncommitted diff", macroItem.title);
         eq("Review {{workspace}} carefully.", macroItem.body);
 
+        // v4.2 inline absolute filesystem path shortening (preserves URLs and short strings)
+        eq("File src/App.tsx", Models.shortenInlinePaths("File /C:/Users/dev/projects/demo-app/apps/web/src/App.tsx"));
+        eq("Editing antigravity/MainActivity.java", Models.shortenInlinePaths("Editing C:\\Users\\dev\\workspace\\CybrRemote\\src\\com\\cybrdelic\\antigravity\\MainActivity.java"));
+        eq("Opened b/c.js.", Models.shortenInlinePaths("Opened file:///C:/Users/dev/a/b/c.js."));
+        eq("src/main.rs", Models.shortenInlinePaths("/Users/dev/work/demo/src/main.rs"));
+        eq("See https://github.com/Users/foo/bar.md", Models.shortenInlinePaths("See https://github.com/Users/foo/bar.md"));
+        eq("Step 4 \u00b7 Editing ApiClient.java", Models.shortenInlinePaths("Step 4 \u00b7 Editing ApiClient.java"));
+
         System.out.println(count + " conversation progress display checks passed");
     }
 }

@@ -385,10 +385,10 @@ final class SheetsController {
     void onGlassModeChanged(String glassMode) {
         if (currentSheetLens != null) {
             Theme th = host.theme();
-            currentSheetLens.setOptics(24, 24, 16, 16,
+            currentSheetLens.setOptics(28, 28, 20, 20,
                 "subtle".equals(glassMode) ? Theme.dp(ctx, 12) : Theme.dp(ctx, 18),
-                11f, 2.0f,
-                Theme.withAlpha(th.GLASS_SHEET, th.lightMode ? 240 : 232), th.BLUE, th.lightMode);
+                14f, 1.0f,
+                Theme.withAlpha(th.GLASS_SHEET, th.lightMode ? 242 : 226), th.BLUE, th.lightMode);
             currentSheetLens.requestRefresh();
         }
     }
@@ -564,10 +564,10 @@ final class SheetsController {
 
         LiquidGlassLensView sheetLens = new LiquidGlassLensView(ctx);
         sheetLens.setSources(host.getGiBackdropView(), host.getBlurStageView());
-        sheetLens.setOptics(24, 24, 16, 16,
+        sheetLens.setOptics(28, 28, 20, 20,
             "subtle".equals(host.getGlassMode()) ? Theme.dp(ctx, 12) : Theme.dp(ctx, 18),
-            11f, 2.0f,
-            Theme.withAlpha(th.GLASS_SHEET, th.lightMode ? 240 : 232), th.BLUE, th.lightMode);
+            14f, 1.0f,
+            Theme.withAlpha(th.GLASS_SHEET, th.lightMode ? 242 : 226), th.BLUE, th.lightMode);
         sheetWrap.addView(sheetLens, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 

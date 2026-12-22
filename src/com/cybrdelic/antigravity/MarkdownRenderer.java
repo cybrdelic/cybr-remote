@@ -983,6 +983,7 @@ final class MarkdownRenderer {
                 TextView hTv = new TextView(ctx);
                 hTv.setTextColor(theme.INK);
                 hTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
+                Typography.styleTitle(hTv);
                 hTv.setLineSpacing(dp(density, 3f), 1.08f);
                 setLinksAndSelectable(hTv, hsb, theme);
                 LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(
@@ -1031,12 +1032,13 @@ final class MarkdownRenderer {
     private static void emitProseTv(Context ctx, LinearLayout target, SpannableStringBuilder ssb, Theme theme, float density) {
         TextView tv = new TextView(ctx);
         tv.setTextColor(theme.INK);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
-        tv.setLineSpacing(dp(density, 4.5f), 1.12f);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.8f);
+        Typography.styleBody(tv);
+        tv.setLineSpacing(dp(density, 4.5f), 1.13f);
         setLinksAndSelectable(tv, ssb, theme);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = dp(density, 8);
+        lp.bottomMargin = dp(density, 9);
         target.addView(tv, lp);
     }
 
@@ -1463,36 +1465,43 @@ final class MarkdownRenderer {
                              Theme theme, float density, final Haptics haptics) {
         LinearLayout box = new LinearLayout(ctx);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setBackground(Theme.rect(theme.SURFACE_ALT, theme.BORDER_SUBTLE, Math.max(1, dp(density, 1)), dp(density, 12)));
+        int boxBg = Theme.withAlpha(theme.SURFACE_ALT, theme.lightMode ? 236 : 208);
+        int boxRim = Theme.withAlpha(theme.INK, theme.lightMode ? 20 : 22);
+        box.setBackground(Theme.rect(boxBg, boxRim, Math.max(1, dp(density, 0.75f)), dp(density, 14)));
 
         LinearLayout hdr = new LinearLayout(ctx);
         hdr.setOrientation(LinearLayout.HORIZONTAL);
         hdr.setGravity(Gravity.CENTER_VERTICAL);
-        hdr.setPadding(dp(density, 12), dp(density, 5), dp(density, 8), dp(density, 5));
+        hdr.setPadding(dp(density, 13), dp(density, 5), dp(density, 8), dp(density, 5));
+        int hdrBg = Theme.withAlpha(theme.SURFACE, theme.lightMode ? 220 : 182);
+        hdr.setBackground(Theme.topRoundedRect(hdrBg, dp(density, 13.5f)));
         box.addView(hdr);
 
         TextView langTv = new TextView(ctx);
-        langTv.setText(lang.isEmpty() ? "text" : lang.toLowerCase(Locale.US));
-        langTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        langTv.setTextColor(theme.MUTED);
+        langTv.setText(lang.isEmpty() ? "CODE" : lang.toUpperCase(Locale.US));
+        langTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.2f);
+        langTv.setLetterSpacing(0.08f);
+        Typography.styleMono(langTv, true);
+        langTv.setTextColor(theme.FAINT);
         hdr.addView(langTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         final LinearLayout copyBtn = new LinearLayout(ctx);
         copyBtn.setOrientation(LinearLayout.HORIZONTAL);
         copyBtn.setGravity(Gravity.CENTER_VERTICAL);
-        copyBtn.setMinimumHeight(dp(density, 34));
-        copyBtn.setPadding(dp(density, 9), dp(density, 5), dp(density, 9), dp(density, 5));
-        copyBtn.setBackground(Theme.hoverBg(Color.TRANSPARENT, theme.SURFACE_HOVER, dp(density, 8)));
+        copyBtn.setMinimumHeight(dp(density, 30));
+        copyBtn.setPadding(dp(density, 9), dp(density, 4), dp(density, 9), dp(density, 4));
+        copyBtn.setBackground(Theme.hoverBg(Color.TRANSPARENT, Theme.withAlpha(theme.INK, theme.lightMode ? 14 : 18), dp(density, 99)));
         copyBtn.setClickable(true);
         copyBtn.setContentDescription("Copy code");
         Spring.attachPressSpring(copyBtn, 0.92f);
 
         final ImageView ci = new ImageView(ctx);
-        ci.setImageDrawable(new AgIcons("copy", theme.MUTED).size(dp(density, 14)));
-        copyBtn.addView(ci, new LinearLayout.LayoutParams(dp(density, 14), dp(density, 14)));
+        ci.setImageDrawable(new AgIcons("copy", theme.MUTED).size(dp(density, 13)));
+        copyBtn.addView(ci, new LinearLayout.LayoutParams(dp(density, 13), dp(density, 13)));
         final TextView copyLbl = new TextView(ctx);
         copyLbl.setText("Copy");
-        copyLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        copyLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f);
+        Typography.styleMedium(copyLbl);
         copyLbl.setTextColor(theme.MUTED);
         LinearLayout.LayoutParams clLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1503,12 +1512,12 @@ final class MarkdownRenderer {
             ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
             if (cm != null) {
                 cm.setPrimaryClip(ClipData.newPlainText("Code", code));
-                ci.setImageDrawable(new AgIcons("check", theme.GREEN).size(dp(density, 14)));
+                ci.setImageDrawable(new AgIcons("check", theme.GREEN).size(dp(density, 13)));
                 copyLbl.setText("Copied");
                 copyLbl.setTextColor(theme.GREEN);
                 copyBtn.postDelayed(() -> {
                     if (copyBtn.isAttachedToWindow()) {
-                        ci.setImageDrawable(new AgIcons("copy", theme.MUTED).size(dp(density, 14)));
+                        ci.setImageDrawable(new AgIcons("copy", theme.MUTED).size(dp(density, 13)));
                         copyLbl.setText("Copy");
                         copyLbl.setTextColor(theme.MUTED);
                     }
@@ -1518,8 +1527,8 @@ final class MarkdownRenderer {
         hdr.addView(copyBtn);
 
         View div = new View(ctx);
-        div.setBackgroundColor(theme.BORDER_SUBTLE);
-        box.addView(div, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(density, 1f))));
+        div.setBackgroundColor(Theme.withAlpha(theme.INK, theme.lightMode ? 16 : 18));
+        box.addView(div, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(density, 0.75f))));
 
         HorizontalScrollView hsv = new NestedHScrollView(ctx);
         hsv.setHorizontalFadingEdgeEnabled(true);
@@ -1534,9 +1543,9 @@ final class MarkdownRenderer {
         codeTv.setText(isDiff
             ? SyntaxHighlighter.formatDiff(code, "", theme)
             : SyntaxHighlighter.highlightCode(code, lang, theme));
-        codeTv.setTypeface(Typeface.MONOSPACE);
-        codeTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        codeTv.setLineSpacing(dp(density, 3), 1.08f);
+        Typography.styleMono(codeTv, false);
+        codeTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f);
+        codeTv.setLineSpacing(dp(density, 3.2f), 1.10f);
         codeTv.setTextColor(theme.INK);
         codeTv.setTextIsSelectable(true);
         hsv.addView(codeTv);
@@ -1621,8 +1630,8 @@ final class MarkdownRenderer {
             float padH = 4.2f * unit;
             Typeface oldTf = paint.getTypeface();
             float oldSz = paint.getTextSize();
-            paint.setTypeface(Typeface.MONOSPACE);
-            paint.setTextSize(oldSz * 0.86f);
+            paint.setTypeface(Typography.mono(null));
+            paint.setTextSize(oldSz * 0.85f);
             float tw = paint.measureText(text, start, end);
             paint.setTypeface(oldTf);
             paint.setTextSize(oldSz);
@@ -1642,8 +1651,8 @@ final class MarkdownRenderer {
             float oldSz = paint.getTextSize();
             int oldCol = paint.getColor();
 
-            paint.setTypeface(Typeface.MONOSPACE);
-            paint.setTextSize(oldSz * 0.86f);
+            paint.setTypeface(Typography.mono(null));
+            paint.setTextSize(oldSz * 0.85f);
             float tw = paint.measureText(text, start, end);
 
             Paint.FontMetrics fm = paint.getFontMetrics();

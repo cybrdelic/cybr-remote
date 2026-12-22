@@ -54,6 +54,7 @@ export function createProviderRegistry({
   homeDir,
   callConversationService,
   runAgentApi,
+  sendDesktopUser,
   resolveGeminiPermission,
   parseTranscriptQuick,
   parseTranscriptFull,
@@ -495,7 +496,7 @@ export function createProviderRegistry({
       return true;
     },
     async sendMessage(id, { prompt, attachments }) {
-      const fullPrompt = "[MOBILE_USER] " + prompt + formatAttachmentsPrompt(attachments);
+      const fullPrompt = prompt + formatAttachmentsPrompt(attachments);
       const sentAtMs = Date.now();
       if (pendingDesktopSends) {
         pendingDesktopSends.set(id, { prompt: String(prompt || ""), sentAtMs });
@@ -508,7 +509,7 @@ export function createProviderRegistry({
       sseHub.emit("transcript_dirty", { convId: id });
       sseHub.emit("conversations_dirty", { convId: id });
       try {
-        const result = await runAgentApi(["send-message", id, fullPrompt]);
+        const result = await sendDesktopUser({ conversationId: id, prompt: fullPrompt, sentAtMs });
         invalidateIdleGemCache(id);
         transcriptCache.delete(id);
         quickCache.delete(id);

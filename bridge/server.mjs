@@ -19,6 +19,7 @@ import { CodexManager, codexConvId } from "./codex-manager.mjs";
 import { ClaudeManager, claudeConvId } from "./claude-manager.mjs";
 import { AcpManager } from "./acp-manager.mjs";
 import { MessageQueueManager } from "./message-queue.mjs";
+import { sendDesktopUserRelay, confirmDesktopUserTurn } from "./desktop-user-relay.mjs";
 import { executeGitAction, inspectGitRepos } from "./git-workspace.mjs";
 import { buildHandoffPrompt, buildSseHub, cleanTitle, parseTaskLogTail } from "./conversation-tools.mjs";
 import { createTerminalRunner } from "./terminal-runner.mjs";
@@ -466,7 +467,7 @@ async function drainConversationQueue(id) {
         // Invalid/empty prompt cannot succeed; pause and record so user can edit
         messageQueue.recordRetryOrPause(id, item, { error: msg, pauseImmediately: true });
       } else {
-        const hardError = [401, 403, 404, 405].includes(code) || /unauth|forbidden|quota|billing|disabled|not found/i.test(msg);
+        const hardError = err?.noAutomaticRetry === true || [401, 403, 404, 405].includes(code) || /unauth|forbidden|quota|billing|disabled|not found/i.test(msg);
         messageQueue.recordRetryOrPause(id, item, {
           error: msg,
           maxAttempts: 3,
@@ -1409,6 +1410,11 @@ const providerRegistry = createProviderRegistry({
   homeDir: HOME_DIR,
   callConversationService,
   runAgentApi,
+  sendDesktopUser: async ({ conversationId, prompt, sentAtMs }) => {
+    const receipt = await sendDesktopUserRelay({ token: config.token, conversationId, prompt });
+    await confirmDesktopUserTurn({ brainRoot: BRAIN_ROOT, conversationId, prompt, sentAtMs });
+    return { ...receipt, delivered: true };
+  },
   resolveGeminiPermission,
   parseTranscriptQuick,
   parseTranscriptFull,
@@ -1997,7 +2003,8 @@ async function handleQueueRoute(req, res, pathname) {
               feedCoordinator.notifyListChanged(id, { extraEvents: ["transcript_dirty"] });
               sendJson(res, 200, { ok: true, dispatched, queue: removed.queue });
             } catch (err) {
-              messageQueue.requeueFront(id, item);
+              if (err?.noAutomaticRetry) messageQueue.recordRetryOrPause(id, item, { error: err.message, pauseImmediately: true });
+              else messageQueue.requeueFront(id, item);
               sendJson(res, err?.statusCode || 500, { error: err?.message || "Dispatch failed", queue: messageQueue.getQueue(id) });
             }
           } finally {
