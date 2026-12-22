@@ -227,33 +227,71 @@ export function createWorkspaceFileTools({
     return roots;
   }
 
+  const convWorkspaceCache = new Map();
+  const findCachedReferencedPaths = (manager, convId) => {
+    try {
+      const rawId = manager?.rawByConvId?.get?.(convId);
+      if (!rawId || !manager?.transcriptCache) return null;
+      const prefix = `${rawId}:`;
+      for (const [k, v] of manager.transcriptCache.entries()) {
+        if (k.startsWith(prefix) && Array.isArray(v?.payload?.referencedPaths)) {
+          return v.payload.referencedPaths;
+        }
+      }
+    } catch {}
+    return null;
+  };
+
   async function getConvWorkspaceInfo(convId, explicitCwd = "") {
     if (!convId || convId === "_mobile_uploads" || convId === "_workspace") {
       const roots = appendVerifiedCwdRoot([], explicitCwd);
       if (!roots.length && fs.existsSync(scratchRoot) && fs.statSync(scratchRoot).isDirectory()) roots.push(path.resolve(scratchRoot));
       return { roots, referencedPaths: [], artifacts: [] };
     }
+    const wsKey = `${convId}|${explicitCwd}`;
+    const wsHit = convWorkspaceCache.get(wsKey);
+    if (wsHit && (Date.now() - wsHit.at) < 30_000) {
+      return {
+        roots: [...wsHit.val.roots],
+        referencedPaths: [...wsHit.val.referencedPaths],
+        artifacts: [...wsHit.val.artifacts],
+      };
+    }
+    const storeWs = (val) => {
+      if (convWorkspaceCache.size >= 64) {
+        const oldest = convWorkspaceCache.keys().next().value;
+        if (oldest !== undefined) convWorkspaceCache.delete(oldest);
+      }
+      convWorkspaceCache.set(wsKey, { at: Date.now(), val });
+      return val;
+    };
     if (isNativeCodexId(convId) && codexManager.isConfigured()) {
       const cwd = await codexManager.getWorkspaceRoot(convId).catch(() => "");
-      let refs = [];
-      try { refs = (await codexManager.getTranscriptPayload(convId, { limit: 15 })).referencedPaths || []; } catch {}
+      let refs = findCachedReferencedPaths(codexManager, convId);
+      if (!refs) {
+        refs = [];
+        try { refs = (await codexManager.getTranscriptPayload(convId, { limit: 10 })).referencedPaths || []; } catch {}
+      }
       const roots = cwd && fs.existsSync(cwd) ? [path.resolve(cwd)] : [];
       for (const r of inferWorkspaceRoots(convId, refs)) {
         const rr = path.resolve(r);
         if (!roots.includes(rr)) roots.push(rr);
       }
-      return { roots: appendVerifiedCwdRoot(roots, explicitCwd), referencedPaths: refs, artifacts: [] };
+      return storeWs({ roots: appendVerifiedCwdRoot(roots, explicitCwd), referencedPaths: refs, artifacts: [] });
     }
     if (isNativeClaudeId(convId) && claudeManager.isConfigured()) {
       const cwd = await claudeManager.getWorkspaceRoot(convId).catch(() => "");
-      let refs = [];
-      try { refs = (await claudeManager.getTranscriptPayload(convId, { limit: 40 })).referencedPaths || []; } catch {}
+      let refs = findCachedReferencedPaths(claudeManager, convId);
+      if (!refs) {
+        refs = [];
+        try { refs = (await claudeManager.getTranscriptPayload(convId, { limit: 18 })).referencedPaths || []; } catch {}
+      }
       const roots = cwd && fs.existsSync(cwd) ? [path.resolve(cwd)] : [];
       for (const r of inferWorkspaceRoots(convId, refs)) {
         const rr = path.resolve(r);
         if (!roots.includes(rr)) roots.push(rr);
       }
-      return { roots: appendVerifiedCwdRoot(roots, explicitCwd), referencedPaths: refs, artifacts: [] };
+      return storeWs({ roots: appendVerifiedCwdRoot(roots, explicitCwd), referencedPaths: refs, artifacts: [] });
     }
     if (convId.startsWith("acp:")) {
       const sess = acpManager.sessions.get(convId);
@@ -266,12 +304,16 @@ export function createWorkspaceFileTools({
         const rr = path.resolve(r);
         if (!roots.includes(rr)) roots.push(rr);
       }
-      return { roots: appendVerifiedCwdRoot(roots, explicitCwd), referencedPaths: refs, artifacts: [] };
+      return storeWs({ roots: appendVerifiedCwdRoot(roots, explicitCwd), referencedPaths: refs, artifacts: [] });
     }
-    const parsed = parseDesktopTranscriptFull(convId, -1, "RUN_STATE_IDLE", { recentFullOnly: true });
+    const parsed = parseDesktopTranscriptFull(convId, -1, "RUN_STATE_IDLE", {
+      recentFullOnly: true,
+      preferCached: true,
+      skipCacheWrite: true,
+    });
     const roots = inferWorkspaceRoots(convId, parsed.referencedPaths);
     appendVerifiedCwdRoot(roots, explicitCwd);
-    return { roots, referencedPaths: parsed.referencedPaths || [], artifacts: parsed.artifacts || [] };
+    return storeWs({ roots, referencedPaths: parsed.referencedPaths || [], artifacts: parsed.artifacts || [] });
   }
 
   function getMobileUploadsDirsForConv(convId) {
@@ -345,6 +387,9 @@ export function createWorkspaceFileTools({
 
     if (scopeFilter === "all" || scopeFilter === "uploads") {
       for (const u of getMobileUploadsDirsForConv(routeConv)) pushUploadDir(u.dir, u.label);
+      for (const ws of workspaces) {
+        pushUploadDir(path.join(path.resolve(ws), ".cybr-uploads"), "Workspace Uploads");
+      }
       for (const a of artifacts) {
         if (q && !a.name.toLowerCase().includes(q) && !a.title.toLowerCase().includes(q)) continue;
         const key = seenKey(a.path);
@@ -557,6 +602,41 @@ export function createWorkspaceFileTools({
       return sendJson(res, 200, { ok: true, deleted: resolved });
     }
 
+    if (req.method === "PUT") {
+      const extPut = path.extname(resolved).toLowerCase();
+      if (IMAGE_EXTS.has(extPut) || VIDEO_EXTS.has(extPut) || AUDIO_EXTS.has(extPut) || extPut === ".pdf") {
+        return sendJson(res, 400, { error: "Binary files cannot be edited as text" });
+      }
+      const body = await readJsonBody(req);
+      if (typeof body?.content !== "string") {
+        return sendJson(res, 400, { error: "Missing string content" });
+      }
+      const bufOut = Buffer.from(body.content, "utf8");
+      if (bufOut.length > 2 * 1024 * 1024) {
+        return sendJson(res, 413, { error: "File exceeds 2 MB inline edit limit" });
+      }
+      const curSt = fs.statSync(resolved);
+      if (body.expectedMtimeMs && Math.abs(Math.round(curSt.mtimeMs) - Number(body.expectedMtimeMs)) > 1500) {
+        return sendJson(res, 409, { error: "File was modified externally; reopen before saving" });
+      }
+      const tmpPath = `${resolved}.cybrtmp_${process.pid}_${Date.now()}`;
+      try {
+        fs.writeFileSync(tmpPath, bufOut);
+        fs.renameSync(tmpPath, resolved);
+      } catch (err) {
+        try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
+        fs.writeFileSync(resolved, bufOut);
+      }
+      const nextSt = fs.statSync(resolved);
+      return sendJson(res, 200, {
+        ok: true,
+        path: resolved,
+        name: path.basename(resolved),
+        sizeBytes: nextSt.size,
+        mtimeMs: Math.round(nextSt.mtimeMs),
+      });
+    }
+
     const st = fs.statSync(resolved);
     const ext = path.extname(resolved).toLowerCase();
     const mimeType = MIME_BY_EXT[ext] || "application/octet-stream";
@@ -632,6 +712,7 @@ export function createWorkspaceFileTools({
     fs.closeSync(fd);
     return sendJson(res, 200, {
       name: path.basename(resolved), path: resolved, mimeType, sizeBytes: st.size,
+      mtimeMs: Math.round(st.mtimeMs),
       isImage: false, isPdf: false, isVideo: false, isAudio: false, isBinary: false,
       truncated: st.size > maxBytes, thumbUrlPath: "", content: buf.toString("utf8"),
     });

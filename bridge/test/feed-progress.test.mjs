@@ -37,9 +37,14 @@ test("createFeedCoordinator invalidates feed scopes and forwards SSE events", ()
   assert.equal(emitted[1].type, "turn_completed");
 
   coord.notifyListChanged("conv-99", { extraEvents: ["transcript_dirty"] });
-  assert.equal(invalidated[2], "");
+  assert.equal(invalidated[2], "desktop:");
   assert.equal(emitted[3].type, "transcript_dirty");
   assert.equal(emitted[4].type, "conversations_dirty");
+
+  coord.invalidateScope("provider:native:codex:xyz");
+  coord.invalidateScope("conv-99");
+  assert.equal(invalidated[3], "codex:");
+  assert.equal(invalidated[4], "desktop:");
 });
 
 test("createFeedCoordinator watchDirectory invalidates desktop preview cache on file writes", async () => {
@@ -750,4 +755,19 @@ test("buildCascadeAskQuestionPayload and desktop transcript preserve ask_questio
   } finally {
     await fsp.rm(dir, { recursive: true, force: true });
   }
+});
+
+test("one late cold load notifies all timed-out feed readers exactly once", async () => {
+  const events = [];
+  const read = createChatFeedCache({budgetMs:5, onRefresh:key=>events.push(key)});
+  let finish;
+  const load = () => new Promise(resolve=>{ finish=resolve; });
+  const results = await Promise.all([read("codex",load), read("codex",load)]);
+  assert.ok(results.every(r => r.delayed && !r.available));
+  finish({rows:[1]});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(events,["codex"]);
+  assert.deepEqual((await read("codex",load)).data.rows,[1]);
+  await read("claude",async()=>({rows:[]}));
+  assert.deepEqual(events,["codex"]);
 });

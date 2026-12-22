@@ -1,6 +1,6 @@
 # Hand-builds the Antigravity Native Android APK with Android SDK command-line tools.
 # Injects bridge\bridge-config.json defaults into res\values\bridge_defaults.xml automatically.
-param([switch]$Install)
+param([switch]$Install, [switch]$Preview)
 
 $ErrorActionPreference = "Stop"
 
@@ -36,7 +36,7 @@ $javac     = "$jdk\bin\javac.exe"
 $adb       = "$sdk\platform-tools\adb.exe"
 
 # Inject bridge defaults from bridge\bridge-config.json (gitignored locally)
-$cfgPath = "$app\bridge\bridge-config.json"
+$cfgPath = if ($env:CYBR_CONFIG_DIR) { Join-Path $env:CYBR_CONFIG_DIR 'bridge-config.json' } else { "$app\bridge\bridge-config.json" }
 $lanUrl = "http://192.168.1.100:4420"
 $tsUrl  = "http://100.64.0.1:4420"
 $token  = ""
@@ -63,7 +63,7 @@ $defaultsXml = @"
 "@
 Set-Content -Path "$app\res\values\bridge_defaults.xml" -Value $defaultsXml -Encoding UTF8
 
-$build = "$app\build"
+$build = if ($Preview) { "$app\build\preview" } else { "$app\build\android" }
 function Assert-LastExit($step) {
     if ($LASTEXITCODE -ne 0) {
         throw "$step failed with exit code $LASTEXITCODE"
@@ -77,9 +77,18 @@ Write-Host "1/7 compile resources"
 Assert-LastExit "aapt2 compile"
 
 Write-Host "2/7 link resources + manifest (generates R.java)"
+$manifest = "$app\AndroidManifest.xml"
+$package = 'com.cybrdelic.antigravity'
+$linkOptions = @()
+if ($Preview) {
+    $package += '.preview'
+    (Get-Content $manifest -Raw).Replace('@string/app_name','CYBR Remote') | Set-Content "$build\Preview.xml"
+    $manifest = "$build\Preview.xml"
+    $linkOptions = @('--rename-manifest-package', $package)
+}
 & $aapt2 link -o "$build\base.apk" `
     -I $plat `
-    --manifest "$app\AndroidManifest.xml" `
+    --manifest $manifest @linkOptions `
     -R "$build\compiled\res.zip" `
     -A "$app\assets" `
     --java "$build\gen" `
@@ -131,6 +140,6 @@ if ($Install) {
     Write-Host "Installing onto connected device..."
     & $adb install -r "$build\antigravity-remote.apk"
     Assert-LastExit "adb install"
-    & $adb shell am start -n "com.cybrdelic.antigravity/.MainActivity"
+    & $adb shell am start -n "$package/com.cybrdelic.antigravity.MainActivity"
     Assert-LastExit "adb start"
 }

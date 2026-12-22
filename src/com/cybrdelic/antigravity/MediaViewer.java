@@ -106,6 +106,9 @@ final class MediaViewer {
     private TextView subtitleTv;
     private TextView captionTv;
     private TextView indexBadgeTv;
+    private ImageView saveBtn;
+    private ImageView shareBtn;
+    private boolean transferInFlight = false;
     private View prevBtn;
     private View nextBtn;
     private View zoomResetBtn;
@@ -143,6 +146,7 @@ final class MediaViewer {
     private boolean userSeeking = false;
     private boolean looping = false;
     private boolean muted = false;
+    private boolean hostPaused = false;
     private float playbackSpeed = 1.0f;
     private int mediaDurationMs = 0;
     private int videoWidth = 0;
@@ -205,6 +209,8 @@ final class MediaViewer {
     }
 
     void onHostPause() {
+        hostPaused = true;
+        stopAudioPulse();
         if (mediaPlayer != null && mediaPrepared && mediaPlaying) {
             try {
                 mediaPlayer.pause();
@@ -216,6 +222,10 @@ final class MediaViewer {
         }
     }
 
+    void onHostResume() {
+        hostPaused = false;
+    }
+
     void release() {
         activeLoadGen++;
         mainHandler.removeCallbacks(progressRunnable);
@@ -224,6 +234,14 @@ final class MediaViewer {
         releaseMediaPlayer();
         releaseVideoSurface();
         closePdf();
+        compareMode = false;
+        compareGalleryIdx = -1;
+        currentRawBytes = null;
+        galleryItems.clear();
+        if (zoomView != null) {
+            zoomView.setBitmap(null);
+            zoomView.setCompareBitmap(null);
+        }
         if (overlay != null && overlay.getParent() != null) {
             rootFrame.removeView(overlay);
         }
@@ -238,9 +256,18 @@ final class MediaViewer {
         releaseMediaPlayer();
         releaseVideoSurface();
         closePdf();
+        compareMode = false;
+        compareGalleryIdx = -1;
+        currentRawBytes = null;
+        galleryItems.clear();
+        if (zoomView != null) {
+            zoomView.setBitmap(null);
+            zoomView.setCompareBitmap(null);
+        }
         if (overlay == null) return;
         View removing = overlay;
         overlay = null;
+        removing.setClickable(false);
         removing.animate()
             .alpha(0f)
             .setDuration(160)
@@ -345,6 +372,7 @@ final class MediaViewer {
         overlay.setBackgroundColor(0xFF0A0B0E);
         overlay.setClickable(true);
         overlay.setFocusable(true);
+        overlay.setElevation(dp(60));
         overlay.setAlpha(0f);
 
         zoomView = new ZoomImageView(ctx);
@@ -352,6 +380,8 @@ final class MediaViewer {
         zoomView.setFlingNavListener(delta -> {
             if (mode == MODE_IMAGE && galleryItems.size() > 1) {
                 stepGallery(delta);
+            } else if (mode == MODE_PDF && pdfPageCount > 1) {
+                stepPdf(delta);
             }
         });
         overlay.addView(zoomView, new FrameLayout.LayoutParams(
@@ -368,10 +398,12 @@ final class MediaViewer {
             }
         });
 
-        videoTextureView = new TextureView(ctx);
-        videoTextureView.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+        final TextureView thisTv = new TextureView(ctx);
+        videoTextureView = thisTv;
+        thisTv.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
             @Override
             public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) {
+                if (thisTv != videoTextureView) return;
                 releaseVideoSurface();
                 videoSurface = new Surface(surface);
                 if (mediaPlayer != null && mode == MODE_VIDEO) {
@@ -383,11 +415,13 @@ final class MediaViewer {
 
             @Override
             public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {
+                if (thisTv != videoTextureView) return;
                 updateVideoAspect();
             }
 
             @Override
             public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {
+                if (thisTv != videoTextureView) return true;
                 if (mediaPlayer != null) {
                     try { mediaPlayer.setSurface(null); } catch (Exception ignored) {}
                 }
@@ -421,16 +455,17 @@ final class MediaViewer {
         overlay.addView(videoStage, new FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        // Audio stage (glowing disc + title + format badge)
+        // Audio stage (glowing disc + format badge; padded cleanly clear of top & bottom bars)
         audioStage = new LinearLayout(ctx);
         audioStage.setOrientation(LinearLayout.VERTICAL);
         audioStage.setGravity(Gravity.CENTER);
-        audioStage.setPadding(dp(28), dp(24), dp(28), dp(24));
+        audioStage.setPadding(dp(28), insetTop + dp(76), dp(28), insetBottom + dp(164));
         audioStage.setVisibility(View.GONE);
         audioStage.setClickable(true);
         audioStage.setOnClickListener(v -> toggleChrome());
 
         audioDiscView = new FrameLayout(ctx);
+        audioDiscView.setContentDescription("Play or pause audio");
         audioDiscView.setBackground(Theme.circle(0xFF151923, 0xFF2F7CF6, dp(2)));
         ImageView audioDiscIcon = new ImageView(ctx);
         audioDiscIcon.setImageDrawable(new AgIcons("audio", 0xFF60A5FA).size(dp(44)));
@@ -445,14 +480,15 @@ final class MediaViewer {
 
         audioTitleTv = new TextView(ctx);
         audioTitleTv.setTextColor(0xFFF4F4F5);
-        audioTitleTv.setTextSize(17);
+        audioTitleTv.setTextSize(16);
         audioTitleTv.setTypeface(Typeface.DEFAULT_BOLD);
         audioTitleTv.setGravity(Gravity.CENTER);
         audioTitleTv.setMaxLines(2);
         audioTitleTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        audioTitleTv.setVisibility(View.GONE);
         LinearLayout.LayoutParams atLp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        atLp.topMargin = dp(18);
+        atLp.topMargin = dp(16);
         audioStage.addView(audioTitleTv, atLp);
 
         audioMetaTv = new TextView(ctx);
@@ -461,7 +497,7 @@ final class MediaViewer {
         audioMetaTv.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams amLp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        amLp.topMargin = dp(6);
+        amLp.topMargin = dp(14);
         audioStage.addView(audioMetaTv, amLp);
 
         overlay.addView(audioStage, new FrameLayout.LayoutParams(
@@ -533,7 +569,7 @@ final class MediaViewer {
         topBar.setBackgroundColor(0xD80A0B0E);
         topBar.setPadding(dp(12), insetTop + dp(8), dp(12), dp(10));
 
-        ImageView closeBtn = makeCircleIconBtn("close", v -> {
+        ImageView closeBtn = makeCircleIconBtn("close", "Close viewer", v -> {
             haptics.dismiss(v);
             dismiss();
         });
@@ -557,13 +593,15 @@ final class MediaViewer {
         subtitleTv.setTextColor(0xFF9CA3AF);
         subtitleTv.setTextSize(11.5f);
         subtitleTv.setSingleLine(true);
+        subtitleTv.setEllipsize(TextUtils.TruncateAt.END);
         titleCol.addView(subtitleTv);
         topBar.addView(titleCol);
 
         indexBadgeTv = new TextView(ctx);
         indexBadgeTv.setTextColor(0xFFE5E7EB);
         indexBadgeTv.setTextSize(12);
-        indexBadgeTv.setPadding(dp(9), dp(4), dp(9), dp(4));
+        indexBadgeTv.setSingleLine(true);
+        indexBadgeTv.setPadding(dp(9), dp(5), dp(9), dp(5));
         indexBadgeTv.setBackground(Theme.rect(0xFF1F222A, 0xFF323642, dp(1), dp(6)));
         LinearLayout.LayoutParams ibLp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -571,20 +609,24 @@ final class MediaViewer {
         indexBadgeTv.setLayoutParams(ibLp);
         topBar.addView(indexBadgeTv);
 
-        ImageView saveBtn = makeCircleIconBtn("download", v -> {
+        saveBtn = makeCircleIconBtn("download", "Save to device", v -> {
             haptics.tick(v);
             saveOrShare(false);
         });
         topBar.addView(saveBtn);
 
-        ImageView shareBtn = makeCircleIconBtn("share", v -> {
+        shareBtn = makeCircleIconBtn("share", "Share media", v -> {
             haptics.tick(v);
             saveOrShare(true);
         });
-        LinearLayout.LayoutParams shLp = new LinearLayout.LayoutParams(dp(38), dp(38));
-        shLp.leftMargin = dp(4);
+        LinearLayout.LayoutParams shLp = new LinearLayout.LayoutParams(dp(44), dp(44));
+        shLp.leftMargin = dp(6);
         shareBtn.setLayoutParams(shLp);
         topBar.addView(shareBtn);
+
+        topBar.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (zoomView != null && (b - t) > 0) zoomView.setTopChromeBottomPx(b - t);
+        });
 
         overlay.addView(topBar, new FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP));
@@ -669,13 +711,16 @@ final class MediaViewer {
 
         LinearLayout transportRow = new LinearLayout(ctx);
         transportRow.setOrientation(LinearLayout.HORIZONTAL);
-        transportRow.setGravity(Gravity.CENTER);
+        transportRow.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         trLp.topMargin = dp(8);
         transportRow.setLayoutParams(trLp);
 
-        loopBtn = makeTransportIconBtn("repeat", 34, 17, v -> {
+        LinearLayout leftGroup = new LinearLayout(ctx);
+        leftGroup.setOrientation(LinearLayout.HORIZONTAL);
+        leftGroup.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
+        loopBtn = makeTransportIconBtn("repeat", "Toggle loop", 40, 17, v -> {
             haptics.tick(v);
             looping = !looping;
             if (mediaPlayer != null && mediaPrepared) {
@@ -684,62 +729,71 @@ final class MediaViewer {
             updatePlaybackUi();
             scheduleAutoHideChrome();
         });
-        transportRow.addView(loopBtn);
+        leftGroup.addView(loopBtn);
+        transportRow.addView(leftGroup, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        ImageView rewBtn = makeTransportIconBtn("rewind", 38, 19, v -> {
+        LinearLayout centerGroup = new LinearLayout(ctx);
+        centerGroup.setOrientation(LinearLayout.HORIZONTAL);
+        centerGroup.setGravity(Gravity.CENTER);
+
+        ImageView rewBtn = makeTransportIconBtn("rewind", "Rewind 10 seconds", 42, 19, v -> {
             haptics.tick(v);
             seekBy(-10000);
             scheduleAutoHideChrome();
         });
-        LinearLayout.LayoutParams rwLp = new LinearLayout.LayoutParams(dp(38), dp(38));
-        rwLp.leftMargin = dp(10);
-        rewBtn.setLayoutParams(rwLp);
-        transportRow.addView(rewBtn);
+        centerGroup.addView(rewBtn);
 
         playPauseBtn = new ImageView(ctx);
+        playPauseBtn.setContentDescription("Play or pause");
         playPauseBtn.setImageDrawable(new AgIcons("play", 0xFFFFFFFF).size(dp(22)));
         playPauseBtn.setScaleType(ImageView.ScaleType.CENTER);
-        playPauseBtn.setBackground(Theme.circle(0xFF2F7CF6, Color.TRANSPARENT, 0));
-        LinearLayout.LayoutParams ppLp = new LinearLayout.LayoutParams(dp(46), dp(46));
-        ppLp.leftMargin = dp(14);
-        ppLp.rightMargin = dp(14);
+        playPauseBtn.setBackground(Theme.circle(0xFF2563EB, Color.TRANSPARENT, 0));
+        LinearLayout.LayoutParams ppLp = new LinearLayout.LayoutParams(dp(48), dp(48));
+        ppLp.leftMargin = dp(12);
+        ppLp.rightMargin = dp(12);
         playPauseBtn.setLayoutParams(ppLp);
         Spring.attachPressSpring(playPauseBtn, 0.90f);
         playPauseBtn.setOnClickListener(v -> {
             haptics.tick(v);
             togglePlayPause();
         });
-        transportRow.addView(playPauseBtn);
+        centerGroup.addView(playPauseBtn);
 
-        ImageView fwdBtn = makeTransportIconBtn("fast_forward", 38, 19, v -> {
+        ImageView fwdBtn = makeTransportIconBtn("fast_forward", "Forward 10 seconds", 42, 19, v -> {
             haptics.tick(v);
             seekBy(10000);
             scheduleAutoHideChrome();
         });
-        LinearLayout.LayoutParams fwLp = new LinearLayout.LayoutParams(dp(38), dp(38));
-        fwLp.rightMargin = dp(10);
-        fwdBtn.setLayoutParams(fwLp);
-        transportRow.addView(fwdBtn);
+        centerGroup.addView(fwdBtn);
+        transportRow.addView(centerGroup);
 
-        muteBtn = makeTransportIconBtn("volume_on", 34, 17, v -> {
+        LinearLayout rightGroup = new LinearLayout(ctx);
+        rightGroup.setOrientation(LinearLayout.HORIZONTAL);
+        rightGroup.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+
+        muteBtn = makeTransportIconBtn("volume_on", "Toggle mute", 40, 17, v -> {
             haptics.tick(v);
             muted = !muted;
             applyVolume();
             updatePlaybackUi();
             scheduleAutoHideChrome();
         });
-        transportRow.addView(muteBtn);
+        rightGroup.addView(muteBtn);
 
         speedBtn = new TextView(ctx);
+        speedBtn.setContentDescription("Playback speed");
         speedBtn.setText("1x");
         speedBtn.setTextColor(0xFFE5E7EB);
-        speedBtn.setTextSize(11.5f);
+        speedBtn.setTextSize(12f);
+        speedBtn.setSingleLine(true);
+        speedBtn.setGravity(Gravity.CENTER);
         speedBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        speedBtn.setPadding(dp(9), dp(5), dp(9), dp(5));
+        speedBtn.setMinHeight(dp(36));
+        speedBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
         speedBtn.setBackground(Theme.rect(0xFF1B1D24, 0xFF2E323D, dp(1), dp(8)));
         LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        spLp.leftMargin = dp(10);
+        spLp.leftMargin = dp(6);
         speedBtn.setLayoutParams(spLp);
         Spring.attachPressSpring(speedBtn, 0.94f);
         speedBtn.setOnClickListener(v -> {
@@ -747,7 +801,8 @@ final class MediaViewer {
             cycleSpeed();
             scheduleAutoHideChrome();
         });
-        transportRow.addView(speedBtn);
+        rightGroup.addView(speedBtn);
+        transportRow.addView(rightGroup, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         mediaControlsBox.addView(transportRow);
         bottomBar.addView(mediaControlsBox);
@@ -757,9 +812,14 @@ final class MediaViewer {
         navRow.setGravity(Gravity.CENTER_VERTICAL);
 
         prevBtn = makeNavPill("chevron_left", "Prev", v -> {
-            haptics.tick(v);
-            if (mode == MODE_PDF) stepPdf(-1);
-            else stepGallery(-1);
+            if (mode == MODE_PDF) {
+                if (pdfPageIdx <= 0) return;
+                haptics.tick(v);
+                stepPdf(-1);
+            } else {
+                haptics.tick(v);
+                stepGallery(-1);
+            }
         });
         navRow.addView(prevBtn);
 
@@ -770,8 +830,12 @@ final class MediaViewer {
         resetTv.setText("1x Reset");
         resetTv.setTextColor(0xFFD1D5DB);
         resetTv.setTextSize(12);
-        resetTv.setPadding(dp(12), dp(6), dp(12), dp(6));
+        resetTv.setSingleLine(true);
+        resetTv.setGravity(Gravity.CENTER);
+        resetTv.setMinHeight(dp(38));
+        resetTv.setPadding(dp(12), dp(8), dp(12), dp(8));
         resetTv.setBackground(Theme.rect(0xFF1B1D24, 0xFF2D313C, dp(1), dp(8)));
+        Spring.attachPressSpring(resetTv, 0.94f);
         resetTv.setOnClickListener(v -> {
             haptics.tick(v);
             zoomView.resetZoom();
@@ -783,8 +847,11 @@ final class MediaViewer {
         compareBtn.setText("Compare");
         compareBtn.setTextColor(0xFFD1D5DB);
         compareBtn.setTextSize(12);
-        compareBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
-        compareBtn.setBackground(Theme.rect(0xFF1B1D24, Color.TRANSPARENT, 0, dp(8)));
+        compareBtn.setSingleLine(true);
+        compareBtn.setGravity(Gravity.CENTER);
+        compareBtn.setMinHeight(dp(38));
+        compareBtn.setPadding(dp(12), dp(8), dp(12), dp(8));
+        compareBtn.setBackground(Theme.rect(0xFF1B1D24, 0xFF2D313C, dp(1), dp(8)));
         LinearLayout.LayoutParams cmpLp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         cmpLp.leftMargin = dp(8);
@@ -801,9 +868,14 @@ final class MediaViewer {
         navRow.addView(spacer2, new LinearLayout.LayoutParams(0, dp(1), 1f));
 
         nextBtn = makeNavPill("chevron_right", "Next", v -> {
-            haptics.tick(v);
-            if (mode == MODE_PDF) stepPdf(1);
-            else stepGallery(1);
+            if (mode == MODE_PDF) {
+                if (pdfPageIdx >= pdfPageCount - 1) return;
+                haptics.tick(v);
+                stepPdf(1);
+            } else {
+                haptics.tick(v);
+                stepGallery(1);
+            }
         });
         navRow.addView(nextBtn);
 
@@ -816,8 +888,9 @@ final class MediaViewer {
         overlay.animate().alpha(1f).setDuration(180).setInterpolator(new DecelerateInterpolator()).start();
     }
 
-    private ImageView makeTransportIconBtn(String iconName, int boxDp, int iconDp, View.OnClickListener onClick) {
+    private ImageView makeTransportIconBtn(String iconName, String desc, int boxDp, int iconDp, View.OnClickListener onClick) {
         ImageView iv = new ImageView(ctx);
+        iv.setContentDescription(desc);
         iv.setImageDrawable(new AgIcons(iconName, 0xFFE5E7EB).size(dp(iconDp)));
         iv.setScaleType(ImageView.ScaleType.CENTER);
         iv.setBackground(Theme.circle(0xFF1B1D24, 0xFF2E323D, dp(1)));
@@ -827,12 +900,13 @@ final class MediaViewer {
         return iv;
     }
 
-    private ImageView makeCircleIconBtn(String iconName, View.OnClickListener onClick) {
+    private ImageView makeCircleIconBtn(String iconName, String desc, View.OnClickListener onClick) {
         ImageView iv = new ImageView(ctx);
+        iv.setContentDescription(desc);
         iv.setImageDrawable(new AgIcons(iconName, 0xFFF4F4F5).size(dp(20)));
         iv.setScaleType(ImageView.ScaleType.CENTER);
         iv.setBackground(Theme.circle(0xFF1B1D24, 0xFF2E323D, dp(1)));
-        iv.setLayoutParams(new LinearLayout.LayoutParams(dp(38), dp(38)));
+        iv.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(44)));
         Spring.attachPressSpring(iv, 0.90f);
         iv.setOnClickListener(onClick);
         return iv;
@@ -842,7 +916,8 @@ final class MediaViewer {
         LinearLayout pill = new LinearLayout(ctx);
         pill.setOrientation(LinearLayout.HORIZONTAL);
         pill.setGravity(Gravity.CENTER_VERTICAL);
-        pill.setPadding(dp(12), dp(7), dp(12), dp(7));
+        pill.setMinimumHeight(dp(38));
+        pill.setPadding(dp(12), dp(8), dp(12), dp(8));
         pill.setBackground(Theme.rect(0xFF1B1D24, 0xFF2E323D, dp(1), dp(8)));
         Spring.attachPressSpring(pill, 0.94f);
         pill.setOnClickListener(onClick);
@@ -850,6 +925,7 @@ final class MediaViewer {
         iv.setImageDrawable(new AgIcons(icon, 0xFFF4F4F5).size(dp(16)));
         TextView tv = new TextView(ctx);
         tv.setText(text);
+        tv.setSingleLine(true);
         tv.setTextColor(0xFFF4F4F5);
         tv.setTextSize(12.5f);
         if ("chevron_left".equals(icon)) {
@@ -960,16 +1036,15 @@ final class MediaViewer {
 
         titleTv.setText(name);
         subtitleTv.setText(item.sizeBytes > 0 ? Models.formatBytesCompact(item.sizeBytes) : "Loading\u2026");
-        if (item.caption != null && !item.caption.isEmpty()) {
+        if (item.caption != null && !item.caption.trim().isEmpty()) {
             captionTv.setVisibility(View.VISIBLE);
-            captionTv.setText(item.caption);
-        } else if (item.path != null && !item.path.isEmpty()) {
-            captionTv.setVisibility(View.VISIBLE);
-            captionTv.setText(item.path);
+            captionTv.setText(item.caption.trim());
         } else {
             captionTv.setVisibility(View.GONE);
         }
 
+        prevBtn.setAlpha(1f);
+        nextBtn.setAlpha(1f);
         if (galleryItems.size() > 1) {
             indexBadgeTv.setVisibility(View.VISIBLE);
             indexBadgeTv.setText((galleryIdx + 1) + " / " + galleryItems.size());
@@ -997,45 +1072,50 @@ final class MediaViewer {
         zoomView.setBitmap(null);
         zoomView.setCompareBitmap(null);
         final long gen = ++activeLoadGen;
+        final boolean wantCompare = compareMode;
+        final int snapPrevIdx = wantCompare ? findCompareTargetIndex() : -1;
+        final String snapBeforeUrl = (snapPrevIdx >= 0 && snapPrevIdx != galleryIdx)
+            ? resolveMediaUrl(galleryItems.get(snapPrevIdx)) : "";
         ioExecutor.execute(() -> {
             try {
                 byte[] raw = api.fetchRawBytes(url);
                 Bitmap bmp = ApiClient.decodeSampledBitmap(raw, 2200);
                 Bitmap beforeBmp = null;
-                int prevImgIdx = findCompareTargetIndex();
-                if (compareMode && prevImgIdx >= 0 && prevImgIdx != galleryIdx) {
-                    String bUrl = resolveMediaUrl(galleryItems.get(prevImgIdx));
-                    if (!bUrl.isEmpty()) {
-                        try {
-                            beforeBmp = ApiClient.decodeSampledBitmap(api.fetchRawBytes(bUrl), 2200);
-                        } catch (Exception ignored) {}
-                    }
+                if (wantCompare && !snapBeforeUrl.isEmpty()) {
+                    try {
+                        beforeBmp = ApiClient.decodeSampledBitmap(api.fetchRawBytes(snapBeforeUrl), 2200);
+                    } catch (Exception ignored) {}
                 }
+                final Bitmap finalBmp = bmp;
                 final Bitmap finalBeforeBmp = beforeBmp;
-                final int finalPrevIdx = prevImgIdx;
                 mainHandler.post(() -> {
-                    if (gen != activeLoadGen || !isVisible()) return;
+                    if (gen != activeLoadGen || !isVisible()) {
+                        if (finalBmp != null && !finalBmp.isRecycled()) finalBmp.recycle();
+                        if (finalBeforeBmp != null && !finalBeforeBmp.isRecycled()) finalBeforeBmp.recycle();
+                        return;
+                    }
                     showSpinner(false);
                     currentRawBytes = raw;
-                    zoomView.setBitmap(bmp);
+                    zoomView.setBitmap(finalBmp);
                     if (compareMode && finalBeforeBmp != null) {
                         zoomView.setCompareBitmap(finalBeforeBmp);
-                        compareGalleryIdx = finalPrevIdx;
+                        compareGalleryIdx = snapPrevIdx;
                     } else {
+                        if (finalBeforeBmp != null && !finalBeforeBmp.isRecycled()) finalBeforeBmp.recycle();
                         compareMode = false;
                         zoomView.setCompareBitmap(null);
                     }
                     updateCompareButtonUi();
                     Spring.pop(zoomView, 0.95f);
                     StringBuilder sub = new StringBuilder();
-                    sub.append(bmp.getWidth()).append(" \u00d7 ").append(bmp.getHeight());
+                    sub.append(finalBmp.getWidth()).append(" \u00d7 ").append(finalBmp.getHeight());
                     if (raw.length > 0) sub.append(" \u00b7 ").append(Models.formatBytesCompact(raw.length));
                     if (item.mimeType != null && !item.mimeType.isEmpty()) {
                         String shortFmt = item.mimeType.replace("image/", "").toUpperCase(Locale.US);
                         sub.append(" \u00b7 ").append(shortFmt);
                     }
-                    if (compareMode && finalPrevIdx >= 0) {
-                        sub.append(" \u00b7 Split vs #").append(finalPrevIdx + 1);
+                    if (compareMode && snapPrevIdx >= 0) {
+                        sub.append(" \u00b7 Split vs #").append(snapPrevIdx + 1);
                     }
                     subtitleTv.setText(sub.toString());
                 });
@@ -1075,11 +1155,11 @@ final class MediaViewer {
         if (compareMode) {
             compareBtn.setText("Split On");
             compareBtn.setTextColor(0xFFFFFFFF);
-            compareBtn.setBackground(Theme.rect(0xFF2F7CF6, Color.TRANSPARENT, 0, dp(8)));
+            compareBtn.setBackground(Theme.rect(0xFF2563EB, 0xFF3B82F6, dp(1), dp(8)));
         } else {
             compareBtn.setText("Compare");
             compareBtn.setTextColor(0xFFD1D5DB);
-            compareBtn.setBackground(Theme.rect(0xFF1B1D24, Color.TRANSPARENT, 0, dp(8)));
+            compareBtn.setBackground(Theme.rect(0xFF1B1D24, 0xFF2D313C, dp(1), dp(8)));
         }
     }
 
@@ -1088,10 +1168,45 @@ final class MediaViewer {
         compareMode = !compareMode;
         if (!compareMode) {
             compareGalleryIdx = -1;
-        } else {
-            compareGalleryIdx = findCompareTargetIndex();
+            if (zoomView != null) zoomView.setCompareBitmap(null);
+            updateCompareButtonUi();
+            return;
         }
+        compareGalleryIdx = findCompareTargetIndex();
         updateCompareButtonUi();
+        if (zoomView != null && zoomView.hasBitmap() && compareGalleryIdx >= 0 && compareGalleryIdx != galleryIdx) {
+            final int snapPrevIdx = compareGalleryIdx;
+            final String snapBeforeUrl = resolveMediaUrl(galleryItems.get(snapPrevIdx));
+            if (snapBeforeUrl.isEmpty()) {
+                compareMode = false;
+                updateCompareButtonUi();
+                return;
+            }
+            final long gen = ++activeLoadGen;
+            ioExecutor.execute(() -> {
+                Bitmap beforeBmp = null;
+                try {
+                    beforeBmp = ApiClient.decodeSampledBitmap(api.fetchRawBytes(snapBeforeUrl), 2200);
+                } catch (Exception ignored) {}
+                final Bitmap finalBefore = beforeBmp;
+                mainHandler.post(() -> {
+                    if (gen != activeLoadGen || !isVisible() || !compareMode) {
+                        if (finalBefore != null && !finalBefore.isRecycled()) finalBefore.recycle();
+                        return;
+                    }
+                    if (finalBefore != null) {
+                        zoomView.setCompareBitmap(finalBefore);
+                        compareGalleryIdx = snapPrevIdx;
+                    } else {
+                        compareMode = false;
+                        zoomView.setCompareBitmap(null);
+                        Toast.makeText(ctx, "Could not load comparison image", Toast.LENGTH_SHORT).show();
+                    }
+                    updateCompareButtonUi();
+                });
+            });
+            return;
+        }
         loadCurrentGalleryItem();
     }
 
@@ -1138,7 +1253,7 @@ final class MediaViewer {
         }
 
         final String fullUrl = api.resolveUrl(relOrFullUrl);
-        final Map<String, String> headers = api.getAuthHeaders();
+        final Map<String, String> headers = api.getAuthHeadersForUrl(fullUrl);
 
         try {
             MediaPlayer mp = new MediaPlayer();
@@ -1204,15 +1319,15 @@ final class MediaViewer {
                 try {
                     player.setLooping(looping);
                     applyVolume();
-                    player.start();
-                    mediaPlaying = true;
-                    if (playbackSpeed != 1.0f) {
+                    if (!hostPaused) {
+                        player.start();
+                        mediaPlaying = true;
                         applySpeedWhilePlaying(player);
                     }
                 } catch (Exception ignored) {}
-                if (mode == MODE_AUDIO) {
+                if (mediaPlaying && mode == MODE_AUDIO) {
                     startAudioPulse();
-                } else if (videoPosterView.getVisibility() == View.VISIBLE) {
+                } else if (mediaPlaying && videoPosterView.getVisibility() == View.VISIBLE) {
                     videoPosterView.postDelayed(() -> {
                         if (gen == activeLoadGen && mediaPlaying && videoPosterView.getVisibility() == View.VISIBLE) {
                             videoPosterView.setVisibility(View.GONE);
@@ -1221,8 +1336,10 @@ final class MediaViewer {
                 }
                 updatePlaybackUi();
                 mainHandler.removeCallbacks(progressRunnable);
-                mainHandler.post(progressRunnable);
-                scheduleAutoHideChrome();
+                if (mediaPlaying) {
+                    mainHandler.post(progressRunnable);
+                    scheduleAutoHideChrome();
+                }
             });
 
             mp.setOnCompletionListener(player -> {
@@ -1244,10 +1361,8 @@ final class MediaViewer {
 
             mp.setOnErrorListener((player, what, extra) -> {
                 if (gen != activeLoadGen) return true;
-                mediaPlaying = false;
-                mediaPrepared = false;
-                mainHandler.removeCallbacks(progressRunnable);
                 stopAudioPulse();
+                releaseMediaPlayer();
                 showError("Cannot stream this " + (isVideo ? "video" : "audio")
                     + " codec (" + what + "/" + extra + ").");
                 return true;
@@ -1256,6 +1371,7 @@ final class MediaViewer {
             mp.setDataSource(ctx, Uri.parse(fullUrl), headers);
             mp.prepareAsync();
         } catch (Exception e) {
+            releaseMediaPlayer();
             showError("Playback failed: " + e.getMessage());
         }
     }
@@ -1278,9 +1394,7 @@ final class MediaViewer {
                 mediaCompleted = false;
                 mediaPlayer.start();
                 mediaPlaying = true;
-                if (playbackSpeed != 1.0f) {
-                    applySpeedWhilePlaying(mediaPlayer);
-                }
+                applySpeedWhilePlaying(mediaPlayer);
                 if (mode == MODE_AUDIO) startAudioPulse();
                 mainHandler.removeCallbacks(progressRunnable);
                 mainHandler.post(progressRunnable);
@@ -1357,7 +1471,7 @@ final class MediaViewer {
 
     private void updateCenterPlayVisibility() {
         if (centerPlayBtn == null) return;
-        if (mode != MODE_VIDEO) {
+        if (mode != MODE_VIDEO || !mediaPrepared || (spinner != null && spinner.getVisibility() == View.VISIBLE)) {
             centerPlayBtn.setVisibility(View.GONE);
             return;
         }
@@ -1485,8 +1599,12 @@ final class MediaViewer {
                 synchronized (MediaViewer.this) {
                     if (pdfRenderer == null) return;
                     try (PdfRenderer.Page page = pdfRenderer.openPage(pageIdx)) {
-                        int targetW = Math.min(2000, Math.max(1080, page.getWidth() * 2));
-                        int targetH = Math.max(100, Math.round(targetW * (page.getHeight() / (float) Math.max(1, page.getWidth()))));
+                        float pw = Math.max(1f, page.getWidth());
+                        float ph = Math.max(1f, page.getHeight());
+                        float scale = Math.min(2000f / pw, 2400f / ph);
+                        scale = Math.min(scale, Math.max(2f, 1080f / pw));
+                        int targetW = Math.max(100, Math.round(pw * scale));
+                        int targetH = Math.max(100, Math.round(ph * scale));
                         rendered = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888);
                         rendered.eraseColor(Color.WHITE);
                         page.render(rendered, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
@@ -1524,16 +1642,27 @@ final class MediaViewer {
         }
     }
 
+    private void setTransferInFlight(boolean busy) {
+        transferInFlight = busy;
+        float a = busy ? 0.45f : 1f;
+        if (saveBtn != null) { saveBtn.setEnabled(!busy); saveBtn.setAlpha(a); }
+        if (shareBtn != null) { shareBtn.setEnabled(!busy); shareBtn.setAlpha(a); }
+        if (openExtBtn != null) { openExtBtn.setEnabled(!busy); openExtBtn.setAlpha(a); }
+    }
+
     private void openExternallyFallback() {
+        if (transferInFlight) return;
         final String url = currentMediaUrl;
         final String fileName = currentFileName;
         final String mime = currentMimeType;
         if (url == null || url.isEmpty()) return;
+        setTransferInFlight(true);
         Toast.makeText(ctx, "Downloading for external player\u2026", Toast.LENGTH_SHORT).show();
         ioExecutor.execute(() -> {
             try {
                 Uri uri = saveToMediaStore(null, url, fileName, mime);
                 mainHandler.post(() -> {
+                    setTransferInFlight(false);
                     try {
                         Intent view = new Intent(Intent.ACTION_VIEW);
                         view.setDataAndType(uri, mime != null && !mime.isEmpty() ? mime : "*/*");
@@ -1544,7 +1673,10 @@ final class MediaViewer {
                     }
                 });
             } catch (Exception e) {
-                mainHandler.post(() -> Toast.makeText(ctx, "Download failed: " + e.getMessage(), Toast.LENGTH_SHORT).show());
+                mainHandler.post(() -> {
+                    setTransferInFlight(false);
+                    Toast.makeText(ctx, "Download failed: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+                });
             }
         });
     }
@@ -1586,6 +1718,7 @@ final class MediaViewer {
     }
 
     private void saveOrShare(boolean shareAfterSave) {
+        if (transferInFlight) return;
         final byte[] bytes = currentRawBytes;
         final String streamUrl = currentMediaUrl;
         final String fileName = currentFileName;
@@ -1594,6 +1727,7 @@ final class MediaViewer {
             Toast.makeText(ctx, "Still loading\u2026", Toast.LENGTH_SHORT).show();
             return;
         }
+        setTransferInFlight(true);
         if (bytes == null || bytes.length == 0) {
             Toast.makeText(ctx, shareAfterSave ? "Preparing share\u2026" : "Saving\u2026", Toast.LENGTH_SHORT).show();
         }
@@ -1605,6 +1739,7 @@ final class MediaViewer {
                     : (lowMime.startsWith("video/") ? "Saved to Movies/Antigravity"
                     : (lowMime.startsWith("audio/") ? "Saved to Music/Antigravity" : "Saved to Downloads/Antigravity"));
                 mainHandler.post(() -> {
+                    setTransferInFlight(false);
                     if (shareAfterSave) {
                         Intent send = new Intent(Intent.ACTION_SEND);
                         send.setType(mime != null && !mime.isEmpty() ? mime : "*/*");
@@ -1616,7 +1751,10 @@ final class MediaViewer {
                     }
                 });
             } catch (Exception e) {
-                mainHandler.post(() -> Toast.makeText(ctx, "Save failed: " + e.getMessage(), Toast.LENGTH_SHORT).show());
+                mainHandler.post(() -> {
+                    setTransferInFlight(false);
+                    Toast.makeText(ctx, "Save failed: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+                });
             }
         });
     }
@@ -1624,6 +1762,7 @@ final class MediaViewer {
     private void showSpinner(boolean show) {
         spinner.setVisibility(show ? View.VISIBLE : View.GONE);
         if (show) errorBox.setVisibility(View.GONE);
+        updateCenterPlayVisibility();
     }
 
     private void showError(String msg) {
@@ -1633,6 +1772,8 @@ final class MediaViewer {
         if (openExtBtn != null) {
             openExtBtn.setVisibility((mode == MODE_VIDEO || mode == MODE_AUDIO) ? View.VISIBLE : View.GONE);
         }
+        setChromeVisible(true);
+        updateCenterPlayVisibility();
     }
 
     private int dp(int v) {
@@ -1666,14 +1807,27 @@ final class MediaViewer {
         private float minScale = 1f;
         private float maxScale = 6f;
         private boolean scalingNow = false;
+        private long lastScaleEndMs = 0L;
+        private ValueAnimator activeZoomAnim;
+        private int topChromeBottomPx = 0;
         private TapListener tapListener;
         private FlingNavListener flingNavListener;
+
+        private void cancelZoomAnim() {
+            if (activeZoomAnim != null) {
+                activeZoomAnim.cancel();
+                activeZoomAnim = null;
+            }
+        }
 
         ZoomImageView(Context ctx) {
             super(ctx);
             splitLinePaint.setColor(0xEEFFFFFF);
+            splitLinePaint.setStyle(Paint.Style.STROKE);
+            splitLinePaint.setStrokeCap(Paint.Cap.ROUND);
+            splitLinePaint.setStrokeJoin(Paint.Join.ROUND);
             splitLinePaint.setStrokeWidth(ctx.getResources().getDisplayMetrics().density * 2f);
-            splitKnobPaint.setColor(0xFF2F7CF6);
+            splitKnobPaint.setColor(0xFF2563EB);
             splitKnobPaint.setStyle(Paint.Style.FILL);
             labelBgPaint.setColor(0xB00A0B0E);
             labelTextPaint.setColor(0xFFF4F4F5);
@@ -1683,6 +1837,7 @@ final class MediaViewer {
             scaleDetector = new ScaleGestureDetector(ctx, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
                 @Override
                 public boolean onScaleBegin(ScaleGestureDetector detector) {
+                    cancelZoomAnim();
                     scalingNow = true;
                     return true;
                 }
@@ -1702,6 +1857,7 @@ final class MediaViewer {
                 @Override
                 public void onScaleEnd(ScaleGestureDetector detector) {
                     scalingNow = false;
+                    lastScaleEndMs = android.os.SystemClock.uptimeMillis();
                     if (currentScale() < minScale) {
                         animateToFit();
                     }
@@ -1747,6 +1903,7 @@ final class MediaViewer {
                 @Override
                 public boolean onFling(MotionEvent e1, MotionEvent e2, float velocityX, float velocityY) {
                     if (bitmap == null || flingNavListener == null) return false;
+                    if (android.os.SystemClock.uptimeMillis() - lastScaleEndMs < 250L) return false;
                     if (currentScale() <= minScale * 1.05f && Math.abs(velocityX) > 1200f && Math.abs(velocityX) > Math.abs(velocityY) * 1.4f) {
                         flingNavListener.onStep(velocityX < 0 ? 1 : -1);
                         return true;
@@ -1758,8 +1915,11 @@ final class MediaViewer {
 
         void setTapListener(TapListener l) { this.tapListener = l; }
         void setFlingNavListener(FlingNavListener l) { this.flingNavListener = l; }
+        void setTopChromeBottomPx(int px) { this.topChromeBottomPx = Math.max(0, px); }
+        boolean hasBitmap() { return bitmap != null && !bitmap.isRecycled(); }
 
         void setBitmap(Bitmap bmp) {
+            cancelZoomAnim();
             this.bitmap = bmp;
             fitToView();
             invalidate();
@@ -1836,16 +1996,30 @@ final class MediaViewer {
                 float d = getResources().getDisplayMetrics().density;
                 canvas.drawLine(splitX, 0f, splitX, getHeight(), splitLinePaint);
                 float cy = getHeight() * 0.5f;
-                canvas.drawCircle(splitX, cy, 15f * d, splitKnobPaint);
-                canvas.drawCircle(splitX, cy, 15f * d, splitLinePaint);
-                float pillPad = 7f * d;
-                float topY = getHeight() * 0.14f;
-                RectF bRect = new RectF(12f * d, topY, 72f * d, topY + 22f * d);
+                float knobR = 18f * d;
+                canvas.drawCircle(splitX, cy, knobR, splitKnobPaint);
+                canvas.drawCircle(splitX, cy, knobR, splitLinePaint);
+                // Crisp left/right drag chevrons inside knob
+                float chOff = 4.5f * d;
+                float chSize = 3.8f * d;
+                canvas.drawLine(splitX - chOff, cy - chSize, splitX - chOff - chSize, cy, splitLinePaint);
+                canvas.drawLine(splitX - chOff - chSize, cy, splitX - chOff, cy + chSize, splitLinePaint);
+                canvas.drawLine(splitX + chOff, cy - chSize, splitX + chOff + chSize, cy, splitLinePaint);
+                canvas.drawLine(splitX + chOff + chSize, cy, splitX + chOff, cy + chSize, splitLinePaint);
+
+                Paint.FontMetrics fm = labelTextPaint.getFontMetrics();
+                float textH = fm.descent - fm.ascent;
+                float pillH = textH + 10f * d;
+                float pillPad = 9f * d;
+                float topY = Math.max(topChromeBottomPx + 12f * d, getHeight() * 0.14f);
+                float bW = labelTextPaint.measureText("BEFORE") + pillPad * 2f;
+                RectF bRect = new RectF(12f * d, topY, 12f * d + bW, topY + pillH);
                 canvas.drawRoundRect(bRect, 6f * d, 6f * d, labelBgPaint);
-                canvas.drawText("BEFORE", bRect.left + pillPad, bRect.top + 15f * d, labelTextPaint);
-                RectF aRect = new RectF(getWidth() - 68f * d, topY, getWidth() - 12f * d, topY + 22f * d);
+                canvas.drawText("BEFORE", bRect.left + pillPad, bRect.top + 5f * d - fm.ascent, labelTextPaint);
+                float aW = labelTextPaint.measureText("AFTER") + pillPad * 2f;
+                RectF aRect = new RectF(getWidth() - 12f * d - aW, topY, getWidth() - 12f * d, topY + pillH);
                 canvas.drawRoundRect(aRect, 6f * d, 6f * d, labelBgPaint);
-                canvas.drawText("AFTER", aRect.left + pillPad, aRect.top + 15f * d, labelTextPaint);
+                canvas.drawText("AFTER", aRect.left + pillPad, aRect.top + 5f * d - fm.ascent, labelTextPaint);
             } else {
                 canvas.drawBitmap(bitmap, drawMatrix, bmpPaint);
             }
@@ -1902,11 +2076,13 @@ final class MediaViewer {
 
         private void animateToFit() {
             if (bitmap == null) return;
+            cancelZoomAnim();
             float startScale = currentScale();
             float endScale = minScale;
             float focalX = getWidth() * 0.5f;
             float focalY = getHeight() * 0.5f;
             ValueAnimator anim = ValueAnimator.ofFloat(startScale, endScale);
+            activeZoomAnim = anim;
             anim.setDuration(190);
             anim.setInterpolator(new DecelerateInterpolator());
             anim.addUpdateListener(a -> {
@@ -1921,9 +2097,11 @@ final class MediaViewer {
         }
 
         private void animateScaleAt(float targetScale, float focalX, float focalY) {
+            cancelZoomAnim();
             float startScale = currentScale();
             float clamped = Math.min(maxScale, targetScale);
             ValueAnimator anim = ValueAnimator.ofFloat(startScale, clamped);
+            activeZoomAnim = anim;
             anim.setDuration(190);
             anim.setInterpolator(new DecelerateInterpolator());
             anim.addUpdateListener(a -> {

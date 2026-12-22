@@ -4,6 +4,8 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import java.net.URLDecoder;
 import java.text.SimpleDateFormat;
+import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Date;
@@ -15,6 +17,12 @@ import java.util.TimeZone;
 
 final class Models {
     private Models() {}
+
+    static String str(JSONObject o, String key, String def) {
+        if (o == null || key == null || o.isNull(key)) return def;
+        String v = o.optString(key, def);
+        return v != null ? v : def;
+    }
 
     static String extractExtPath(String path) {
         if (path == null) return "";
@@ -102,6 +110,7 @@ final class Models {
 
     static final class ToolCallItem {
         String name = "";
+        String stepId = "";
         String kind = "tool"; // read, search, edit, write, artifact, command, subagent, question, workflow, tool
         String label = "";
         String summary = "";
@@ -114,11 +123,35 @@ final class Models {
         String diffSnippet = "";
         String args = "";
         String output = "";
-        String status = "DONE"; // DONE, RUNNING, STOPPED, DAEMON
+        boolean argsTruncated;
+        boolean outputTruncated;
+        int totalOutputLines;
+        int durationSec;
+        String status = "DONE"; // DONE, RUNNING, STOPPED, DAEMON, ERROR, WAITING
         long startedMs;
+        long logMtimeMs;
+        String taskId = "";
+        String commandLine = "";
+        Integer exitCode = null;
+        String lastOutputLine = "";
+        String agentAction = ""; // spawn, message, swarm, workflow, manage, cli_exec, wait, stop, resume
+        String agentRole = "";
+        String agentType = "";
+        String agentModel = "";
+        String agentPrompt = "";
         String subagentConvId = "";
+        final List<String> subagentConvIds = new ArrayList<>();
         final List<QuestionSpec> questions = new ArrayList<>();
         final List<MediaItem> media = new ArrayList<>();
+    }
+
+    static final class FullStepDetail {
+        String stepId = "";
+        String name = "";
+        String args = "";
+        String output = "";
+        String diffSnippet = "";
+        String thoughts = "";
     }
 
     static final class FileChangeItem {
@@ -147,16 +180,30 @@ final class Models {
     static final class SubagentItem {
         String id = "";
         String role = "";
+        String typeName = "";
+        String model = "";
+        String provider = "";
+        String promptPreview = "";
+        String replySnippet = "";
+        String activeTool = "";
+        long startedMs;
+        int durationSec;
         String status = "";
         String derivedState = "idle";
         String focus = "";
         int stepCount;
         String updateTime = "";
+        final List<String> recentSteps = new ArrayList<>();
     }
 
     static final class BgTaskItem {
         String taskId = "";
         String summary = "";
+        String commandLine = "";
+        String lastOutputLine = "";
+        long startedMs;
+        long logMtimeMs;
+        Integer exitCode = null;
         String status = "";
         boolean isDaemon;
         String output = "";
@@ -191,6 +238,8 @@ final class Models {
         long cacheReadTokens;
         long totalTokens;
         int responses;
+        double estCostUsd;
+        double cacheSavingsUsd;
     }
 
     static final class UsageWindow {
@@ -200,6 +249,9 @@ final class Models {
         long totalTokens;
         int turns;
         int responses;
+        double estCostUsd;
+        double cacheSavingsUsd;
+        double cacheHitPct;
         final List<ModelUsageRow> byModel = new ArrayList<>();
     }
 
@@ -211,8 +263,28 @@ final class Models {
         int conversationCount;
         int runningCount;
         final UsageWindow window5h = new UsageWindow();
+        final UsageWindow window24h = new UsageWindow();
         final UsageWindow window7d = new UsageWindow();
         final UsageWindow allTime = new UsageWindow();
+    }
+
+    static final class TopConversationSpend {
+        String id = "";
+        String provider = "";
+        String label = "";
+        long tokens;
+        double estCostUsd;
+        int turns;
+    }
+
+    static final class CreditBurnEntry {
+        String provider = "";
+        Double latestBalance;
+        String unit = "credits";
+        double spent24h;
+        double spent7d;
+        double creditsPerHour;
+        Double runwayHours;
     }
 
     static final class UsageSummary {
@@ -221,9 +293,15 @@ final class Models {
         int conversationCount;
         int runningCount;
         final UsageWindow window5h = new UsageWindow();
+        final UsageWindow window24h = new UsageWindow();
         final UsageWindow window7d = new UsageWindow();
         final UsageWindow allTime = new UsageWindow();
         final List<ProviderUsageEntry> byProvider = new ArrayList<>();
+        final List<TopConversationSpend> topConversations = new ArrayList<>();
+        final Map<String, CreditBurnEntry> creditBurn = new LinkedHashMap<>();
+        double exactUsd5h;
+        double exactUsd24h;
+        double exactUsd7d;
     }
 
     static final class FileEntry {
@@ -247,6 +325,7 @@ final class Models {
         String path = "";
         String mimeType = "";
         long sizeBytes;
+        long mtimeMs;
         boolean isImage;
         boolean isPdf;
         boolean isVideo;
@@ -355,11 +434,19 @@ final class Models {
         String quoteText = "";
     }
 
+    static final class ActivityEvent {
+        String type = ""; // phase, thought, step
+        String text = "";
+        int stepIndex = -1;
+        String timestamp = "";
+    }
+
     static final class TurnActivity {
         int durationSec;
         int exploredCount;
         final List<String> thoughts = new ArrayList<>();
         final List<ToolCallItem> steps = new ArrayList<>();
+        final List<ActivityEvent> events = new ArrayList<>();
     }
 
     static final class TimelineItem {
@@ -370,6 +457,10 @@ final class Models {
         String text = "";
         boolean isLive;
         boolean wasStopped;
+        long turnInputTokens;
+        long turnOutputTokens;
+        long turnCacheReadTokens;
+        double turnEstCostUsd;
         TurnActivity activity;
         final List<FileChangeItem> filesChanged = new ArrayList<>();
         final List<ArtifactMeta> artifacts = new ArrayList<>();
@@ -483,13 +574,78 @@ final class Models {
         boolean canUpload = true;
         boolean canBrowseFiles = true;
         boolean canGit = true;
+        String parentConversationId = "";
+        String spawnedBy = "";
+        int subagentCount;
+        int liveSubagentCount;
         final List<StepItem> activeSteps = new ArrayList<>();
+        final List<SubagentItem> subagents = new ArrayList<>();
+
+        ConversationItem copy() {
+            ConversationItem c = new ConversationItem();
+            c.id = id;
+            c.provider = provider;
+            c.providerLabel = providerLabel;
+            c.source = source;
+            c.title = title;
+            c.summary = summary;
+            c.projectId = projectId;
+            c.cwd = cwd;
+            c.branch = branch;
+            c.runState = runState;
+            c.createTime = createTime;
+            c.updateTime = updateTime;
+            c.pinned = pinned;
+            c.starred = starred;
+            c.archived = archived;
+            c.currentFocus = currentFocus;
+            c.lastTool = lastTool;
+            c.stepCount = stepCount;
+            c.artifactCount = artifactCount;
+            c.mediaCount = mediaCount;
+            c.lastReplySnippet = lastReplySnippet;
+            c.totalTokens = totalTokens;
+            c.contextUsedTokens = contextUsedTokens;
+            c.contextLimitTokens = contextLimitTokens;
+            c.contextPct = contextPct;
+            c.activeModel = activeModel;
+            c.effort = effort;
+            c.approvalMode = approvalMode;
+            c.derivedState = derivedState;
+            c.statusLabel = statusLabel;
+            c.statusDetail = statusDetail;
+            c.isWorking = isWorking;
+            c.activeSinceMs = activeSinceMs;
+            c.queuedCount = queuedCount;
+            c.matchSource = matchSource;
+            c.matchSnippet = matchSnippet;
+            c.canSend = canSend;
+            c.canStop = canStop;
+            c.canFork = canFork;
+            c.canRename = canRename;
+            c.canArchive = canArchive;
+            c.canDelete = canDelete;
+            c.canApprove = canApprove;
+            c.canUpload = canUpload;
+            c.canBrowseFiles = canBrowseFiles;
+            c.canGit = canGit;
+            c.parentConversationId = parentConversationId;
+            c.spawnedBy = spawnedBy;
+            c.subagentCount = subagentCount;
+            c.liveSubagentCount = liveSubagentCount;
+            c.activeSteps.addAll(activeSteps);
+            c.subagents.addAll(subagents);
+            return c;
+        }
 
         boolean isCodex() { return "codex".equalsIgnoreCase(provider); }
         boolean isClaude() { return "claude".equalsIgnoreCase(provider) || "claude-code".equalsIgnoreCase(provider); }
+        boolean isAcp() { return "acp".equalsIgnoreCase(source) || (id != null && id.startsWith("acp:")); }
         boolean isStaticSnapshot() { return id != null && id.startsWith("provider:") && !id.startsWith("provider:native:"); }
 
         boolean isRunning() {
+            if (isWaiting() || isStopping() || isStopped()
+                    || "completed".equals(derivedState) || "idle".equals(derivedState)) return false;
             return isWorking || "RUN_STATE_RUNNING".equals(runState) || "running".equals(derivedState);
         }
 
@@ -649,21 +805,21 @@ final class Models {
             JSONObject po = provs.optJSONObject(key);
             if (po == null) continue;
             ProviderSetting ps = new ProviderSetting();
-            ps.id = normalizeProviderKey(po.optString("id", key));
-            ps.engine = po.optString("engine", "desktop");
-            ps.model = po.optString("model", "");
-            ps.effort = po.optString("effort", "");
-            ps.approvalMode = normalizeApprovalMode(po.optString("approvalMode", "ask"));
+            ps.id = normalizeProviderKey(str(po, "id", key));
+            ps.engine = str(po, "engine", "desktop");
+            ps.model = str(po, "model", "");
+            ps.effort = str(po, "effort", "");
+            ps.approvalMode = normalizeApprovalMode(str(po, "approvalMode", "ask"));
             ps.yoloEnabled = po.optBoolean("yoloEnabled", "yolo".equals(ps.approvalMode));
             ps.configured = po.optBoolean("configured", true);
             ps.acpInstalled = po.optBoolean("acpInstalled", false);
             ps.lsConnected = po.optBoolean("lsConnected", false);
-            ps.approvalPolicy = po.optString("approvalPolicy", "");
-            ps.sandbox = po.optString("sandbox", "");
-            ps.permissionMode = po.optString("permissionMode", "");
-            ps.acpMode = po.optString("acpMode", "");
-            ps.authMode = po.optString("authMode", "");
-            ps.desktopNote = po.optString("desktopNote", "");
+            ps.approvalPolicy = str(po, "approvalPolicy", "");
+            ps.sandbox = str(po, "sandbox", "");
+            ps.permissionMode = str(po, "permissionMode", "");
+            ps.acpMode = str(po, "acpMode", "");
+            ps.authMode = str(po, "authMode", "");
+            ps.desktopNote = str(po, "desktopNote", "");
             out.put(key, ps);
         }
         return out;
@@ -672,37 +828,44 @@ final class Models {
     static ConversationItem parseConversation(JSONObject o) {
         ConversationItem c = new ConversationItem();
         if (o == null) return c;
-        c.id = o.optString("id", "");
-        c.source = o.optString("source", c.id.startsWith("acp:") ? "acp" : "desktop");
+        c.id = str(o, "id", "");
+        c.source = str(o, "source", c.id.startsWith("acp:") ? "acp" : "desktop");
         String defaultProv = "gemini";
         if (c.id.startsWith("provider:native:codex:") || c.id.startsWith("provider:codex:")) defaultProv = "codex";
         else if (c.id.startsWith("provider:native:claude:") || c.id.startsWith("provider:claude:")) defaultProv = "claude";
-        c.provider = o.optString("provider", defaultProv);
+        c.provider = str(o, "provider", defaultProv);
         if ("claude-code".equalsIgnoreCase(c.provider)) c.provider = "claude";
-        c.providerLabel = o.optString("providerLabel",
+        c.providerLabel = str(o, "providerLabel",
             "codex".equalsIgnoreCase(c.provider) ? "Codex"
                 : ("claude".equalsIgnoreCase(c.provider) ? "Claude"
                 : ("acp".equals(c.source) ? "Gemini ACP" : "Gemini")));
-        c.cwd = o.optString("cwd", "");
+        c.cwd = str(o, "cwd", "");
         c.queuedCount = o.optInt("queuedCount", 0);
-        c.matchSource = o.optString("matchSource", "");
-        c.matchSnippet = o.optString("matchSnippet", "");
+        c.matchSource = str(o, "matchSource", "");
+        c.matchSnippet = str(o, "matchSnippet", "");
         JSONObject meta = o.optJSONObject("metadata");
         if (meta != null) {
-            c.projectId = meta.optString("projectId", "");
-            c.createTime = meta.optString("createTime", "");
-            if (c.cwd.isEmpty()) c.cwd = meta.optString("cwd", "");
-            c.branch = meta.optString("branch", "");
+            c.projectId = str(meta, "projectId", "");
+            c.createTime = str(meta, "createTime", "");
+            if (c.cwd.isEmpty()) c.cwd = str(meta, "cwd", "");
+            c.branch = str(meta, "branch", "");
+            String pId = str(meta, "parentConversationId", "").trim();
+            if (pId.isEmpty()) {
+                String rId = str(meta, "rootConversationId", "").trim();
+                if (!rId.isEmpty() && !rId.equals(c.id)) pId = rId;
+            }
+            if (!pId.equals(c.id)) c.parentConversationId = pId;
+            c.spawnedBy = str(meta, "spawnedBy", "").trim();
         }
         JSONObject ann = o.optJSONObject("annotations");
         if (ann != null) {
-            c.title = ann.optString("title", "");
+            c.title = str(ann, "title", "");
             c.pinned = ann.optBoolean("pinned", false);
             c.starred = ann.optBoolean("starred", false);
             c.archived = ann.optBoolean("archived", false);
-            c.effort = ann.optString("effort", "");
-            c.approvalMode = ann.optString("approvalMode", "");
-            if (c.activeModel.isEmpty()) c.activeModel = ann.optString("model", "");
+            c.effort = str(ann, "effort", "");
+            c.approvalMode = str(ann, "approvalMode", "");
+            if (c.activeModel.isEmpty()) c.activeModel = str(ann, "model", "");
         }
         JSONObject caps = o.optJSONObject("capabilities");
         if (caps != null) {
@@ -723,33 +886,50 @@ final class Models {
         }
         JSONObject st = o.optJSONObject("state");
         if (st != null) {
-            c.summary = st.optString("summary", "");
-            c.runState = st.optString("runState", "RUN_STATE_IDLE");
-            c.updateTime = st.optString("updateTime", "");
+            c.summary = str(st, "summary", "");
+            c.runState = str(st, "runState", "RUN_STATE_IDLE");
+            c.updateTime = str(st, "updateTime", "");
         }
         JSONObject tel = o.optJSONObject("telemetry");
         if (tel != null) {
-            c.currentFocus = tel.optString("currentFocus", "");
-            c.lastTool = tel.optString("lastTool", "");
+            c.currentFocus = str(tel, "currentFocus", "");
+            c.lastTool = str(tel, "lastTool", "");
             c.stepCount = tel.optInt("stepCount", 0);
             c.artifactCount = tel.optInt("artifactCount", 0);
             c.mediaCount = tel.optInt("mediaCount", 0);
-            c.lastReplySnippet = tel.optString("lastReplySnippet", "");
+            c.lastReplySnippet = str(tel, "lastReplySnippet", "");
             c.totalTokens = tel.optLong("totalTokens", 0L);
             c.contextUsedTokens = tel.optLong("contextUsedTokens", 0L);
             c.contextLimitTokens = tel.optLong("contextLimitTokens", 524288L);
             c.contextPct = tel.optDouble("contextPct", 0.0);
-            String telModel = tel.optString("activeModel", "");
+            String telModel = str(tel, "activeModel", "");
             if (!telModel.isEmpty()) c.activeModel = telModel;
-            if (c.effort.isEmpty()) c.effort = tel.optString("reasoningEffort", "");
-            if (c.approvalMode.isEmpty()) c.approvalMode = tel.optString("approvalMode", "");
-            c.derivedState = tel.optString("derivedState", c.isRunning() ? "running" : "idle");
-            c.isWorking = tel.optBoolean("isWorking", "running".equals(c.derivedState) || "RUN_STATE_RUNNING".equals(c.runState));
-            c.activeSinceMs = tel.optLong("activeSinceMs", 0L);
-            c.statusLabel = tel.optString("statusLabel", c.isRunning() ? "Working" : "Idle");
+            if (c.effort.isEmpty()) c.effort = str(tel, "reasoningEffort", "");
+            if (c.approvalMode.isEmpty()) c.approvalMode = str(tel, "approvalMode", "");
+            c.derivedState = str(tel, "derivedState", "RUN_STATE_RUNNING".equals(c.runState) ? "running" : "idle");
+            boolean nonWorkingDerived = c.isWaiting() || c.isStopping() || c.isStopped() || "completed".equals(c.derivedState) || "idle".equals(c.derivedState);
+            if (nonWorkingDerived && "RUN_STATE_RUNNING".equals(c.runState)) {
+                c.runState = "RUN_STATE_IDLE";
+            }
+            c.isWorking = !nonWorkingDerived && tel.optBoolean("isWorking", "running".equals(c.derivedState) || "RUN_STATE_RUNNING".equals(c.runState));
+            c.activeSinceMs = c.isWorking ? tel.optLong("activeSinceMs", 0L) : 0L;
+            c.statusLabel = str(tel, "statusLabel", c.isRunning() ? "Working" : "Idle");
             if (c.isRunning() && "Running".equalsIgnoreCase(c.statusLabel)) c.statusLabel = "Working";
-            c.statusDetail = tel.optString("statusDetail", "");
+            c.statusDetail = str(tel, "statusDetail", "");
             parseStepsInto(tel.optJSONArray("activeSteps"), c.activeSteps);
+            JSONArray telSubs = tel.optJSONArray("subagents");
+            if (telSubs != null) {
+                for (int i = 0; i < telSubs.length(); i++) {
+                    SubagentItem sb = parseSubagent(telSubs.optJSONObject(i));
+                    if (sb != null && !sb.id.isEmpty()) c.subagents.add(sb);
+                }
+            }
+            c.subagentCount = Math.max(tel.optInt("subagentCount", 0), c.subagents.size());
+            int computedLiveSubs = 0;
+            for (SubagentItem sb : c.subagents) {
+                if ("running".equalsIgnoreCase(sb.derivedState)) computedLiveSubs++;
+            }
+            c.liveSubagentCount = Math.max(tel.optInt("liveSubagentCount", 0), computedLiveSubs);
         } else if (c.isRunning()) {
             c.derivedState = "running";
             c.isWorking = true;
@@ -811,6 +991,34 @@ final class Models {
         return am;
     }
 
+    static SubagentItem parseSubagent(JSONObject so) {
+        if (so == null) return null;
+        SubagentItem sb = new SubagentItem();
+        sb.id = str(so, "id", "");
+        sb.role = str(so, "role", "");
+        sb.typeName = str(so, "typeName", "");
+        sb.model = str(so, "model", "");
+        sb.provider = str(so, "provider", "");
+        sb.promptPreview = str(so, "promptPreview", "");
+        sb.replySnippet = str(so, "replySnippet", "");
+        sb.activeTool = str(so, "activeTool", "");
+        sb.startedMs = so.optLong("startedMs", 0L);
+        sb.durationSec = so.optInt("durationSec", 0);
+        sb.status = str(so, "status", "");
+        sb.derivedState = str(so, "derivedState", "idle");
+        sb.focus = str(so, "focus", "");
+        sb.stepCount = so.optInt("stepCount", 0);
+        sb.updateTime = str(so, "updateTime", "");
+        JSONArray rSteps = so.optJSONArray("recentSteps");
+        if (rSteps != null) {
+            for (int ri = 0; ri < rSteps.length(); ri++) {
+                String rs = rSteps.optString(ri, "").trim();
+                if (!rs.isEmpty()) sb.recentSteps.add(rs);
+            }
+        }
+        return sb;
+    }
+
     private static void parseFileChangesInto(JSONArray arr, List<FileChangeItem> dest) {
         dest.clear();
         if (arr == null) return;
@@ -831,21 +1039,32 @@ final class Models {
         TranscriptPayload p = new TranscriptPayload();
         if (o == null) return p;
         p.conversation = parseConversation(o.optJSONObject("conversation"));
-        p.latestFocus = o.optString("latestFocus", "");
+        p.latestFocus = str(o, "latestFocus", "");
         p.totalSteps = o.optInt("totalSteps", 0);
-        p.nextCursor = o.optString("nextCursor", "");
+        p.nextCursor = str(o, "nextCursor", "");
         p.hasMoreOlder = o.optBoolean("hasMoreOlder", !p.nextCursor.isEmpty());
-        p.derivedState = o.optString("derivedState", p.conversation != null ? p.conversation.derivedState : "idle");
-        p.isWorking = o.optBoolean("isWorking", p.conversation != null && p.conversation.isRunning());
-        p.activeSinceMs = o.optLong("activeSinceMs", p.conversation != null ? p.conversation.activeSinceMs : 0L);
-        p.statusLabel = o.optString("statusLabel", p.conversation != null ? p.conversation.statusLabel : "Idle");
+        p.derivedState = str(o, "derivedState", p.conversation != null ? p.conversation.derivedState : "idle");
+        boolean nonWorkingState = "waiting_input".equals(p.derivedState)
+            || "waiting_permission".equals(p.derivedState)
+            || "waiting_question".equals(p.derivedState)
+            || "stopping".equals(p.derivedState)
+            || "stopped".equals(p.derivedState)
+            || "error".equals(p.derivedState)
+            || "completed".equals(p.derivedState)
+            || "idle".equals(p.derivedState);
+        p.isWorking = !nonWorkingState && o.optBoolean("isWorking", p.conversation != null && p.conversation.isRunning());
+        p.activeSinceMs = p.isWorking ? o.optLong("activeSinceMs", p.conversation != null ? p.conversation.activeSinceMs : 0L) : 0L;
+        p.statusLabel = str(o, "statusLabel", p.conversation != null ? p.conversation.statusLabel : "Idle");
         if (p.isWorking && "Running".equalsIgnoreCase(p.statusLabel)) p.statusLabel = "Working";
-        p.statusDetail = o.optString("statusDetail", "");
+        p.statusDetail = str(o, "statusDetail", "");
         p.queue = parseQueueState(o.optJSONObject("queue"));
         if (p.conversation != null) {
             p.conversation.derivedState = p.derivedState;
-            p.conversation.isWorking = p.isWorking || "running".equals(p.derivedState);
+            p.conversation.isWorking = !nonWorkingState && (p.isWorking || "running".equals(p.derivedState));
             p.conversation.activeSinceMs = p.activeSinceMs;
+            if (nonWorkingState && "RUN_STATE_RUNNING".equals(p.conversation.runState)) {
+                p.conversation.runState = "RUN_STATE_IDLE";
+            }
             p.conversation.queuedCount = p.queue.items.size();
             p.conversation.statusLabel = p.statusLabel;
             p.conversation.statusDetail = p.statusDetail;
@@ -858,7 +1077,7 @@ final class Models {
 
         JSONObject ctxObj = o.optJSONObject("context");
         if (ctxObj != null) {
-            p.context.activeModel = ctxObj.optString("activeModel", "");
+            p.context.activeModel = str(ctxObj, "activeModel", "");
             p.context.contextUsedTokens = ctxObj.optLong("contextUsedTokens", 0L);
             p.context.contextLimitTokens = ctxObj.optLong("contextLimitTokens", 524288L);
             p.context.contextPct = ctxObj.optDouble("contextPct", 0.0);
@@ -876,7 +1095,9 @@ final class Models {
                 p.conversation.contextUsedTokens = p.context.contextUsedTokens;
                 p.conversation.contextLimitTokens = p.context.contextLimitTokens;
                 p.conversation.contextPct = p.context.contextPct;
-                p.conversation.activeModel = p.context.activeModel;
+                if (!p.context.activeModel.isEmpty()) {
+                    p.conversation.activeModel = p.context.activeModel;
+                }
             }
         }
 
@@ -918,6 +1139,13 @@ final class Models {
                 BgTaskItem bt = new BgTaskItem();
                 bt.taskId = bo.optString("taskId", "");
                 bt.summary = bo.optString("summary", "");
+                bt.commandLine = bo.optString("commandLine", "");
+                bt.lastOutputLine = bo.optString("lastOutputLine", "");
+                bt.startedMs = bo.optLong("startedMs", 0L);
+                bt.logMtimeMs = bo.optLong("logMtimeMs", 0L);
+                if (!bo.isNull("exitCode") && bo.has("exitCode")) {
+                    bt.exitCode = bo.optInt("exitCode");
+                }
                 bt.status = bo.optString("status", "");
                 bt.isDaemon = bo.optBoolean("isDaemon", false);
                 bt.output = bo.optString("output", "");
@@ -928,17 +1156,8 @@ final class Models {
         JSONArray subArr = o.optJSONArray("subagents");
         if (subArr != null) {
             for (int i = 0; i < subArr.length(); i++) {
-                JSONObject so = subArr.optJSONObject(i);
-                if (so == null) continue;
-                SubagentItem sb = new SubagentItem();
-                sb.id = so.optString("id", "");
-                sb.role = so.optString("role", "");
-                sb.status = so.optString("status", "");
-                sb.derivedState = so.optString("derivedState", "idle");
-                sb.focus = so.optString("focus", "");
-                sb.stepCount = so.optInt("stepCount", 0);
-                sb.updateTime = so.optString("updateTime", "");
-                if (!sb.id.isEmpty()) p.subagents.add(sb);
+                SubagentItem sb = parseSubagent(subArr.optJSONObject(i));
+                if (sb != null && !sb.id.isEmpty()) p.subagents.add(sb);
             }
         }
 
@@ -955,6 +1174,13 @@ final class Models {
                 ti.text = io.optString("text", "");
                 ti.isLive = io.optBoolean("isLive", false);
                 ti.wasStopped = io.optBoolean("wasStopped", false);
+                JSONObject tu = io.optJSONObject("turnUsage");
+                if (tu != null) {
+                    ti.turnInputTokens = tu.optLong("inputTokens", 0L);
+                    ti.turnOutputTokens = tu.optLong("outputTokens", 0L);
+                    ti.turnCacheReadTokens = tu.optLong("cacheReadTokens", 0L);
+                    ti.turnEstCostUsd = tu.optDouble("estCostUsd", 0.0);
+                }
 
                 JSONObject ao = io.optJSONObject("activity");
                 if (ao != null) {
@@ -975,6 +1201,7 @@ final class Models {
                             if (to == null) continue;
                             ToolCallItem tc = new ToolCallItem();
                             tc.name = to.optString("name", "tool");
+                            tc.stepId = to.optString("stepId", "");
                             tc.kind = to.optString("kind", "tool");
                             tc.label = to.optString("label", tc.name);
                             tc.summary = to.optString("summary", tc.name);
@@ -987,9 +1214,32 @@ final class Models {
                             tc.diffSnippet = to.optString("diffSnippet", "");
                             tc.args = to.optString("args", "");
                             tc.output = to.optString("output", "");
+                            tc.argsTruncated = to.optBoolean("argsTruncated", false);
+                            tc.outputTruncated = to.optBoolean("outputTruncated", false);
+                            tc.totalOutputLines = to.optInt("totalOutputLines", 0);
+                            tc.durationSec = to.optInt("durationSec", 0);
                             tc.status = to.optString("status", "DONE");
                             tc.startedMs = to.optLong("startedMs", to.optLong("startedAtMs", 0L));
-                            tc.subagentConvId = to.optString("subagentConvId", "");
+                            tc.logMtimeMs = to.optLong("logMtimeMs", 0L);
+                            tc.taskId = str(to, "taskId", "");
+                            tc.commandLine = str(to, "commandLine", "");
+                            if (!to.isNull("exitCode") && to.has("exitCode")) {
+                                tc.exitCode = to.optInt("exitCode");
+                            }
+                            tc.lastOutputLine = str(to, "lastOutputLine", "");
+                            tc.agentAction = str(to, "agentAction", "");
+                            tc.agentRole = str(to, "agentRole", "");
+                            tc.agentType = str(to, "agentType", "");
+                            tc.agentModel = str(to, "agentModel", "");
+                            tc.agentPrompt = str(to, "agentPrompt", "");
+                            tc.subagentConvId = str(to, "subagentConvId", "");
+                            JSONArray subIdsArr = to.optJSONArray("subagentConvIds");
+                            if (subIdsArr != null) {
+                                for (int si = 0; si < subIdsArr.length(); si++) {
+                                    String sid = subIdsArr.optString(si, "").trim();
+                                    if (!sid.isEmpty()) tc.subagentConvIds.add(sid);
+                                }
+                            }
                             parseQuestionsInto(to.optJSONArray("questions"), tc.questions);
 
                             JSONArray tMed = to.optJSONArray("media");
@@ -1000,6 +1250,19 @@ final class Models {
                                 }
                             }
                             act.steps.add(tc);
+                        }
+                    }
+                    JSONArray evs = ao.optJSONArray("events");
+                    if (evs != null) {
+                        for (int j = 0; j < evs.length(); j++) {
+                            JSONObject eo = evs.optJSONObject(j);
+                            if (eo == null) continue;
+                            ActivityEvent ae = new ActivityEvent();
+                            ae.type = eo.optString("type", "");
+                            ae.text = eo.optString("text", "");
+                            ae.stepIndex = eo.optInt("stepIndex", -1);
+                            ae.timestamp = eo.optString("ts", "");
+                            if (!ae.type.isEmpty()) act.events.add(ae);
                         }
                     }
                     ti.activity = act;
@@ -1139,11 +1402,11 @@ final class Models {
                     JSONObject mo = ms.optJSONObject(j);
                     if (mo == null) continue;
                     ProviderModelSpec spec = new ProviderModelSpec();
-                    spec.id = mo.optString("id", "");
-                    spec.label = mo.optString("label", spec.id);
-                    spec.description = mo.optString("description", "");
+                    spec.id = str(mo, "id", "");
+                    spec.label = str(mo, "label", spec.id);
+                    spec.description = str(mo, "description", "");
                     spec.isDefault = mo.optBoolean("isDefault", false);
-                    spec.defaultEffort = mo.optString("defaultEffort", "");
+                    spec.defaultEffort = str(mo, "defaultEffort", "");
                     JSONArray efs = mo.optJSONArray("efforts");
                     if (efs != null) {
                         for (int k = 0; k < efs.length(); k++) {
@@ -1195,6 +1458,7 @@ final class Models {
         us.conversationCount = o.optInt("conversationCount", 0);
         us.runningCount = o.optInt("runningCount", 0);
         parseUsageWindow(o.optJSONObject("window5h"), us.window5h);
+        parseUsageWindow(o.optJSONObject("window24h"), us.window24h);
         parseUsageWindow(o.optJSONObject("window7d"), us.window7d);
         parseUsageWindow(o.optJSONObject("allTime"), us.allTime);
         JSONArray bp = o.optJSONArray("byProvider");
@@ -1210,9 +1474,50 @@ final class Models {
                 pe.conversationCount = po.optInt("conversationCount", 0);
                 pe.runningCount = po.optInt("runningCount", 0);
                 parseUsageWindow(po.optJSONObject("window5h"), pe.window5h);
+                parseUsageWindow(po.optJSONObject("window24h"), pe.window24h);
                 parseUsageWindow(po.optJSONObject("window7d"), pe.window7d);
                 parseUsageWindow(po.optJSONObject("allTime"), pe.allTime);
                 if (!pe.id.isEmpty()) us.byProvider.add(pe);
+            }
+        }
+        JSONArray tcArr = o.optJSONArray("topConversations");
+        if (tcArr != null) {
+            for (int i = 0; i < tcArr.length(); i++) {
+                JSONObject tco = tcArr.optJSONObject(i);
+                if (tco == null) continue;
+                TopConversationSpend tcs = new TopConversationSpend();
+                tcs.id = tco.optString("id", "");
+                tcs.provider = tco.optString("provider", "");
+                tcs.label = tco.optString("label", tcs.id);
+                tcs.tokens = tco.optLong("tokens", 0L);
+                tcs.estCostUsd = tco.optDouble("estCostUsd", 0.0);
+                tcs.turns = tco.optInt("turns", 0);
+                if (!tcs.id.isEmpty()) us.topConversations.add(tcs);
+            }
+        }
+        JSONObject ledger = o.optJSONObject("creditLedger");
+        if (ledger != null) {
+            JSONObject burnObj = ledger.optJSONObject("creditBurn");
+            if (burnObj != null) {
+                for (String key : new String[]{"gemini", "codex", "claude"}) {
+                    JSONObject bo = burnObj.optJSONObject(key);
+                    if (bo == null) continue;
+                    CreditBurnEntry ce = new CreditBurnEntry();
+                    ce.provider = key;
+                    if (!bo.isNull("latestBalance")) ce.latestBalance = bo.optDouble("latestBalance", 0.0);
+                    ce.unit = bo.optString("unit", "credits");
+                    ce.spent24h = bo.optDouble("spent24h", 0.0);
+                    ce.spent7d = bo.optDouble("spent7d", 0.0);
+                    ce.creditsPerHour = bo.optDouble("creditsPerHour", 0.0);
+                    if (!bo.isNull("runwayHours")) ce.runwayHours = bo.optDouble("runwayHours", 0.0);
+                    us.creditBurn.put(key, ce);
+                }
+            }
+            JSONObject exact = ledger.optJSONObject("exactCost");
+            if (exact != null) {
+                us.exactUsd5h = exact.optDouble("total5h", 0.0);
+                us.exactUsd24h = exact.optDouble("total24h", 0.0);
+                us.exactUsd7d = exact.optDouble("total7d", 0.0);
             }
         }
         return us;
@@ -1226,6 +1531,9 @@ final class Models {
         dest.totalTokens = wo.optLong("totalTokens", 0L);
         dest.turns = wo.optInt("turns", 0);
         dest.responses = wo.optInt("responses", 0);
+        dest.estCostUsd = wo.optDouble("estCostUsd", 0.0);
+        dest.cacheSavingsUsd = wo.optDouble("cacheSavingsUsd", 0.0);
+        dest.cacheHitPct = wo.optDouble("cacheHitPct", 0.0);
         JSONArray bm = wo.optJSONArray("byModel");
         if (bm != null) {
             for (int i = 0; i < bm.length(); i++) {
@@ -1238,9 +1546,24 @@ final class Models {
                 r.cacheReadTokens = mo.optLong("cacheReadTokens", 0L);
                 r.totalTokens = mo.optLong("totalTokens", 0L);
                 r.responses = mo.optInt("responses", 0);
+                r.estCostUsd = mo.optDouble("estCostUsd", 0.0);
+                r.cacheSavingsUsd = mo.optDouble("cacheSavingsUsd", 0.0);
                 dest.byModel.add(r);
             }
         }
+    }
+
+    static String formatUsdCompact(double usd) {
+        if (!Double.isFinite(usd) || usd <= 0.0005) return "$0.00";
+        if (usd < 0.01) return String.format(Locale.US, "$%.3f", usd);
+        if (usd < 100.0) return String.format(Locale.US, "$%.2f", usd);
+        return String.format(Locale.US, "$%.0f", usd);
+    }
+
+    static String formatCreditsNumber(double credits) {
+        if (!Double.isFinite(credits)) return "0";
+        long rounded = Math.round(credits);
+        return String.format(Locale.US, "%,d", rounded);
     }
 
     private static final ThreadLocal<SimpleDateFormat> ISO_FMT = new ThreadLocal<SimpleDateFormat>() {
@@ -1254,18 +1577,25 @@ final class Models {
 
     static long parseIsoMs(String iso) {
         if (iso == null || iso.isEmpty()) return 0L;
+        String trimmed = iso.trim();
         try {
-            int dot = iso.indexOf('.');
+            return OffsetDateTime.parse(trimmed).toInstant().toEpochMilli();
+        } catch (Exception ignored) {}
+        try {
+            return Instant.parse(trimmed).toEpochMilli();
+        } catch (Exception ignored) {}
+        try {
+            int dot = trimmed.indexOf('.');
             long fracMs = 0L;
-            String base = iso;
+            String base = trimmed;
             if (dot >= 0) {
-                int z = iso.indexOf('Z', dot);
-                String frac = z > dot ? iso.substring(dot + 1, z) : iso.substring(dot + 1);
+                int z = trimmed.indexOf('Z', dot);
+                String frac = z > dot ? trimmed.substring(dot + 1, z) : trimmed.substring(dot + 1);
                 if (!frac.isEmpty()) {
                     while (frac.length() < 3) frac += "0";
                     fracMs = Long.parseLong(frac.substring(0, 3));
                 }
-                base = iso.substring(0, dot) + "Z";
+                base = trimmed.substring(0, dot) + "Z";
             }
             Date d = ISO_FMT.get().parse(base);
             return d != null ? (d.getTime() + fracMs) : 0L;
@@ -1284,15 +1614,60 @@ final class Models {
         return cal.getTimeInMillis();
     }
 
-    static boolean isConversationToday(ConversationItem c, long todayStartMs) {
-        if (c == null) return false;
+    static long effectiveActivityMs(ConversationItem c) {
+        if (c == null) return 0L;
         long ts = parseIsoMs(c.updateTime);
         if (ts <= 0L) ts = parseIsoMs(c.createTime);
-        return ts >= todayStartMs;
+        return ts;
     }
 
-    static String formatIsoRelativeShort(String iso) {
-        long ms = parseIsoMs(iso);
+    static long effectiveTreeActivityMs(ConversationItem c, List<ConversationItem> kids) {
+        long best = effectiveActivityMs(c);
+        if (kids != null) {
+            for (ConversationItem k : kids) {
+                long kt = effectiveActivityMs(k);
+                if (kt > best) best = kt;
+            }
+        }
+        return best;
+    }
+
+    static void sortConversationsList(List<ConversationItem> list, final boolean sortByRecent) {
+        if (list == null || list.size() < 2) return;
+        java.util.Collections.sort(list, (a, b) -> {
+            if (!sortByRecent) {
+                if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
+                boolean ra = a.isRunning() || a.isStopping();
+                boolean rb = b.isRunning() || b.isStopping();
+                if (ra != rb) return ra ? -1 : 1;
+                boolean wa = a.isWaiting();
+                boolean wb = b.isWaiting();
+                if (wa != wb) return wa ? -1 : 1;
+            }
+            long ua = effectiveActivityMs(a);
+            long ub = effectiveActivityMs(b);
+            int cmp = Long.compare(ub, ua);
+            if (cmp != 0) return cmp;
+            return a.id.compareTo(b.id);
+        });
+    }
+
+    static boolean isConversationToday(ConversationItem c, long todayStartMs) {
+        if (c == null) return false;
+        return effectiveActivityMs(c) >= todayStartMs;
+    }
+
+    static String timeSectionLabel(long activityMs, long todayStartMs) {
+        if (activityMs <= 0L) return "Earlier";
+        if (activityMs >= todayStartMs) return "Today";
+        long yesterdayStartMs = todayStartMs - 86_400_000L;
+        if (activityMs >= yesterdayStartMs) return "Yesterday";
+        long weekStartMs = todayStartMs - 6L * 86_400_000L;
+        if (activityMs >= weekStartMs) return "This Week";
+        return "Earlier";
+    }
+
+    static String formatEpochRelativeShort(long ms) {
         if (ms <= 0L) return "";
         long diff = Math.max(0L, System.currentTimeMillis() - ms);
         long sec = diff / 1000L;
@@ -1302,6 +1677,10 @@ final class Models {
         long hr = min / 60L;
         if (hr < 24) return hr + "h";
         return (hr / 24L) + "d";
+    }
+
+    static String formatIsoRelativeShort(String iso) {
+        return formatEpochRelativeShort(parseIsoMs(iso));
     }
 
     static String formatIsoAgo(String iso) {
@@ -1322,6 +1701,16 @@ final class Models {
         return rm == 0 ? (h + "h") : (h + "h " + rm + "m");
     }
 
+    static String formatFreshnessAgo(long mtimeMs) {
+        if (mtimeMs <= 0L) return "";
+        long diffSec = Math.max(0L, (System.currentTimeMillis() - mtimeMs) / 1000L);
+        if (diffSec < 3L) return "output just now";
+        if (diffSec < 60L) return "output " + diffSec + "s ago";
+        long min = diffSec / 60L;
+        if (min < 60L) return "quiet " + min + "m";
+        return "quiet " + (min / 60L) + "h";
+    }
+
     static String formatModelHuman(String model) {
         if (model == null || model.isEmpty()) return "Gemini 4 Neon (High)";
         String m = model.toLowerCase(Locale.US);
@@ -1338,12 +1727,20 @@ final class Models {
             : (m.endsWith("-high") ? " (High)"
             : (m.endsWith("-medium") ? " (Medium)"
             : (m.endsWith("-low") ? " (Low)" : "")));
-        if (m.contains("claude-opus-5-5")) return "Claude Opus 5.5" + tierSuffix;
-        if (m.contains("claude-sonnet-5-5")) return "Claude Sonnet 5.5" + tierSuffix;
-        if (m.contains("claude-opus") || m.equals("opus")) return "Opus 5.5" + tierSuffix;
-        if (m.contains("claude-sonnet") || m.equals("sonnet")) return "Sonnet 5.5" + tierSuffix;
+        java.util.regex.Matcher claudeVer = java.util.regex.Pattern
+            .compile("claude-(opus|sonnet|haiku|fable)-(\\d+)(?:-(\\d+)(?!\\d{4}))?")
+            .matcher(m);
+        if (claudeVer.find()) {
+            String fam = claudeVer.group(1);
+            String capFam = Character.toUpperCase(fam.charAt(0)) + fam.substring(1);
+            String ver = claudeVer.group(2) + (claudeVer.group(3) != null ? ("." + claudeVer.group(3)) : "");
+            String prefix = tierSuffix.isEmpty() ? "" : "Claude ";
+            return prefix + capFam + " " + ver + tierSuffix + m1Suffix;
+        }
+        if (m.contains("claude-opus") || m.equals("opus") || m.equals("opus[1m]")) return "Opus 5.6" + tierSuffix + m1Suffix;
+        if (m.contains("claude-sonnet") || m.equals("sonnet") || m.equals("sonnet[1m]")) return "Sonnet 5.6" + tierSuffix + m1Suffix;
         if (m.contains("claude-haiku") || m.equals("haiku")) return "Haiku 5.5" + m1Suffix;
-        if (m.equals("default")) return "Opus 5.5 (Default)";
+        if (m.equals("default")) return "Opus 5.6 (Default)";
         if (m.equals("claude")) return "Claude Code";
         if (m.startsWith("gpt-")) {
             String[] parts = model.split("-");
@@ -1466,6 +1863,83 @@ final class Models {
         if (bytes < 1024) return bytes + " B";
         if (bytes < 1024 * 1024) return Math.max(1, bytes / 1024) + " KB";
         return String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0));
+    }
+
+    static final class TerminalSessionItem {
+        String id = "";
+        String command = "";
+        String cwd = "";
+        boolean running;
+        Integer exitCode = null;
+        boolean timedOut;
+        boolean killed;
+        long startedAtMs;
+        long finishedAtMs;
+        String output = "";
+
+        static TerminalSessionItem fromJson(JSONObject o) {
+            TerminalSessionItem s = new TerminalSessionItem();
+            if (o == null) return s;
+            s.id = o.optString("id", "");
+            s.command = o.optString("command", "");
+            s.cwd = o.optString("cwd", "");
+            s.running = o.optBoolean("running", false);
+            if (!o.isNull("exitCode")) s.exitCode = o.optInt("exitCode", 0);
+            s.timedOut = o.optBoolean("timedOut", false);
+            s.killed = o.optBoolean("killed", false);
+            s.startedAtMs = o.optLong("startedAtMs", 0L);
+            s.finishedAtMs = o.optLong("finishedAtMs", 0L);
+            s.output = o.optString("output", "");
+            return s;
+        }
+    }
+
+    static final class PreviewPortItem {
+        int port;
+        String label = "";
+        String localUrl = "";
+        String proxyPath = "";
+        boolean common;
+
+        static PreviewPortItem fromJson(JSONObject o) {
+            PreviewPortItem p = new PreviewPortItem();
+            if (o == null) return p;
+            p.port = o.optInt("port", 0);
+            p.label = o.optString("label", "Port " + p.port);
+            p.localUrl = o.optString("localUrl", "");
+            p.proxyPath = o.optString("proxyPath", "");
+            p.common = o.optBoolean("common", false);
+            return p;
+        }
+    }
+
+    static final class PromptMacroItem {
+        String id = "";
+        String trigger = "";
+        String title = "";
+        String body = "";
+        long updatedAt;
+
+        static PromptMacroItem fromJson(JSONObject o) {
+            PromptMacroItem m = new PromptMacroItem();
+            if (o == null) return m;
+            m.id = o.optString("id", "");
+            m.trigger = o.optString("trigger", "");
+            m.title = o.optString("title", m.trigger);
+            m.body = o.optString("body", "");
+            m.updatedAt = o.optLong("updatedAt", 0L);
+            return m;
+        }
+    }
+
+    static List<String> parseUnifiedDiffHunkHeaders(String diff) {
+        List<String> out = new ArrayList<>();
+        if (diff == null || diff.isEmpty()) return out;
+        String[] lines = diff.replace("\r\n", "\n").split("\n", -1);
+        for (String l : lines) {
+            if (l.startsWith("@@")) out.add(l.trim());
+        }
+        return out;
     }
 
     static String formatMediaTimeMs(int ms) {

@@ -86,7 +86,8 @@ if (-not $SkipJava) {
         "com.cybrdelic.antigravity.BridgeEndpointPolicyTest",
         "com.cybrdelic.antigravity.BridgeRecoveryLoopbackTest",
         "com.cybrdelic.antigravity.ConversationProgressDisplayTest",
-        "com.cybrdelic.antigravity.UsagePercentTest"
+        "com.cybrdelic.antigravity.UsagePercentTest",
+        "com.cybrdelic.antigravity.PartialFeedTest"
     )
     foreach ($cls in $testClasses) {
         Write-Host "--- $cls ---"
@@ -96,3 +97,4 @@ if (-not $SkipJava) {
 }
 
 Write-Host "ALL TESTS PASSED."
+

@@ -9,12 +9,14 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ServiceInfo;
 import android.graphics.drawable.Icon;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.util.Log;
 import org.json.JSONObject;
+import java.time.Instant;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -24,6 +26,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -48,6 +51,9 @@ public final class BridgeMonitorService extends Service {
     private static final String CHANNEL_ALERTS = "cybr_agent_alerts";
     private static final int FOREGROUND_ID = 44201;
 
+    static volatile boolean appForeground = false;
+    static volatile String foregroundConvId = "";
+
     private final AtomicInteger notifySeq = new AtomicInteger(44210);
     private volatile boolean stopped = false;
     private ApiClient api;
@@ -59,6 +65,7 @@ public final class BridgeMonitorService extends Service {
     private final Map<String, String> activePermSignatures = new HashMap<>();
     private final Set<String> alertedLowQuotaWindows = new HashSet<>();
     private long lastQuotaResetCheckMs = 0L;
+    private long lastQuotaAlertClearMs = 0L;
 
     static void syncServiceState(Context ctx, boolean enabled) {
         if (ctx == null) return;
@@ -94,21 +101,37 @@ public final class BridgeMonitorService extends Service {
             .setOngoing(true)
             .setContentIntent(buildOpenAppIntent(""))
             .build();
-        startForeground(FOREGROUND_ID, fg);
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(FOREGROUND_ID, fg, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+            } else {
+                startForeground(FOREGROUND_ID, fg);
+            }
+        } catch (Exception e) {
+            Log.w("CybrMonitor", "startForeground failed: " + e.getMessage());
+            stopSelf();
+            return;
+        }
         startMonitorLoop();
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && ACTION_RESOLVE_PERMISSION.equals(intent.getAction())) {
-            handlePermissionActionIntent(intent);
+            handlePermissionActionIntent(intent, startId);
             return isEnabled(this) ? START_STICKY : START_NOT_STICKY;
         }
         if (!isEnabled(this)) {
-            stopSelf();
+            stopSelf(startId);
             return START_NOT_STICKY;
         }
         return START_STICKY;
+    }
+
+    @Override
+    public void onTimeout(int startId, int fgsType) {
+        Log.w("CybrMonitor", "FGS dataSync timeout reached; stopping cleanly");
+        stopSelf(startId);
     }
 
     @Override
@@ -155,8 +178,22 @@ public final class BridgeMonitorService extends Service {
         return PendingIntent.getActivity(this, Math.abs((convId != null ? convId : "home").hashCode()), i, flags);
     }
 
+    private static int finishNotifIdForConv(String convId) {
+        return 900000 + (Math.abs((convId != null ? convId : "").hashCode()) % 800000);
+    }
+
+    private boolean isViewingConversation(String convId) {
+        return appForeground && convId != null && !convId.isEmpty() && convId.equals(foregroundConvId);
+    }
+
     private void postAlert(String title, String body, String convId) {
+        postAlertWithId(title, body, convId,
+            (convId != null && !convId.isEmpty()) ? finishNotifIdForConv(convId) : notifySeq.incrementAndGet());
+    }
+
+    private void postAlertWithId(String title, String body, String convId, int notifId) {
         if (stopped) return;
+        if (isViewingConversation(convId)) return;
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (nm == null) return;
         Notification.Builder b = new Notification.Builder(this, CHANNEL_ALERTS);
@@ -166,39 +203,43 @@ public final class BridgeMonitorService extends Service {
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setAutoCancel(true)
             .setContentIntent(buildOpenAppIntent(convId));
-        nm.notify(notifySeq.incrementAndGet(), b.build());
+        nm.notify(notifId, b.build());
     }
 
     private void startMonitorLoop() {
         workerThread = new Thread(() -> {
+            long backoffMs = 6000L;
             while (!stopped && isEnabled(this)) {
+                long iterStart = System.currentTimeMillis();
                 try {
                     api.reloadFromPrefs();
                     final Object waitLock = new Object();
-                    final boolean[] sseDropped = {false};
+                    final AtomicBoolean sseDropped = new AtomicBoolean(false);
+                    final AtomicBoolean sseConnected = new AtomicBoolean(false);
                     activeSse = api.connectEventStream(null, new ApiClient.SseListener() {
                         @Override
                         public void onEvent(String eventType, JSONObject data) {
+                            sseConnected.set(true);
                             handleSseEvent(eventType, data);
                         }
 
                         @Override
                         public void onDisconnected(Exception error) {
                             synchronized (waitLock) {
-                                sseDropped[0] = true;
+                                sseDropped.set(true);
                                 waitLock.notifyAll();
                             }
                         }
                     });
                     long lastPollMs = System.currentTimeMillis() - 22_500L;
-                    while (!stopped && !sseDropped[0] && isEnabled(this)) {
+                    while (!stopped && !sseDropped.get() && isEnabled(this)) {
                         long now = System.currentTimeMillis();
                         if (now - lastPollMs >= 25_000L) {
                             lastPollMs = now;
                             pollOnce();
                         }
                         synchronized (waitLock) {
-                            if (!sseDropped[0] && !stopped) {
+                            if (!sseDropped.get() && !stopped) {
                                 waitLock.wait(8000L);
                             }
                         }
@@ -207,13 +248,19 @@ public final class BridgeMonitorService extends Service {
                         try { activeSse.close(); } catch (Exception ignored) {}
                         activeSse = null;
                     }
+                    if (sseConnected.get() || (System.currentTimeMillis() - iterStart) > 30_000L) {
+                        backoffMs = 6000L;
+                    } else {
+                        backoffMs = Math.min(120_000L, backoffMs * 2L);
+                    }
                 } catch (InterruptedException ie) {
                     break;
                 } catch (Exception e) {
                     Log.w("CybrMonitor", "Monitor loop iteration failed: " + e.getMessage());
+                    backoffMs = Math.min(120_000L, backoffMs * 2L);
                 }
                 if (!stopped) {
-                    try { Thread.sleep(6000L); } catch (InterruptedException ie) { break; }
+                    try { Thread.sleep(backoffMs); } catch (InterruptedException ie) { break; }
                 }
             }
         }, "cybr-bg-monitor");
@@ -252,6 +299,9 @@ public final class BridgeMonitorService extends Service {
         int code = Math.abs((convId + "|" + reqId + "|" + actionTag).hashCode());
         int mutFlag = (mutable && Build.VERSION.SDK_INT >= 31) ? PendingIntent.FLAG_MUTABLE : PendingIntent.FLAG_IMMUTABLE;
         int flags = PendingIntent.FLAG_UPDATE_CURRENT | mutFlag;
+        if (Build.VERSION.SDK_INT >= 26) {
+            return PendingIntent.getForegroundService(this, code, i, flags);
+        }
         return PendingIntent.getService(this, code, i, flags);
     }
 
@@ -322,7 +372,7 @@ public final class BridgeMonitorService extends Service {
             boolean fetchedPayload = false;
             try {
                 api.reloadFromPrefs();
-                Models.TranscriptPayload payload = api.getTranscript(convId, 20);
+                Models.TranscriptPayload payload = api.getTranscript(convId, -1);
                 fetchedPayload = (payload != null);
                 if (stopped) return;
                 NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
@@ -411,11 +461,12 @@ public final class BridgeMonitorService extends Service {
             synchronized (activePermSignatures) {
                 if (activePermSignatures.containsKey(convId)) return;
             }
-            postAlert("question".equals(fallbackKind) ? "Question Waiting" : "Approval Needed", fallbackTitle, convId);
+            postAlertWithId("question".equals(fallbackKind) ? "Question Waiting" : "Approval Needed",
+                fallbackTitle, convId, permNotifIdForConv(convId));
         });
     }
 
-    private void handlePermissionActionIntent(final Intent intent) {
+    private void handlePermissionActionIntent(final Intent intent, final int startId) {
         final String convId = intent.getStringExtra(EXTRA_CONV_ID);
         final String reqId = intent.getStringExtra(EXTRA_REQUEST_ID);
         final String optId = intent.getStringExtra(EXTRA_OPTION_ID);
@@ -425,7 +476,10 @@ public final class BridgeMonitorService extends Service {
         final String choiceVal = intent.getStringExtra(EXTRA_CHOICE_VALUE);
         final boolean fallbackMsg = intent.getBooleanExtra(EXTRA_FALLBACK_MSG, false);
         final int notifId = intent.getIntExtra(EXTRA_NOTIF_ID, permNotifIdForConv(convId));
-        if (convId == null || convId.isEmpty()) return;
+        if (convId == null || convId.isEmpty()) {
+            if (!isEnabled(this)) stopSelf(startId);
+            return;
+        }
 
         Bundle remoteResults = RemoteInput.getResultsFromIntent(intent);
         CharSequence remoteChars = remoteResults != null ? remoteResults.getCharSequence(EXTRA_REPLY_TEXT) : null;
@@ -459,6 +513,10 @@ public final class BridgeMonitorService extends Service {
                         .setContentIntent(buildOpenAppIntent(convId));
                     nm.notify(notifId, b.build());
                 }
+            } finally {
+                if (!isEnabled(this)) {
+                    stopSelf(startId);
+                }
             }
         });
     }
@@ -486,6 +544,13 @@ public final class BridgeMonitorService extends Service {
             cancelPermAlert(convId);
             String status = data.optString("status", "completed");
             boolean isStopped = "stopped".equals(status) || "interrupted".equals(status) || "failed".equals(status);
+            String newState = isStopped ? "stopped" : "completed";
+            if (convId != null && !convId.isEmpty()) {
+                synchronized (lastStates) {
+                    String prev = lastStates.put(convId, newState);
+                    if (newState.equals(prev)) return;
+                }
+            }
             String evTitle = data.optString("title", "").trim();
             if (evTitle.isEmpty()) {
                 synchronized (lastTitles) {
@@ -519,13 +584,16 @@ public final class BridgeMonitorService extends Service {
                         lastTitles.put(c.id, dTitle);
                     }
                 }
-                String prev = lastStates.get(c.id);
-                lastStates.put(c.id, c.derivedState);
+                String prev;
+                synchronized (lastStates) {
+                    prev = lastStates.get(c.id);
+                    lastStates.put(c.id, c.derivedState);
+                }
                 if (!c.isWaiting()) {
                     cancelPermAlert(c.id);
                 }
                 if (prev != null && !prev.equals(c.derivedState)) {
-                    boolean nowIdle = !c.isRunning() && !c.isWaiting() && !c.isStopped();
+                    boolean nowIdle = !c.isRunning() && !c.isStopping() && !c.isWaiting() && !c.isStopped();
                     if ("running".equals(prev) && nowIdle) {
                         String sum = !c.displayPreview().isEmpty() ? c.displayPreview()
                             : (c.stepCount > 0 ? (c.stepCount + " steps completed") : "");
@@ -543,15 +611,23 @@ public final class BridgeMonitorService extends Service {
             long now = System.currentTimeMillis();
             if (now - lastQuotaResetCheckMs > 180_000L) {
                 lastQuotaResetCheckMs = now;
-                if (now % 3_600_000L < 200_000L) alertedLowQuotaWindows.clear();
+                if (lastQuotaAlertClearMs == 0L || now - lastQuotaAlertClearMs >= 3_600_000L) {
+                    lastQuotaAlertClearMs = now;
+                    alertedLowQuotaWindows.clear();
+                }
                 List<ProviderLimits.Account> accounts = api.getProviderLimits();
+                Instant nowInst = Instant.now();
                 for (ProviderLimits.Account acc : accounts) {
+                    if (!"ok".equals(acc.status) && !"partial".equals(acc.status)) continue;
                     for (ProviderLimits.Window w : acc.windows) {
-                        if (w.remaining != null && w.remaining <= 15.0) {
+                        if (w.isPastReset(nowInst)) continue;
+                        Double usedPct = w.usedForMeter();
+                        if (usedPct != null && usedPct >= 85.0) {
+                            double remPct = Math.max(0.0, 100.0 - usedPct);
                             String key = acc.id + ":" + w.label;
                             if (alertedLowQuotaWindows.add(key)) {
                                 postAlert("Low Quota Warning",
-                                    acc.id + " · " + w.label + " only " + Math.round(w.remaining) + "% remaining", "");
+                                    acc.id + " · " + w.label + " only " + Math.round(remPct) + "% remaining", "");
                             }
                         }
                     }

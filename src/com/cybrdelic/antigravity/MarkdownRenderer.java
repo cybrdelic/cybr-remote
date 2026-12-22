@@ -29,6 +29,7 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
@@ -36,6 +37,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
+import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.util.ArrayList;
 import java.util.List;
@@ -56,13 +58,79 @@ final class MarkdownRenderer {
         void onLinkClick(String url);
     }
 
-    private static final Pattern RX_LINK_OR_IMG = Pattern.compile("(!?)\\[([^\\]]*)\\]\\(([^)]+)\\)");
-    private static final Pattern RX_BARE_URL = Pattern.compile("https?://[^\\s<>)\"]+[^\\s<>)\".,!?:;']");
+    private static final Pattern RX_LINK_OR_IMG = Pattern.compile("(!?)\\[([^\\]]*)\\]\\(((?:[^()]|\\([^()]*\\))+)\\)");
+    private static final Pattern RX_BARE_URL = Pattern.compile("https?://[^\\s<>)\"*`]+[^\\s<>)\"*`.,!?:;']");
     private static final Pattern RX_NUMBERED = Pattern.compile("^(\\d+)\\.\\s+(.*)$");
     private static final Pattern RX_CHECKBOX = Pattern.compile("^[-*]\\s+\\[([ xX])\\]\\s+(.*)$");
 
     private static final ExecutorService IMG_EXEC = Executors.newFixedThreadPool(5);
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
+
+    private static final class NestedHScrollView extends HorizontalScrollView {
+        private float downRawX, downRawY;
+        private boolean horizLocked, vertLocked;
+        private final int touchSlop;
+
+        NestedHScrollView(Context ctx) {
+            super(ctx);
+            this.touchSlop = ViewConfiguration.get(ctx).getScaledTouchSlop();
+        }
+
+        @Override
+        public boolean onInterceptTouchEvent(MotionEvent ev) {
+            handleNestedScroll(ev);
+            return !vertLocked && super.onInterceptTouchEvent(ev);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent ev) {
+            handleNestedScroll(ev);
+            return super.onTouchEvent(ev);
+        }
+
+        private void handleNestedScroll(MotionEvent ev) {
+            int action = ev.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                downRawX = ev.getRawX();
+                downRawY = ev.getRawY();
+                horizLocked = false;
+                vertLocked = false;
+            } else if (action == MotionEvent.ACTION_MOVE) {
+                if (horizLocked || vertLocked) return;
+                float signedDx = ev.getRawX() - downRawX;
+                float dx = Math.abs(signedDx);
+                float dy = Math.abs(ev.getRawY() - downRawY);
+                if (dy > touchSlop && dy >= dx) {
+                    vertLocked = true;
+                    if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
+                } else if (dx > touchSlop && dx > dy * 1.5f) {
+                    int scrollDir = signedDx < 0 ? 1 : -1;
+                    if (canScrollHorizontally(scrollDir)) {
+                        horizLocked = true;
+                        if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+                    } else {
+                        vertLocked = true;
+                        if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
+                    }
+                }
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                horizLocked = false;
+                vertLocked = false;
+                if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
+            }
+        }
+    }
+
+    private static int countLeadingBackticks(String s) {
+        int n = 0;
+        while (n < s.length() && s.charAt(n) == '`') n++;
+        return n;
+    }
+
+    private static boolean isClosingFence(String trimmed, int minLen) {
+        int ticks = countLeadingBackticks(trimmed);
+        return ticks >= minLen && ticks == trimmed.length();
+    }
 
     private MarkdownRenderer() {}
 
@@ -82,6 +150,7 @@ final class MarkdownRenderer {
         StringBuilder codeBuf = new StringBuilder();
         StringBuilder carouselBuf = new StringBuilder();
         boolean inCode = false;
+        int codeFenceLen = 3;
         boolean inCarousel = false;
         String codeLang = "";
 
@@ -97,7 +166,7 @@ final class MarkdownRenderer {
                 continue;
             }
             if (inCarousel) {
-                if (t.startsWith("````")) {
+                if (isClosingFence(t, 4)) {
                     addCarousel(ctx, target, convId, api, carouselBuf.toString(), theme, density, haptics, callbacks);
                     inCarousel = false;
                     carouselBuf.setLength(0);
@@ -108,24 +177,54 @@ final class MarkdownRenderer {
                 continue;
             }
 
-            if (t.startsWith("```")) {
-                if (!inCode) {
-                    flushProse(ctx, target, convId, api, proseBuf.toString(), theme, density, callbacks);
-                    proseBuf.setLength(0);
-                    inCode = true;
-                    codeLang = t.substring(3).trim();
-                    codeBuf.setLength(0);
-                } else {
+            if (inCode) {
+                if (isClosingFence(t, codeFenceLen)) {
                     addCodeBlock(ctx, target, codeLang, codeBuf.toString(), theme, density, haptics);
                     inCode = false;
+                    codeFenceLen = 3;
                     codeLang = "";
                     codeBuf.setLength(0);
+                } else {
+                    if (codeBuf.length() > 0) codeBuf.append('\n');
+                    codeBuf.append(line);
                 }
                 continue;
             }
-            if (inCode) {
-                if (codeBuf.length() > 0) codeBuf.append('\n');
-                codeBuf.append(line);
+
+            int ticks = countLeadingBackticks(t);
+            if (ticks >= 3) {
+                String rest = t.substring(ticks);
+                String fenceStr = t.substring(0, ticks);
+                if (rest.length() > ticks && rest.endsWith(fenceStr)) {
+                    String inlineCode = rest.substring(0, rest.length() - ticks).trim();
+                    flushProse(ctx, target, convId, api, proseBuf.toString(), theme, density, callbacks);
+                    proseBuf.setLength(0);
+                    addCodeBlock(ctx, target, "", inlineCode, theme, density, haptics);
+                    continue;
+                }
+                flushProse(ctx, target, convId, api, proseBuf.toString(), theme, density, callbacks);
+                proseBuf.setLength(0);
+                inCode = true;
+                codeFenceLen = ticks;
+                codeLang = rest.trim();
+                codeBuf.setLength(0);
+                continue;
+            }
+
+            // Markdown table block (check BEFORE inline media splitting so image badges inside cells don't break tables)
+            if (t.startsWith("|") && i + 1 < lines.length && isTableSeparator(lines[i + 1].trim())) {
+                flushProse(ctx, target, convId, api, proseBuf.toString(), theme, density, callbacks);
+                proseBuf.setLength(0);
+                List<String> tableLines = new ArrayList<>();
+                tableLines.add(t);
+                tableLines.add(lines[i + 1].trim());
+                i += 2;
+                while (i < lines.length && lines[i].trim().startsWith("|")) {
+                    tableLines.add(lines[i].trim());
+                    i++;
+                }
+                i--;
+                addTable(ctx, target, convId, tableLines, theme, density, callbacks);
                 continue;
             }
 
@@ -214,23 +313,6 @@ final class MarkdownRenderer {
                 continue;
             }
 
-            // Markdown table block
-            if (t.startsWith("|") && i + 1 < lines.length && isTableSeparator(lines[i + 1].trim())) {
-                flushProse(ctx, target, convId, api, proseBuf.toString(), theme, density, callbacks);
-                proseBuf.setLength(0);
-                List<String> tableLines = new ArrayList<>();
-                tableLines.add(t);
-                tableLines.add(lines[i + 1].trim());
-                i += 2;
-                while (i < lines.length && lines[i].trim().startsWith("|")) {
-                    tableLines.add(lines[i].trim());
-                    i++;
-                }
-                i--;
-                addTable(ctx, target, convId, tableLines, theme, density, callbacks);
-                continue;
-            }
-
             // Horizontal rule
             if ("---".equals(t) || "***".equals(t) || "___".equals(t)) {
                 flushProse(ctx, target, convId, api, proseBuf.toString(), theme, density, callbacks);
@@ -261,22 +343,40 @@ final class MarkdownRenderer {
     private static void addCarousel(Context ctx, LinearLayout target, String convId, ApiClient api,
                                     String raw, Theme theme, float density, Haptics haptics,
                                     RichCallbacks callbacks) {
-        String[] slides = raw.split("<!--\\s*slide\\s*-->");
-        HorizontalScrollView hsv = new HorizontalScrollView(ctx);
+        String[] rawSlides = raw.split("<!--\\s*slide\\s*-->");
+        List<String> validSlides = new ArrayList<>();
+        for (String s : rawSlides) {
+            String trimmed = s.trim();
+            if (!trimmed.isEmpty()) validSlides.add(trimmed);
+        }
+        if (validSlides.isEmpty()) return;
+        HorizontalScrollView hsv = new NestedHScrollView(ctx);
         hsv.setHorizontalScrollBarEnabled(false);
+        hsv.setHorizontalFadingEdgeEnabled(true);
+        hsv.setFadingEdgeLength(dp(density, 20));
         LinearLayout strip = new LinearLayout(ctx);
         strip.setOrientation(LinearLayout.HORIZONTAL);
 
-        for (int i = 0; i < slides.length; i++) {
-            String slideMd = slides[i].trim();
-            if (slideMd.isEmpty()) continue;
+        int total = validSlides.size();
+        for (int i = 0; i < total; i++) {
+            String slideMd = validSlides.get(i);
             LinearLayout card = new LinearLayout(ctx);
             card.setOrientation(LinearLayout.VERTICAL);
             card.setPadding(dp(density, 12), dp(density, 10), dp(density, 12), dp(density, 10));
-            card.setBackground(Theme.rect(theme.SURFACE_ALT, theme.BORDER, Math.max(1, dp(density, 1f)), dp(density, 12)));
+            card.setBackground(Theme.rect(theme.SURFACE, theme.BORDER_SUBTLE, Math.max(1, dp(density, 1)), dp(density, 14)));
             LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(dp(density, 270), ViewGroup.LayoutParams.WRAP_CONTENT);
             cLp.rightMargin = dp(density, 10);
             card.setLayoutParams(cLp);
+
+            if (total > 1) {
+                TextView idxTv = new TextView(ctx);
+                idxTv.setText((i + 1) + " / " + total);
+                idxTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+                idxTv.setTextColor(theme.MUTED);
+                idxTv.setFontFeatureSettings("tnum");
+                idxTv.setPadding(0, 0, 0, dp(density, 4));
+                card.addView(idxTv);
+            }
 
             LinearLayout body = new LinearLayout(ctx);
             body.setOrientation(LinearLayout.VERTICAL);
@@ -300,8 +400,9 @@ final class MarkdownRenderer {
 
         LinearLayout card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(Theme.rect(theme.SURFACE_ALT, theme.BORDER, Math.max(1, dp(density, 1f)), dp(density, 10)));
+        card.setBackground(Theme.rect(theme.SURFACE, theme.BORDER_SUBTLE, Math.max(1, dp(density, 1)), dp(density, 12)));
         card.setClipToOutline(true);
+        Spring.attachPressSpring(card, 0.985f);
 
         final FrameLayout imgWrap = new FrameLayout(ctx);
         imgWrap.setBackgroundColor(theme.SURFACE);
@@ -356,23 +457,41 @@ final class MarkdownRenderer {
         target.addView(card, cLp);
 
         if (api != null && !resolvedUrl.isEmpty()) {
-            IMG_EXEC.execute(() -> {
-                try {
-                    Bitmap bmp = api.fetchBitmap(resolvedUrl, 1080);
-                    MAIN_HANDLER.post(() -> {
-                        placeholder.setVisibility(View.GONE);
-                        iv.setAlpha(0f);
-                        iv.setVisibility(View.VISIBLE);
-                        iv.setImageBitmap(bmp);
-                        Spring.springAlpha(iv, 1f, 640f, 34f, null);
-                        float ratio = bmp.getHeight() / (float) Math.max(1, bmp.getWidth());
-                        int targetH = Math.min(dp(density, compact ? 200 : 280), Math.max(dp(density, 110), Math.round(dp(density, 320) * ratio)));
-                        Spring.springHeight(imgWrap, targetH, 560f, 34f, null);
-                    });
-                } catch (Exception e) {
-                    MAIN_HANDLER.post(() -> phText.setText("  Tap to preview " + title));
+            Bitmap memHit = api.getCachedBitmapMemoryOnly(resolvedUrl, 1080);
+            if (memHit != null) {
+                placeholder.setVisibility(View.GONE);
+                iv.setAlpha(1f);
+                iv.setVisibility(View.VISIBLE);
+                iv.setImageBitmap(memHit);
+                float ratio = memHit.getHeight() / (float) Math.max(1, memHit.getWidth());
+                int targetH = Math.min(dp(density, compact ? 200 : 280), Math.max(dp(density, 110), Math.round(dp(density, 320) * ratio)));
+                ViewGroup.LayoutParams curLp = imgWrap.getLayoutParams();
+                if (curLp != null) {
+                    curLp.height = targetH;
+                    imgWrap.setLayoutParams(curLp);
                 }
-            });
+            } else {
+                IMG_EXEC.execute(() -> {
+                    try {
+                        Bitmap bmp = api.fetchBitmap(resolvedUrl, 1080);
+                        MAIN_HANDLER.post(() -> {
+                            if (!iv.isAttachedToWindow()) return;
+                            placeholder.setVisibility(View.GONE);
+                            iv.setAlpha(0f);
+                            iv.setVisibility(View.VISIBLE);
+                            iv.setImageBitmap(bmp);
+                            Spring.springAlpha(iv, 1f, 640f, 34f, null);
+                            float ratio = bmp.getHeight() / (float) Math.max(1, bmp.getWidth());
+                            int targetH = Math.min(dp(density, compact ? 200 : 280), Math.max(dp(density, 110), Math.round(dp(density, 320) * ratio)));
+                            Spring.springHeight(imgWrap, targetH, 560f, 34f, null);
+                        });
+                    } catch (Exception e) {
+                        MAIN_HANDLER.post(() -> {
+                            if (phText.isAttachedToWindow()) phText.setText("  Tap to preview " + title);
+                        });
+                    }
+                });
+            }
         }
     }
 
@@ -386,7 +505,7 @@ final class MarkdownRenderer {
 
         LinearLayout card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(Theme.rect(theme.SURFACE_ALT, theme.BORDER, Math.max(1, dp(density, 1f)), dp(density, 10)));
+        card.setBackground(Theme.rect(theme.SURFACE, Color.TRANSPARENT, 0, dp(density, 12)));
         card.setClipToOutline(true);
 
         final FrameLayout stage = new FrameLayout(ctx);
@@ -471,18 +590,27 @@ final class MarkdownRenderer {
         target.addView(card, cLp);
 
         if (api != null && !thumbUrl.isEmpty()) {
-            IMG_EXEC.execute(() -> {
-                try {
-                    Bitmap bmp = api.fetchBitmap(thumbUrl, 720);
-                    MAIN_HANDLER.post(() -> {
-                        fallbackIcon.setVisibility(View.GONE);
-                        iv.setAlpha(0f);
-                        iv.setVisibility(View.VISIBLE);
-                        iv.setImageBitmap(bmp);
-                        Spring.springAlpha(iv, 1f, 640f, 34f, null);
-                    });
-                } catch (Exception ignored) {}
-            });
+            Bitmap memHit = api.getCachedBitmapMemoryOnly(thumbUrl, 720);
+            if (memHit != null) {
+                fallbackIcon.setVisibility(View.GONE);
+                iv.setAlpha(1f);
+                iv.setVisibility(View.VISIBLE);
+                iv.setImageBitmap(memHit);
+            } else {
+                IMG_EXEC.execute(() -> {
+                    try {
+                        Bitmap bmp = api.fetchBitmap(thumbUrl, 720);
+                        MAIN_HANDLER.post(() -> {
+                            if (!iv.isAttachedToWindow()) return;
+                            fallbackIcon.setVisibility(View.GONE);
+                            iv.setAlpha(0f);
+                            iv.setVisibility(View.VISIBLE);
+                            iv.setImageBitmap(bmp);
+                            Spring.springAlpha(iv, 1f, 640f, 34f, null);
+                        });
+                    } catch (Exception ignored) {}
+                });
+            }
         }
     }
 
@@ -497,10 +625,10 @@ final class MarkdownRenderer {
         card.setOrientation(LinearLayout.HORIZONTAL);
         card.setGravity(Gravity.CENTER_VERTICAL);
         card.setPadding(dp(density, 12), dp(density, 10), dp(density, 12), dp(density, 10));
-        card.setBackground(Theme.rect(theme.SURFACE_ALT, theme.BORDER, Math.max(1, dp(density, 1f)), dp(density, 10)));
+        card.setBackground(Theme.rect(theme.SURFACE, Color.TRANSPARENT, 0, dp(density, 12)));
 
         FrameLayout playDot = new FrameLayout(ctx);
-        playDot.setBackground(Theme.circle(theme.BLUE_SUBTLE, Theme.withAlpha(theme.BLUE, 120), Math.max(1, dp(density, 1f))));
+        playDot.setBackground(Theme.circle(theme.BLUE_SUBTLE, Color.TRANSPARENT, 0));
         ImageView playIv = new ImageView(ctx);
         playIv.setImageDrawable(new AgIcons("play", theme.BLUE_TEXT).size(dp(density, 16)));
         playDot.addView(playIv, new FrameLayout.LayoutParams(dp(density, 16), dp(density, 16), Gravity.CENTER));
@@ -586,7 +714,7 @@ final class MarkdownRenderer {
             if ("TIP".equals(alertType)) {
                 accent = theme.GREEN;
                 bg = theme.GREEN_BG;
-                icon = "spark";
+                icon = "check_circle";
                 label = "Tip";
             } else if ("IMPORTANT".equals(alertType)) {
                 accent = theme.PURPLE;
@@ -607,7 +735,8 @@ final class MarkdownRenderer {
 
             LinearLayout box = new LinearLayout(ctx);
             box.setOrientation(LinearLayout.HORIZONTAL);
-            box.setBackground(Theme.rect(bg, theme.BORDER_SUBTLE, Math.max(1, dp(density, 1f)), dp(density, 10)));
+            box.setBackground(Theme.rect(bg, Color.TRANSPARENT, 0, dp(density, 12)));
+            box.setClipToOutline(true);
             box.setPadding(0, dp(density, 8), dp(density, 12), dp(density, 9));
 
             View bar = new View(ctx);
@@ -648,7 +777,7 @@ final class MarkdownRenderer {
                 bodyTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
                 bodyTv.setLineSpacing(dp(density, 3.5f), 1.08f);
                 bodyTv.setPadding(0, dp(density, 4), 0, 0);
-                setLinksAndSelectable(bodyTv, ssb);
+                setLinksAndSelectable(bodyTv, ssb, theme);
                 content.addView(bodyTv);
             }
             box.addView(content);
@@ -678,7 +807,7 @@ final class MarkdownRenderer {
         tv.setTextColor(theme.MUTED);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         tv.setLineSpacing(dp(density, 4), 1.08f);
-        setLinksAndSelectable(tv, ssb);
+        setLinksAndSelectable(tv, ssb, theme);
         LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         tLp.leftMargin = dp(density, 10);
         row.addView(tv, tLp);
@@ -699,10 +828,30 @@ final class MarkdownRenderer {
     private static List<String> splitTableRow(String line) {
         String s = line.trim();
         if (s.startsWith("|")) s = s.substring(1);
-        if (s.endsWith("|")) s = s.substring(0, s.length() - 1);
-        String[] parts = s.split("\\|", -1);
+        if (s.endsWith("|") && (s.length() < 2 || s.charAt(s.length() - 2) != '\\')) {
+            s = s.substring(0, s.length() - 1);
+        }
         List<String> cells = new ArrayList<>();
-        for (String p : parts) cells.add(p.trim());
+        StringBuilder cur = new StringBuilder();
+        boolean inCode = false;
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            if (ch == '\\' && i + 1 < s.length() && s.charAt(i + 1) == '|') {
+                cur.append('|');
+                i++;
+                continue;
+            }
+            if (ch == '`') {
+                inCode = !inCode;
+                cur.append(ch);
+            } else if (ch == '|' && !inCode) {
+                cells.add(cur.toString().trim());
+                cur.setLength(0);
+            } else {
+                cur.append(ch);
+            }
+        }
+        cells.add(cur.toString().trim());
         return cells;
     }
 
@@ -720,22 +869,24 @@ final class MarkdownRenderer {
             rows.add(r);
         }
 
-        // Compute rough column widths (capped so tables stay readable)
+        // Compute column widths using stripped display text (ignoring raw Markdown URLs)
         int[] colWidthsPx = new int[cols];
         for (int c = 0; c < cols; c++) {
-            int maxChars = headers.get(c).length();
+            int maxChars = visibleCellLen(headers.get(c));
             for (List<String> r : rows) {
-                maxChars = Math.max(maxChars, r.get(c).length());
+                maxChars = Math.max(maxChars, visibleCellLen(r.get(c)));
             }
             colWidthsPx[c] = dp(density, Math.min(240, Math.max(78, maxChars * 8 + 24)));
         }
 
-        HorizontalScrollView hsv = new HorizontalScrollView(ctx);
+        HorizontalScrollView hsv = new NestedHScrollView(ctx);
         hsv.setHorizontalScrollBarEnabled(false);
+        hsv.setHorizontalFadingEdgeEnabled(true);
+        hsv.setFadingEdgeLength(dp(density, 22));
 
         LinearLayout table = new LinearLayout(ctx);
         table.setOrientation(LinearLayout.VERTICAL);
-        table.setBackground(Theme.rect(theme.BG, theme.BORDER, Math.max(1, dp(density, 1f)), dp(density, 10)));
+        table.setBackground(Theme.rect(theme.SURFACE, theme.BORDER_SUBTLE, Math.max(1, dp(density, 1)), dp(density, 12)));
         table.setClipToOutline(true);
 
         // Header row
@@ -746,15 +897,16 @@ final class MarkdownRenderer {
             TextView tv = new TextView(ctx);
             SpannableStringBuilder ssb = new SpannableStringBuilder();
             appendInline(ssb, convId, headers.get(c), theme, callbacks);
-            tv.setText(ssb);
             tv.setTypeface(null, Typeface.BOLD);
             tv.setTextColor(theme.INK);
             tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
             tv.setPadding(dp(density, 10), dp(density, 8), dp(density, 10), dp(density, 8));
+            setLinksAndSelectable(tv, ssb, theme, false);
             hdrRow.addView(tv, new LinearLayout.LayoutParams(colWidthsPx[c], ViewGroup.LayoutParams.WRAP_CONTENT));
         }
         table.addView(hdrRow);
 
+        int zebraBg = Theme.withAlpha(theme.SURFACE_ALT, theme.lightMode ? 120 : 95);
         for (int r = 0; r < rows.size(); r++) {
             View div = new View(ctx);
             div.setBackgroundColor(theme.BORDER_SUBTLE);
@@ -762,6 +914,7 @@ final class MarkdownRenderer {
 
             LinearLayout dataRow = new LinearLayout(ctx);
             dataRow.setOrientation(LinearLayout.HORIZONTAL);
+            if ((r & 1) == 1) dataRow.setBackgroundColor(zebraBg);
             List<String> cells = rows.get(r);
             for (int c = 0; c < cols; c++) {
                 TextView tv = new TextView(ctx);
@@ -770,7 +923,7 @@ final class MarkdownRenderer {
                 tv.setTextColor(theme.INK);
                 tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
                 tv.setPadding(dp(density, 10), dp(density, 7), dp(density, 10), dp(density, 7));
-                setLinksAndSelectable(tv, ssb);
+                setLinksAndSelectable(tv, ssb, theme, false);
                 dataRow.addView(tv, new LinearLayout.LayoutParams(colWidthsPx[c], ViewGroup.LayoutParams.WRAP_CONTENT));
             }
             table.addView(dataRow);
@@ -784,6 +937,13 @@ final class MarkdownRenderer {
         target.addView(hsv, lp);
     }
 
+    private static int visibleCellLen(String cell) {
+        if (cell == null || cell.isEmpty()) return 0;
+        String stripped = cell.replaceAll("\\[([^\\]]+)\\]\\([^)]+\\)", "$1")
+            .replaceAll("[`*_~]", "");
+        return stripped.length();
+    }
+
     private static void flushProse(Context ctx, LinearLayout target, String convId, ApiClient api,
                                    String text, Theme theme, float density, RichCallbacks callbacks) {
         String trimmed = text.trim();
@@ -791,6 +951,8 @@ final class MarkdownRenderer {
 
         SpannableStringBuilder ssb = new SpannableStringBuilder();
         String[] rawLines = trimmed.split("\n", -1);
+        int listHangPx = dp(density, 16);
+        int nestedIndentPx = dp(density, 14);
 
         for (int idx = 0; idx < rawLines.length; idx++) {
             String raw = rawLines[idx];
@@ -800,40 +962,61 @@ final class MarkdownRenderer {
             if (cbM.matches()) {
                 if (ssb.length() > 0) {
                     emitProseTv(ctx, target, ssb, theme, density);
-                    ssb.clear();
+                    ssb = new SpannableStringBuilder();
                 }
                 boolean checked = !" ".equals(cbM.group(1));
                 addChecklistLine(ctx, target, convId, checked, cbM.group(2), theme, density, callbacks);
                 continue;
             }
 
-            if (ssb.length() > 0) ssb.append('\n');
-
             if (t.startsWith("#### ") || t.startsWith("### ") || t.startsWith("## ") || t.startsWith("# ")) {
+                if (ssb.length() > 0) {
+                    emitProseTv(ctx, target, ssb, theme, density);
+                    ssb = new SpannableStringBuilder();
+                }
                 int lvl = t.startsWith("#### ") ? 4 : (t.startsWith("### ") ? 3 : (t.startsWith("## ") ? 2 : 1));
                 String heading = t.substring(lvl + 1).trim();
-                int start = ssb.length();
-                appendInline(ssb, convId, heading, theme, callbacks);
-                ssb.setSpan(new StyleSpan(Typeface.BOLD), start, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                float rel = lvl == 1 ? 1.18f : (lvl == 2 ? 1.10f : (lvl == 3 ? 1.04f : 1.01f));
-                ssb.setSpan(new RelativeSizeSpan(rel), start, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                ssb.setSpan(new ForegroundColorSpan(theme.INK), start, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            } else if (t.startsWith("- ") || t.startsWith("* ")) {
+                SpannableStringBuilder hsb = new SpannableStringBuilder();
+                appendInline(hsb, convId, heading, theme, callbacks);
+                hsb.setSpan(new StyleSpan(Typeface.BOLD), 0, hsb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                float sp = lvl == 1 ? 18.5f : (lvl == 2 ? 17f : (lvl == 3 ? 15.8f : 15f));
+                TextView hTv = new TextView(ctx);
+                hTv.setTextColor(theme.INK);
+                hTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
+                hTv.setLineSpacing(dp(density, 3f), 1.08f);
+                setLinksAndSelectable(hTv, hsb, theme);
+                LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                hLp.topMargin = dp(density, target.getChildCount() == 0 ? 2 : (lvl <= 2 ? 14 : 10));
+                hLp.bottomMargin = dp(density, 5);
+                target.addView(hTv, hLp);
+                continue;
+            }
+
+            if (ssb.length() > 0) ssb.append('\n');
+
+            if (t.startsWith("- ") || t.startsWith("* ")) {
                 int indentSpaces = 0;
                 while (indentSpaces < raw.length() && raw.charAt(indentSpaces) == ' ') indentSpaces++;
-                String pad = indentSpaces >= 2 ? "    " : "";
-                ssb.append(pad).append("\u2022  ");
+                int lineStart = ssb.length();
+                int firstMargin = indentSpaces >= 2 ? nestedIndentPx : 0;
+                ssb.append("\u2022  ");
                 appendInline(ssb, convId, t.substring(2).trim(), theme, callbacks);
+                ssb.setSpan(new android.text.style.LeadingMarginSpan.Standard(firstMargin, firstMargin + listHangPx),
+                    lineStart, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             } else {
                 Matcher numM = RX_NUMBERED.matcher(t);
                 if (numM.matches()) {
                     int indentSpaces = 0;
                     while (indentSpaces < raw.length() && raw.charAt(indentSpaces) == ' ') indentSpaces++;
-                    String pad = indentSpaces >= 2 ? "    " : "";
+                    int lineStart = ssb.length();
+                    int firstMargin = indentSpaces >= 2 ? nestedIndentPx : 0;
                     int nStart = ssb.length();
-                    ssb.append(pad).append(numM.group(1)).append(".  ");
+                    ssb.append(numM.group(1)).append(".  ");
                     ssb.setSpan(new ForegroundColorSpan(theme.MUTED), nStart, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                     appendInline(ssb, convId, numM.group(2).trim(), theme, callbacks);
+                    ssb.setSpan(new android.text.style.LeadingMarginSpan.Standard(firstMargin, firstMargin + listHangPx + dp(density, 4)),
+                        lineStart, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 } else {
                     appendInline(ssb, convId, raw, theme, callbacks);
                 }
@@ -850,7 +1033,7 @@ final class MarkdownRenderer {
         tv.setTextColor(theme.INK);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
         tv.setLineSpacing(dp(density, 4.5f), 1.12f);
-        setLinksAndSelectable(tv, new SpannableStringBuilder(ssb));
+        setLinksAndSelectable(tv, ssb, theme);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.bottomMargin = dp(density, 8);
@@ -880,11 +1063,41 @@ final class MarkdownRenderer {
         tv.setTextColor(checked ? theme.MUTED : theme.INK);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         tv.setLineSpacing(dp(density, 3.5f), 1.08f);
-        setLinksAndSelectable(tv, ssb);
+        setLinksAndSelectable(tv, ssb, theme);
         LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         tLp.leftMargin = dp(density, 8);
         row.addView(tv, tLp);
         target.addView(row);
+    }
+
+    private static int findBalancedParenClose(String s, int openIdx) {
+        int depth = 1;
+        for (int idx = openIdx + 1; idx < s.length(); idx++) {
+            char ch = s.charAt(idx);
+            if (ch == '(') depth++;
+            else if (ch == ')') {
+                depth--;
+                if (depth == 0) return idx;
+            }
+        }
+        return -1;
+    }
+
+    private static int findDelimOutsideCode(String raw, String delim, int from) {
+        int n = raw.length();
+        int dLen = delim.length();
+        boolean inCode = false;
+        for (int idx = from; idx <= n - dLen; idx++) {
+            char ch = raw.charAt(idx);
+            if (ch == '`') {
+                inCode = !inCode;
+                continue;
+            }
+            if (!inCode && raw.startsWith(delim, idx)) {
+                return idx;
+            }
+        }
+        return -1;
     }
 
     static void appendInline(SpannableStringBuilder ssb, String raw, Theme theme) {
@@ -894,9 +1107,12 @@ final class MarkdownRenderer {
     static void appendInline(SpannableStringBuilder ssb, String convId, String raw, Theme theme, RichCallbacks callbacks) {
         if (raw == null || raw.isEmpty()) return;
 
-        // First tokenize markdown links/images so brackets inside code don't get confused? Simple left-to-right scan handles backticks first!
         int i = 0;
         int n = raw.length();
+        boolean noBold3 = false;
+        boolean noBold2 = false;
+        boolean noStrike = false;
+        boolean noItalic = false;
         while (i < n) {
             char c = raw.charAt(i);
 
@@ -916,8 +1132,7 @@ final class MarkdownRenderer {
                         int start = ssb.length();
                         ssb.append(inner);
                         int fill = Theme.withAlpha(theme.SURFACE_HOVER, theme.lightMode ? 185 : 210);
-                        int stroke = Theme.withAlpha(theme.BORDER, 110);
-                        ssb.setSpan(new RoundedCodeSpan(fill, stroke, theme.INK), start, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                        ssb.setSpan(new RoundedCodeSpan(fill, Color.TRANSPARENT, theme.INK), start, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                     } else {
                         int start = ssb.length();
                         ssb.append("\u200A").append(inner).append("\u200A");
@@ -931,13 +1146,13 @@ final class MarkdownRenderer {
                 }
             }
 
-            // Markdown link [label](target) or inline image ![alt](target)
+            // Markdown link [label](target) or inline image ![alt](target) with balanced parens
             if (c == '[' || (c == '!' && i + 1 < n && raw.charAt(i + 1) == '[')) {
                 boolean isImg = (c == '!');
                 int brOpen = isImg ? i + 1 : i;
                 int brClose = raw.indexOf(']', brOpen + 1);
                 if (brClose > brOpen && brClose + 1 < n && raw.charAt(brClose + 1) == '(') {
-                    int parClose = raw.indexOf(')', brClose + 2);
+                    int parClose = findBalancedParenClose(raw, brClose + 1);
                     if (parClose > brClose + 2) {
                         String label = raw.substring(brOpen + 1, brClose);
                         String href = raw.substring(brClose + 2, parClose).trim();
@@ -987,9 +1202,24 @@ final class MarkdownRenderer {
                 }
             }
 
+            // ***bold italic***
+            if (!noBold3 && c == '*' && i + 2 < n && raw.charAt(i + 1) == '*' && raw.charAt(i + 2) == '*') {
+                int end = findDelimOutsideCode(raw, "***", i + 3);
+                if (end > i + 3) {
+                    int start = ssb.length();
+                    appendInline(ssb, convId, raw.substring(i + 3, end), theme, callbacks);
+                    ssb.setSpan(new StyleSpan(Typeface.BOLD_ITALIC), start, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    ssb.setSpan(new ForegroundColorSpan(theme.INK), start, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    i = end + 3;
+                    continue;
+                } else {
+                    noBold3 = true;
+                }
+            }
+
             // **bold**
-            if (c == '*' && i + 1 < n && raw.charAt(i + 1) == '*') {
-                int end = raw.indexOf("**", i + 2);
+            if (!noBold2 && c == '*' && i + 1 < n && raw.charAt(i + 1) == '*') {
+                int end = findDelimOutsideCode(raw, "**", i + 2);
                 if (end > i + 2) {
                     int start = ssb.length();
                     appendInline(ssb, convId, raw.substring(i + 2, end), theme, callbacks);
@@ -997,12 +1227,14 @@ final class MarkdownRenderer {
                     ssb.setSpan(new ForegroundColorSpan(theme.INK), start, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                     i = end + 2;
                     continue;
+                } else {
+                    noBold2 = true;
                 }
             }
 
             // ~~strike~~
-            if (c == '~' && i + 1 < n && raw.charAt(i + 1) == '~') {
-                int end = raw.indexOf("~~", i + 2);
+            if (!noStrike && c == '~' && i + 1 < n && raw.charAt(i + 1) == '~') {
+                int end = findDelimOutsideCode(raw, "~~", i + 2);
                 if (end > i + 2) {
                     int start = ssb.length();
                     ssb.append(raw, i + 2, end);
@@ -1010,18 +1242,22 @@ final class MarkdownRenderer {
                     ssb.setSpan(new ForegroundColorSpan(theme.MUTED), start, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                     i = end + 2;
                     continue;
+                } else {
+                    noStrike = true;
                 }
             }
 
             // *italic* (single asterisk with non-space start)
-            if (c == '*' && i + 1 < n && raw.charAt(i + 1) != ' ' && raw.charAt(i + 1) != '*') {
-                int end = raw.indexOf('*', i + 1);
+            if (!noItalic && c == '*' && i + 1 < n && raw.charAt(i + 1) != ' ' && raw.charAt(i + 1) != '*') {
+                int end = findDelimOutsideCode(raw, "*", i + 1);
                 if (end > i + 1 && raw.charAt(end - 1) != ' ') {
                     int start = ssb.length();
                     appendInline(ssb, convId, raw.substring(i + 1, end), theme, callbacks);
                     ssb.setSpan(new StyleSpan(Typeface.ITALIC), start, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                     i = end + 1;
                     continue;
+                } else if (end < 0) {
+                    noItalic = true;
                 }
             }
 
@@ -1050,24 +1286,39 @@ final class MarkdownRenderer {
      * Preserves TextView long-press selection while cleanly dispatching ClickableSpan taps on ACTION_UP.
      */
     static void setLinksAndSelectable(TextView tv, Spannable text) {
+        setLinksAndSelectable(tv, text, null);
+    }
+
+    static void setLinksAndSelectable(TextView tv, Spannable text, Theme theme) {
+        setLinksAndSelectable(tv, text, theme, true);
+    }
+
+    static void setLinksAndSelectable(TextView tv, Spannable text, Theme theme, boolean selectable) {
         tv.setText(text, TextView.BufferType.SPANNABLE);
-        tv.setHighlightColor(Color.TRANSPARENT);
-        tv.setTextIsSelectable(true);
+        tv.setHighlightColor(theme != null ? Theme.withAlpha(theme.BLUE, 90) : 0x5A3B82F6);
+        if (selectable) tv.setTextIsSelectable(true);
         ClickableSpan[] spans = text.getSpans(0, text.length(), ClickableSpan.class);
         if (spans != null && spans.length > 0) {
+            if (!selectable) tv.setClickable(true);
+            final int touchSlop = ViewConfiguration.get(tv.getContext()).getScaledTouchSlop();
+            final long longPressMs = ViewConfiguration.getLongPressTimeout();
             tv.setOnTouchListener(new View.OnTouchListener() {
                 private float downX, downY;
+                private long downTime;
                 @Override
                 public boolean onTouch(View v, MotionEvent event) {
                     int action = event.getActionMasked();
                     if (action == MotionEvent.ACTION_DOWN) {
                         downX = event.getX();
                         downY = event.getY();
+                        downTime = event.getEventTime();
                     } else if (action == MotionEvent.ACTION_UP) {
                         float dx = Math.abs(event.getX() - downX);
                         float dy = Math.abs(event.getY() - downY);
-                        if (dx < 20 && dy < 20 && v instanceof TextView) {
+                        long dt = event.getEventTime() - downTime;
+                        if (dx < touchSlop && dy < touchSlop && dt < longPressMs && v instanceof TextView) {
                             TextView widget = (TextView) v;
+                            if (widget.hasSelection()) return false;
                             CharSequence cs = widget.getText();
                             if (cs instanceof Spanned) {
                                 int x = (int) event.getX() - widget.getTotalPaddingLeft() + widget.getScrollX();
@@ -1075,11 +1326,18 @@ final class MarkdownRenderer {
                                 Layout layout = widget.getLayout();
                                 if (layout != null && y >= 0 && y < layout.getHeight()) {
                                     int line = layout.getLineForVertical(y);
-                                    int off = layout.getOffsetForHorizontal(line, x);
-                                    ClickableSpan[] link = ((Spanned) cs).getSpans(off, off, ClickableSpan.class);
-                                    if (link != null && link.length > 0) {
-                                        link[0].onClick(widget);
-                                        return true;
+                                    if (x >= layout.getLineLeft(line) && x <= layout.getLineRight(line)) {
+                                        int off = layout.getOffsetForHorizontal(line, x);
+                                        Spanned sp = (Spanned) cs;
+                                        ClickableSpan[] link = sp.getSpans(off, off, ClickableSpan.class);
+                                        if (link != null && link.length > 0) {
+                                            int sStart = sp.getSpanStart(link[0]);
+                                            int sEnd = sp.getSpanEnd(link[0]);
+                                            if (off >= sStart && off <= sEnd) {
+                                                link[0].onClick(widget);
+                                                return true;
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1129,11 +1387,14 @@ final class MarkdownRenderer {
         if (hashIdx > 0) s = s.substring(0, hashIdx);
         if (s.startsWith("file:///")) {
             String rest = s.substring(8);
+            try { rest = URLDecoder.decode(rest.replace("+", "%2B"), "UTF-8"); } catch (Exception ignored) {}
             if (rest.length() >= 2 && rest.charAt(1) == ':') return rest;
             return "/" + rest;
         }
         if (s.startsWith("file://")) {
-            return s.substring(7);
+            String rest = s.substring(7);
+            try { rest = URLDecoder.decode(rest.replace("+", "%2B"), "UTF-8"); } catch (Exception ignored) {}
+            return rest;
         }
         return s;
     }
@@ -1189,25 +1450,25 @@ final class MarkdownRenderer {
         int bStart = ssb.length();
         ssb.append(tag).append(" ");
         ssb.setSpan(new StyleSpan(Typeface.BOLD), bStart, bStart + tag.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        ssb.setSpan(new RelativeSizeSpan(0.76f), bStart, bStart + tag.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        ssb.setSpan(new RelativeSizeSpan(0.78f), bStart, bStart + tag.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         ssb.setSpan(new ForegroundColorSpan(badgeColorFor(tag, theme)), bStart, bStart + tag.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 
         int nStart = ssb.length();
         ssb.append(name);
         ssb.setSpan(new StyleSpan(Typeface.BOLD), nStart, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        ssb.setSpan(new ForegroundColorSpan(theme.INK), nStart, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        ssb.setSpan(new ForegroundColorSpan(theme.BLUE_TEXT), nStart, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
     }
 
     static void addCodeBlock(final Context ctx, LinearLayout target, String lang, final String code,
                              Theme theme, float density, final Haptics haptics) {
         LinearLayout box = new LinearLayout(ctx);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setBackground(Theme.rect(theme.SURFACE_ALT, theme.BORDER, Math.max(1, dp(density, 1f)), dp(density, 10)));
+        box.setBackground(Theme.rect(theme.SURFACE_ALT, theme.BORDER_SUBTLE, Math.max(1, dp(density, 1)), dp(density, 12)));
 
         LinearLayout hdr = new LinearLayout(ctx);
         hdr.setOrientation(LinearLayout.HORIZONTAL);
         hdr.setGravity(Gravity.CENTER_VERTICAL);
-        hdr.setPadding(dp(density, 12), dp(density, 8), dp(density, 10), dp(density, 7));
+        hdr.setPadding(dp(density, 12), dp(density, 5), dp(density, 8), dp(density, 5));
         box.addView(hdr);
 
         TextView langTv = new TextView(ctx);
@@ -1216,31 +1477,63 @@ final class MarkdownRenderer {
         langTv.setTextColor(theme.MUTED);
         hdr.addView(langTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        final LinearLayout copyBtn = new LinearLayout(ctx);
+        copyBtn.setOrientation(LinearLayout.HORIZONTAL);
+        copyBtn.setGravity(Gravity.CENTER_VERTICAL);
+        copyBtn.setMinimumHeight(dp(density, 34));
+        copyBtn.setPadding(dp(density, 9), dp(density, 5), dp(density, 9), dp(density, 5));
+        copyBtn.setBackground(Theme.hoverBg(Color.TRANSPARENT, theme.SURFACE_HOVER, dp(density, 8)));
+        copyBtn.setClickable(true);
+        copyBtn.setContentDescription("Copy code");
+        Spring.attachPressSpring(copyBtn, 0.92f);
+
         final ImageView ci = new ImageView(ctx);
-        ci.setImageDrawable(new AgIcons("copy", theme.MUTED).size(dp(density, 15)));
-        ci.setPadding(dp(density, 6), dp(density, 4), dp(density, 6), dp(density, 4));
-        ci.setClickable(true);
-        ci.setOnClickListener(v -> {
+        ci.setImageDrawable(new AgIcons("copy", theme.MUTED).size(dp(density, 14)));
+        copyBtn.addView(ci, new LinearLayout.LayoutParams(dp(density, 14), dp(density, 14)));
+        final TextView copyLbl = new TextView(ctx);
+        copyLbl.setText("Copy");
+        copyLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        copyLbl.setTextColor(theme.MUTED);
+        LinearLayout.LayoutParams clLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clLp.leftMargin = dp(density, 5);
+        copyBtn.addView(copyLbl, clLp);
+        copyBtn.setOnClickListener(v -> {
             if (haptics != null) haptics.tick(v);
-            Spring.pop(v, 0.82f);
             ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
             if (cm != null) {
                 cm.setPrimaryClip(ClipData.newPlainText("Code", code));
-                Toast.makeText(ctx, "Copied", Toast.LENGTH_SHORT).show();
+                ci.setImageDrawable(new AgIcons("check", theme.GREEN).size(dp(density, 14)));
+                copyLbl.setText("Copied");
+                copyLbl.setTextColor(theme.GREEN);
+                copyBtn.postDelayed(() -> {
+                    if (copyBtn.isAttachedToWindow()) {
+                        ci.setImageDrawable(new AgIcons("copy", theme.MUTED).size(dp(density, 14)));
+                        copyLbl.setText("Copy");
+                        copyLbl.setTextColor(theme.MUTED);
+                    }
+                }, 1400L);
             }
         });
-        hdr.addView(ci, new LinearLayout.LayoutParams(dp(density, 28), dp(density, 24)));
+        hdr.addView(copyBtn);
 
         View div = new View(ctx);
         div.setBackgroundColor(theme.BORDER_SUBTLE);
         box.addView(div, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(density, 1f))));
 
-        HorizontalScrollView hsv = new HorizontalScrollView(ctx);
+        HorizontalScrollView hsv = new NestedHScrollView(ctx);
+        hsv.setHorizontalFadingEdgeEnabled(true);
+        hsv.setFadingEdgeLength(dp(density, 20));
         hsv.setPadding(dp(density, 12), dp(density, 10), dp(density, 12), dp(density, 10));
 
-        boolean isDiff = "diff".equalsIgnoreCase(lang) || looksLikeDiff(code);
+        boolean langAllowsDiff = lang.isEmpty() || "diff".equalsIgnoreCase(lang)
+            || "patch".equalsIgnoreCase(lang) || "udiff".equalsIgnoreCase(lang) || "text".equalsIgnoreCase(lang);
+        boolean isDiff = "diff".equalsIgnoreCase(lang) || "patch".equalsIgnoreCase(lang)
+            || (langAllowsDiff && looksLikeDiff(code));
         TextView codeTv = new TextView(ctx);
-        codeTv.setText(isDiff ? formatDiffSpans(code, theme) : code);
+        codeTv.setText(isDiff
+            ? SyntaxHighlighter.formatDiff(code, "", theme)
+            : SyntaxHighlighter.highlightCode(code, lang, theme));
         codeTv.setTypeface(Typeface.MONOSPACE);
         codeTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         codeTv.setLineSpacing(dp(density, 3), 1.08f);
@@ -1257,23 +1550,36 @@ final class MarkdownRenderer {
     }
 
     private static boolean looksLikeDiff(String code) {
-        if (code == null) return false;
-        int hits = 0;
+        if (code == null || code.isEmpty()) return false;
+        boolean hasHunk = false;
+        boolean hasOldHdr = false;
+        boolean hasNewHdr = false;
+        int adds = 0;
+        int dels = 0;
+        int checked = 0;
         for (String l : code.split("\n")) {
-            if (l.startsWith("+") || l.startsWith("-")) hits++;
-            if (hits >= 2) return true;
+            if (++checked > 120) break;
+            if (l.startsWith("@@ ") || l.startsWith("diff --git ")) { hasHunk = true; break; }
+            if (l.startsWith("--- ")) hasOldHdr = true;
+            else if (l.startsWith("+++ ")) hasNewHdr = true;
+            else if (l.startsWith("+") && !l.startsWith("+++")) adds++;
+            else if (l.startsWith("-") && !l.startsWith("---") && !l.startsWith("- ")) dels++;
         }
-        return false;
+        return hasHunk || (hasOldHdr && hasNewHdr) || (adds >= 1 && dels >= 1);
     }
 
     static SpannableStringBuilder formatDiffSpans(String code, Theme theme) {
         SpannableStringBuilder ssb = new SpannableStringBuilder();
+        if (code == null) return ssb;
         String[] lines = code.replace("\r\n", "\n").split("\n", -1);
+        final int maxSpannedLines = 400;
+        final int maxSpannedChars = 40_000;
         for (int i = 0; i < lines.length; i++) {
             if (i > 0) ssb.append('\n');
             String l = lines[i];
             int start = ssb.length();
             ssb.append(l);
+            if (i >= maxSpannedLines || start >= maxSpannedChars) continue;
             if (l.startsWith("+") && !l.startsWith("+++")) {
                 ssb.setSpan(new ForegroundColorSpan(theme.GREEN), start, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 ssb.setSpan(new BackgroundColorSpan(theme.GREEN_BG), start, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);

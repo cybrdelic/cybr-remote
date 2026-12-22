@@ -1,8 +1,26 @@
 import fs from "node:fs";
 import path from "node:path";
+import { estimateTokenCostUsd } from "./credit-ledger.mjs";
 import { detectRunningDesktopBackgroundTasks } from "./feed-progress.mjs";
 import { readDesktopLogIncremental } from "./gemini-helpers.mjs";
 import { buildEditDiffSnippet, buildWriteDiffSnippet, countLines, inferContextLimit } from "./shared-utils.mjs";
+import { cleanCommandPreview, detectCliAgentDelegation, extractExitCode, extractLastMeaningfulLine, extractSpawnedSessionIds } from "./agent-command-classify.mjs";
+
+function summarizeApiError(rawErr, attemptCount = 1) {
+  const s = String(rawErr || "").replace(/\s+/g, " ").trim();
+  if (!s) return attemptCount > 1 ? `API error (${attemptCount} attempts)` : "API error";
+  const httpMatch = s.match(/HTTP\s+(\d{3})|code\s+(\d{3})/i);
+  const code = httpMatch ? (httpMatch[1] || httpMatch[2]) : "";
+  const suffix = attemptCount > 1 ? ` · attempt ${attemptCount}` : "";
+  if (/RESOURCE_EXHAUSTED|ResourceExhausted|429/i.test(s)) {
+    return `Rate limited (HTTP 429 · Quota exhausted${suffix})`;
+  }
+  if (/UNAUTHENTICATED|401/i.test(s)) return `Auth error (HTTP 401${suffix})`;
+  if (/PERMISSION_DENIED|403/i.test(s)) return `Permission denied (HTTP 403${suffix})`;
+  if (/DEADLINE_EXCEEDED|timeout|timed out/i.test(s)) return `Request timed out${suffix}`;
+  if (/UNAVAILABLE|503|502|500/i.test(s)) return `Provider unavailable${code ? ` (HTTP ${code})` : ""}${suffix}`;
+  return `${code ? `HTTP ${code}: ` : ""}${s.slice(0, 92)}${suffix}`;
+}
 
 export const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"]);
 export const VIDEO_EXTS = new Set([".mp4", ".webm", ".mov", ".m4v", ".mkv", ".avi", ".3gp"]);
@@ -186,15 +204,43 @@ export function formatToolPresentGerund(name, rawArgs) {
     const tn = String(args.TypeName || "").toLowerCase();
     const role = String(args.Role || "").trim();
     if (tn === "browser" || role.toLowerCase().includes("browser")) {
-      return role && role.toLowerCase() !== "browser" ? `Using browser · ${role}` : "Using browser";
+      return role && role.toLowerCase() !== "browser" ? `Browser agent · ${role}` : "Using browser agent";
     }
-    if (tn === "research") return role ? `Researching · ${role}` : "Researching";
-    if (tn === "image-generator") return role ? `Generating image · ${role}` : "Generating image";
-    return role ? `Running subagent · ${role}` : "Running subagent";
+    if (tn === "research") return role ? `Research agent · ${role}` : "Running research agent";
+    if (tn === "image-generator") return role ? `Image agent · ${role}` : "Generating image";
+    return role ? `Delegated agent · ${role}` : "Running subagent";
+  }
+  if (name === "send_message") {
+    const rec = String(args.Recipient || "").trim();
+    const shortRec = rec.length > 12 ? rec.slice(0, 8) : rec;
+    return shortRec ? `Messaging agent ${shortRec}` : "Messaging agent";
+  }
+  if (name === "manage_subagents") {
+    const act = String(args.Action || "list").toLowerCase();
+    return act === "kill" || act === "kill_all" ? "Stopping subagents" : "Checking active subagents";
+  }
+  if (name === "manage_task") {
+    const act = String(args.Action || "status").toLowerCase();
+    const tid = args.TaskId ? path.basename(String(args.TaskId)) : "";
+    if (act === "kill") return tid ? `Stopping ${tid}` : "Stopping background task";
+    if (act === "send_input") return tid ? `Sending input to ${tid}` : "Sending task input";
+    if (act === "status") return tid ? `Checking ${tid} output` : "Checking task status";
+    return "Listing background tasks";
+  }
+  if (name === "swarm") {
+    const act = String(args.action || "status").toLowerCase();
+    const nm = String(args.name || args.title || "").trim();
+    if (act === "add") return nm ? `Spawning swarm worker · ${nm}` : "Spawning swarm worker";
+    if (act === "kill") return nm ? `Stopping swarm worker · ${nm}` : "Stopping swarm worker";
+    return nm ? `Swarm ${act} · ${nm}` : `Swarm ${act}`;
   }
   if (name === "search_web") return args.query ? `Searching web · ${String(args.query).slice(0, 60)}` : "Searching web";
   if (name === "run_command" || name === "command_status") {
-    return args.toolSummary ? String(args.toolSummary).slice(0, 72) : "Running command";
+    const cliAgent = detectCliAgentDelegation(args.CommandLine, args.toolSummary);
+    if (cliAgent) return cliAgent.labelRunning;
+    if (args.toolSummary) return String(args.toolSummary).slice(0, 72);
+    const cmdPrev = cleanCommandPreview(args.CommandLine, 64);
+    return cmdPrev ? `Running ${cmdPrev}` : "Running command";
   }
   if (name === "read_file" || name === "view_file") return baseName ? `Reading ${baseName}` : "Reading file";
   if (name === "edit_file" || name === "replace_file_content" || name === "multi_replace_file_content") {
@@ -228,21 +274,23 @@ export function deriveStatusMetadata(runState, flags) {
     return {
       derivedState: "waiting_input",
       statusLabel: "Waiting for answer",
+      isWorking: false,
       statusDetail: flags.questionSummary || "Agent asked a clarifying question",
     };
   }
   if (isRunning) {
     return {
       derivedState: "running",
-      statusLabel: "Working",
+      statusLabel: flags.retryingError ? "Retrying" : "Working",
       isWorking: true,
-      statusDetail: flags.currentFocus || flags.lastToolDetail || (flags.lastTool ? `Running ${humanizeToolName(flags.lastTool)}` : "Agent working"),
+      statusDetail: flags.retryingError || flags.currentFocus || flags.lastToolDetail || (flags.lastTool ? `Running ${humanizeToolName(flags.lastTool)}` : "Agent working"),
     };
   }
   if (flags.stoppedMidTurn) {
     return {
       derivedState: "stopped",
       statusLabel: "Stopped",
+      isWorking: false,
       statusDetail: flags.stopReason || "Stopped before completing",
     };
   }
@@ -250,6 +298,7 @@ export function deriveStatusMetadata(runState, flags) {
     return {
       derivedState: "waiting_input",
       statusLabel: "Plan Ready",
+      isWorking: false,
       statusDetail: "Implementation Plan ready for review",
     };
   }
@@ -257,6 +306,7 @@ export function deriveStatusMetadata(runState, flags) {
     return {
       derivedState: "completed",
       statusLabel: "Completed",
+      isWorking: false,
       statusDetail: flags.lastDurationSec ? `Completed in ${flags.lastDurationSec}s` : "Turn completed",
     };
   }
@@ -286,25 +336,30 @@ function readTailLinesSync(filePath, maxTailBytes = 256 * 1024) {
   }
 }
 
-function readFullLinesMap(convDir, neededIndices) {
+function readFullLinesMap(convDir, neededIndices, { maxFallbackBytes = 6 * 1024 * 1024 } = {}) {
   const map = new Map();
   if (!neededIndices.size) return map;
   const fullPath = path.join(convDir, ".system_generated", "logs", "transcript_full.jsonl");
   if (!fs.existsSync(fullPath)) return map;
   try {
+    const scanTailLines = (tailLines) => {
+      for (let i = tailLines.length - 1; i >= 0; i--) {
+        const line = tailLines[i];
+        if (!line) continue;
+        try {
+          const obj = JSON.parse(line);
+          const key = obj.step_index;
+          if (key !== undefined && neededIndices.has(key) && !map.has(key)) {
+            map.set(key, obj);
+            if (map.size >= neededIndices.size) return true;
+          }
+        } catch {}
+      }
+      return map.size >= neededIndices.size;
+    };
+
     const tail = readTailLinesSync(fullPath, 512 * 1024);
-    for (let i = tail.lines.length - 1; i >= 0; i--) {
-      const line = tail.lines[i];
-      if (!line) continue;
-      try {
-        const obj = JSON.parse(line);
-        const key = obj.step_index;
-        if (key !== undefined && neededIndices.has(key)) {
-          map.set(key, obj);
-          if (map.size >= neededIndices.size) return map;
-        }
-      } catch {}
-    }
+    if (scanTailLines(tail.lines)) return map;
     if (!tail.truncatedHead) {
       for (const idx of neededIndices) {
         if (map.has(idx)) continue;
@@ -317,17 +372,28 @@ function readFullLinesMap(convDir, neededIndices) {
       }
       return map;
     }
-    if (map.size < neededIndices.size) {
-      const raw = fs.readFileSync(fullPath, "utf8");
-      const lines = raw.split(/\r?\n/);
-      for (const idx of neededIndices) {
-        if (map.has(idx)) continue;
-        const line = lines[idx];
-        if (!line) continue;
-        try {
-          const obj = JSON.parse(line);
-          map.set(obj.step_index ?? idx, obj);
-        } catch {}
+    // Progressive bounded tail expansion before considering full file read (avoids blocking event loop on 30MB+ logs)
+    if (map.size < neededIndices.size && tail.size > 512 * 1024) {
+      const capBytes = Number.isFinite(maxFallbackBytes) ? maxFallbackBytes : tail.size;
+      const steps = [2 * 1024 * 1024, capBytes].filter((b, i, arr) => b > 512 * 1024 && (i === 0 || b > arr[i - 1]));
+      for (const budget of steps) {
+        if (tail.size <= budget) {
+          const raw = fs.readFileSync(fullPath, "utf8");
+          const lines = raw.split(/\r?\n/);
+          for (const idx of neededIndices) {
+            if (map.has(idx)) continue;
+            const line = lines[idx];
+            if (!line) continue;
+            try {
+              const obj = JSON.parse(line);
+              if (obj.step_index === idx || obj.step_index === undefined) map.set(idx, obj);
+            } catch {}
+          }
+          if (map.size < neededIndices.size) scanTailLines(lines);
+          return map;
+        }
+        const wider = readTailLinesSync(fullPath, budget);
+        if (scanTailLines(wider.lines) || !wider.truncatedHead) return map;
       }
     }
   } catch {}
@@ -374,6 +440,22 @@ function isTaskLogRecentlyActive(convDir, taskId, maxAgeMs = 900_000) {
   return false;
 }
 
+function getTaskLogMtimeMs(convDir, taskId) {
+  if (!convDir || !taskId) return 0;
+  try {
+    const shortId = path.basename(String(taskId).trim());
+    for (const p of [
+      path.join(convDir, ".system_generated", "tasks", `${shortId}.log`),
+      path.join(convDir, ".system_generated", "tasks", shortId),
+    ]) {
+      if (!fs.existsSync(p)) continue;
+      const st = fs.statSync(p);
+      if (st.isFile()) return Math.round(st.mtimeMs);
+    }
+  } catch {}
+  return 0;
+}
+
 function readTaskLogTail(convDir, taskId, maxChars = 2200) {
   if (!convDir || !taskId) return "";
   try {
@@ -387,10 +469,14 @@ function readTaskLogTail(convDir, taskId, maxChars = 2200) {
       if (!st.isFile() || st.size === 0) continue;
       const readLen = Math.min(st.size, 12288);
       const fd = fs.openSync(p, "r");
-      const buf = Buffer.alloc(readLen);
-      fs.readSync(fd, buf, 0, readLen, Math.max(0, st.size - readLen));
-      fs.closeSync(fd);
-      let txt = buf.toString("utf8").trim();
+      let txt = "";
+      try {
+        const buf = Buffer.alloc(readLen);
+        const bytesRead = fs.readSync(fd, buf, 0, readLen, Math.max(0, st.size - readLen));
+        txt = buf.subarray(0, bytesRead).toString("utf8").trim();
+      } finally {
+        fs.closeSync(fd);
+      }
       if (txt.length > maxChars) txt = "…\n" + txt.slice(-maxChars);
       return txt;
     }
@@ -436,9 +522,13 @@ function friendlyArtifactMeta(fileName, fullPath, relPath, readPreview = true) {
   if (readPreview && (kind === "doc" || kind === "plan" || kind === "walkthrough" || kind === "task")) {
     try {
       const fd = fs.openSync(fullPath, "r");
+      let bytesRead = 0;
       const buf = Buffer.alloc(1400);
-      const bytesRead = fs.readSync(fd, buf, 0, 1400, 0);
-      fs.closeSync(fd);
+      try {
+        bytesRead = fs.readSync(fd, buf, 0, 1400, 0);
+      } finally {
+        fs.closeSync(fd);
+      }
       const lines = buf.toString("utf8", 0, bytesRead).split(/\r?\n/);
       for (const rawLine of lines) {
         const l = rawLine.trim();
@@ -462,17 +552,22 @@ function friendlyArtifactMeta(fileName, fullPath, relPath, readPreview = true) {
   return { title, kind, summary };
 }
 
-function classifyToolCall(convId, name, rawArgs, resRow, convStopped) {
+function classifyToolCall(convId, name, rawArgs, resRow, convStopped, meta = {}) {
   const args = {};
   if (rawArgs && typeof rawArgs === "object") {
     for (const [k, v] of Object.entries(rawArgs)) args[k] = unquoteArg(v);
   }
-  let argsText = "";
-  try { argsText = JSON.stringify(args, null, 2); } catch { argsText = String(rawArgs || ""); }
-  if (argsText.length > 1200) argsText = argsText.slice(0, 1200) + "\n…(truncated)";
+  let rawArgsText = "";
+  try { rawArgsText = JSON.stringify(args, null, 2); } catch { rawArgsText = String(rawArgs || ""); }
+  const argsTruncated = rawArgsText.length > 8192;
+  const argsText = argsTruncated ? rawArgsText.slice(0, 8192) + "\n…(truncated)" : rawArgsText;
 
-  let outText = resRow && resRow.content ? String(resRow.content) : "";
-  if (outText.length > 1800) outText = outText.slice(0, 1800) + "\n…(truncated)";
+  const rawOutText = resRow && resRow.content ? String(resRow.content) : "";
+  const totalOutputLines = rawOutText ? countLines(rawOutText) : 0;
+  const outputTruncated = rawOutText.length > 12288;
+  const outText = outputTruncated ? rawOutText.slice(0, 12288) + "\n…(truncated)" : rawOutText;
+  const durationSec = typeof meta.durationSec === "number" && meta.durationSec > 0 ? meta.durationSec : 0;
+  const stepId = typeof meta.stepId === "string" ? meta.stepId : "";
 
   let status = resRow ? String(resRow.status || "DONE") : (convStopped ? "STOPPED" : "RUNNING");
   const isDaemon = Boolean(args.IsDaemon === true || String(args.IsDaemon).toLowerCase() === "true");
@@ -491,6 +586,14 @@ function classifyToolCall(convId, name, rawArgs, resRow, convStopped) {
   let diffSnippet = "";
   let questions = [];
   let subagentConvId = "";
+  let commandLine = "";
+  let exitCode = null;
+  let lastOutputLine = "";
+  let agentAction = "";
+  let agentRole = "";
+  let agentType = "";
+  let agentModel = "";
+  let agentPrompt = "";
   const media = [];
 
   if (resRow && Array.isArray(resRow.media)) {
@@ -536,33 +639,70 @@ function classifyToolCall(convId, name, rawArgs, resRow, convStopped) {
     addedLines = countLines(content);
     diffSnippet = buildWriteDiffSnippet(content);
   } else if (name === "run_command" || name === "command_status") {
-    kind = "command";
-    if (isDaemon) label = status === "DONE" ? "Started daemon" : "Daemon running";
-    else label = status === "RUNNING" ? "Running command" : (status === "STOPPED" ? "Stopped command" : "Ran");
-    summary = String(args.toolSummary || args.CommandLine || name).slice(0, 96);
+    commandLine = cleanCommandPreview(args.CommandLine || "", 180);
+    exitCode = extractExitCode(outText);
+    lastOutputLine = extractLastMeaningfulLine(outText, 140);
+    if (exitCode !== null && exitCode !== 0 && status === "DONE") {
+      status = "ERROR";
+    }
+    const cliAgent = detectCliAgentDelegation(args.CommandLine, args.toolSummary);
+    if (cliAgent) {
+      kind = "subagent";
+      label = status === "RUNNING" ? cliAgent.labelRunning : (status === "ERROR" ? `${cliAgent.agentRole} failed` : cliAgent.labelDone);
+      summary = cliAgent.agentRole;
+      agentAction = cliAgent.agentAction;
+      agentRole = cliAgent.agentRole;
+      agentType = cliAgent.agentType;
+      agentModel = cliAgent.agentModel;
+      agentPrompt = cliAgent.agentPrompt;
+    } else {
+      kind = "command";
+      if (isDaemon) label = status === "DONE" ? "Started daemon" : "Daemon running";
+      else if (status === "ERROR") label = exitCode !== null ? `Exited ${exitCode}` : "Command failed";
+      else label = status === "RUNNING" ? "Running command" : (status === "STOPPED" ? "Stopped command" : "Ran");
+      summary = String(args.toolSummary || commandLine || args.CommandLine || name).slice(0, 96);
+    }
   } else if (name === "invoke_subagent" || name === "send_message" || name === "define_subagent") {
     const tn = String(args.TypeName || "").toLowerCase();
     const roleStr = String(args.Role || args.TypeName || args.Name || args.Recipient || name);
     const done = status === "DONE";
+    agentRole = roleStr.slice(0, 88);
+    agentModel = String(args.Model || "").trim();
+    agentPrompt = String(args.Prompt || args.Message || args.Description || "").replace(/\s+/g, " ").trim().slice(0, 240);
     if (name === "invoke_subagent" && (tn === "browser" || roleStr.toLowerCase().includes("browser"))) {
       kind = "browser";
-      label = done ? "Used browser" : (status === "STOPPED" ? "Browser stopped" : "Using browser");
-    } else if (name === "invoke_subagent" && tn === "research") {
-      kind = "search";
-      label = done ? "Researched" : "Researching";
+      agentAction = "spawn";
+      agentType = "browser";
+      label = done ? "Browser agent" : (status === "STOPPED" ? "Browser stopped" : "Browser agent");
     } else if (name === "invoke_subagent" && tn === "image-generator") {
       kind = "image";
-      label = done ? "Generated image" : "Generating image";
+      agentAction = "spawn";
+      agentType = "image";
+      label = done ? "Image agent" : "Generating image";
     } else {
+      // Keep research and all other invoke_subagent / send_message calls as first-class subagent cards!
       kind = "subagent";
-      label = name === "invoke_subagent"
-        ? (done ? "Subagent" : "Running subagent")
-        : (name === "send_message" ? "Message agent" : "Define agent");
+      if (name === "invoke_subagent") {
+        agentAction = "spawn";
+        agentType = tn || "agent";
+        label = tn === "research" ? "Research agent" : (done ? "Delegated agent" : "Spawning agent");
+      } else if (name === "send_message") {
+        agentAction = "message";
+        agentType = "message";
+        label = "Messaged agent";
+      } else {
+        agentAction = "define";
+        agentType = "define";
+        label = "Defined agent";
+      }
     }
     summary = roleStr.slice(0, 88);
     const idMatch = outText.match(/conversationId["'\s:=]+([0-9a-f-]{16,})/i)
       || outText.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
     if (idMatch && idMatch[1]) subagentConvId = idMatch[1];
+    else if (name === "send_message" && typeof args.Recipient === "string" && /^[0-9a-f-]{16,}$/i.test(args.Recipient.trim())) {
+      subagentConvId = args.Recipient.trim();
+    }
   } else if (name === "ask_question") {
     kind = "question";
     label = "Asked";
@@ -583,16 +723,42 @@ function classifyToolCall(convId, name, rawArgs, resRow, convStopped) {
     if (!resRow || resRow.status !== "DONE") status = convStopped ? "STOPPED" : "WAITING";
   } else if (name === "run_workflow") {
     kind = "workflow";
+    agentAction = "workflow";
+    agentType = "workflow";
+    agentRole = String(args.Description || "Dynamic Workflow").slice(0, 88);
+    agentPrompt = String(args.Description || "").slice(0, 220);
     label = status === "DONE" ? "Workflow" : "Running workflow";
-    summary = String(args.Description || "Dynamic Workflow").slice(0, 88);
+    summary = agentRole;
   } else if (name === "schedule") {
     kind = "command";
     label = args.CronExpression ? "Scheduled job" : "Set timer";
     summary = String(args.Prompt || (args.DurationSeconds ? `${args.DurationSeconds}s timer` : "Schedule")).slice(0, 88);
   } else if (name === "manage_task" || name === "manage_subagents" || name === "swarm") {
-    kind = "subagent";
-    label = name === "manage_task" ? "Task action" : (name === "swarm" ? "Swarm" : "Manage agents");
-    summary = String(args.Action || args.action || args.TaskId || args.title || name).slice(0, 88);
+    const act = String(args.Action || args.action || "").trim().toLowerCase();
+    if (name === "manage_task") {
+      kind = "command";
+      const tid = args.TaskId ? path.basename(String(args.TaskId)) : "";
+      label = act === "kill" ? "Stopped task" : (act === "send_input" ? "Task input" : (act === "status" ? "Checked task" : "Tasks"));
+      summary = tid ? `${act || "check"} · ${tid}` : (act || "list tasks");
+      lastOutputLine = extractLastMeaningfulLine(outText, 140);
+    } else if (name === "swarm") {
+      kind = "subagent";
+      agentAction = `swarm_${act || "status"}`;
+      agentType = "swarm";
+      agentModel = String(args.model || "").trim();
+      agentRole = String(args.name || args.title || "Swarm").slice(0, 88);
+      agentPrompt = String(args.brief || "").replace(/\s+/g, " ").trim().slice(0, 240);
+      label = act === "add" ? "Spawned swarm worker" : (act === "kill" ? "Stopped worker" : (act === "model" ? "Switched worker model" : "Swarm"));
+      summary = agentRole;
+    } else {
+      kind = "subagent";
+      agentAction = act === "kill" || act === "kill_all" ? "kill" : "manage";
+      agentType = "manage";
+      agentRole = act === "list" ? "Active subagents" : (act || "Subagents");
+      label = act === "kill" || act === "kill_all" ? "Stopped subagents" : "Checked subagents";
+      summary = agentRole;
+      lastOutputLine = extractLastMeaningfulLine(outText, 140);
+    }
   } else {
     label = humanizeToolName(name);
     summary = String(args.toolSummary || args.Description || args.Prompt || args.query || baseName || label).slice(0, 90);
@@ -605,6 +771,15 @@ function classifyToolCall(convId, name, rawArgs, resRow, convStopped) {
     isReadOnly, isDaemon,
     addedLines, removedLines, diffSnippet,
     args: argsText, output: outText, status,
+    argsTruncated, outputTruncated, totalOutputLines, durationSec, stepId,
+    ...(commandLine ? { commandLine } : {}),
+    ...(exitCode !== null ? { exitCode } : {}),
+    ...(lastOutputLine ? { lastOutputLine } : {}),
+    ...(agentAction ? { agentAction } : {}),
+    ...(agentRole ? { agentRole } : {}),
+    ...(agentType ? { agentType } : {}),
+    ...(agentModel ? { agentModel } : {}),
+    ...(agentPrompt ? { agentPrompt } : {}),
     subagentConvId, questions, media,
   };
 }
@@ -628,7 +803,7 @@ function finalizeFileChanges(map) {
   const out = [];
   for (const v of map.values()) {
     let diff = v.diffs.join("\n---\n");
-    if (diff.length > 5000) diff = diff.slice(0, 5000) + "\n…(truncated)";
+    if (diff.length > 16384) diff = diff.slice(0, 16384) + "\n…(truncated)";
     out.push({ path: v.path, name: v.name, added: v.added, removed: v.removed, diff });
   }
   return out;
@@ -663,6 +838,225 @@ export function createDesktopTranscriptTools({
   transcriptCache = new Map(),
   logParseCache = new Map(),
 }) {
+  const orchScanCache = new Map();
+
+  function scanOrchestrationFull(convId, logPath, logStatSig, runningBgIdSet, effectiveRunState) {
+    const cached = orchScanCache.get(convId);
+    const cacheMaxAge = effectiveRunState === "RUN_STATE_RUNNING" ? 8_000 : 300_000;
+    if (cached && cached.sig === logStatSig && (Date.now() - cached.ts) < cacheMaxAge) {
+      return cached.data;
+    }
+
+    const quickSubMap = new Map();
+    const spawnedSet = new Set();
+    const monitoredClaudeOrCodexFiles = new Set();
+    let hasCliClaudeOrCodexLaunch = false;
+
+    try {
+      const st = fs.statSync(logPath);
+      const maxFullBytes = 24 * 1024 * 1024;
+      let rawText = "";
+      if (st.size <= maxFullBytes) {
+        rawText = fs.readFileSync(logPath, "utf8");
+      } else {
+        const tailLen = 8 * 1024 * 1024;
+        const fd = fs.openSync(logPath, "r");
+        try {
+          const buf = Buffer.alloc(tailLen);
+          const bytesRead = fs.readSync(fd, buf, 0, tailLen, st.size - tailLen);
+          rawText = buf.subarray(0, bytesRead).toString("utf8");
+        } finally {
+          fs.closeSync(fd);
+        }
+      }
+      const allLines = rawText.split(/\r?\n/);
+      const nowMs = Date.now();
+      const orchHintRx = /invoke_subagent|run_workflow|"swarm"|codex|claude|agy|ask_astra|session_?id|sessionId|session id:|resume:|--resume|--session-id/i;
+      const sessionFileRx = /(?:\.claude[\\/]+projects[\\/]+[^\\/\s"']+[\\/]+|\.codex[\\/]+sessions[\\/]+[^\s"']*?-)([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl/gi;
+
+      for (let i = 0; i < allLines.length; i++) {
+        const line = allLines[i];
+        if (!line) continue;
+        // Background CLI agent completions return session_id / session id in SYSTEM_MESSAGE ("finished with result:")
+        if (hasCliClaudeOrCodexLaunch && line.includes('"SYSTEM_MESSAGE"') && line.includes("finished with result:")) {
+          for (const sid of extractSpawnedSessionIds(line)) spawnedSet.add(sid);
+          continue;
+        }
+        if (!line.includes('"PLANNER_RESPONSE"') || !line.includes('"tool_calls"')) continue;
+        if (!orchHintRx.test(line)) continue;
+        let pRow;
+        try { pRow = JSON.parse(line); } catch { continue; }
+        if (pRow?.type !== "PLANNER_RESPONSE" || !Array.isArray(pRow.tool_calls) || !pRow.tool_calls.length) continue;
+
+        const rowTsMs = pRow.created_at ? (Date.parse(pRow.created_at) || 0) : 0;
+        const pairedGens = [];
+        let la = i + 1;
+        for (let k = 0; k < pRow.tool_calls.length && la < allLines.length; k++) {
+          while (la < allLines.length && allLines[la] && allLines[la].includes('"SYSTEM_MESSAGE"')) la++;
+          if (la < allLines.length && allLines[la] && allLines[la].includes('"GENERIC"')) {
+            try {
+              const gRow = JSON.parse(allLines[la]);
+              if (gRow?.type === "GENERIC") {
+                pairedGens.push(gRow);
+                la++;
+                continue;
+              }
+            } catch {}
+          }
+          break;
+        }
+
+        for (let k = 0; k < pRow.tool_calls.length; k++) {
+          const tc = pRow.tool_calls[k];
+          if (!tc || !tc.name) continue;
+          const resRow = pairedGens[k] || null;
+          const outStr = resRow && typeof resRow.content === "string" ? resRow.content : "";
+
+          if (tc.name === "invoke_subagent") {
+            const tn = String(unquoteArg(tc.args?.TypeName) || "agent").trim();
+            const role = String(unquoteArg(tc.args?.Role) || tn || "Subagent").trim().slice(0, 80);
+            const model = String(unquoteArg(tc.args?.Model) || "").trim();
+            const promptPrev = String(unquoteArg(tc.args?.Prompt) || "").replace(/\s+/g, " ").trim().slice(0, 140);
+            const idM = outStr.match(/conversationId["'\s:=]+([0-9a-f-]{16,})/i)
+              || outStr.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
+            const subId = (idM && idM[1]) ? idM[1] : `sub:${pRow.step_index ?? i}:${k}`;
+            let isLiveSub = false;
+            let subUpdateIso = pRow.created_at || "";
+            if (idM && idM[1]) {
+              const childLog = path.join(brainRoot, subId, ".system_generated", "logs", "transcript.jsonl");
+              try {
+                if (fs.existsSync(childLog)) {
+                  const cst = fs.statSync(childLog);
+                  subUpdateIso = new Date(cst.mtimeMs).toISOString();
+                  if ((nowMs - cst.mtimeMs) < 25_000) isLiveSub = true;
+                }
+              } catch {}
+            } else if (!resRow && effectiveRunState === "RUN_STATE_RUNNING") {
+              isLiveSub = true;
+            }
+            quickSubMap.set(subId, {
+              id: subId,
+              role,
+              typeName: tn || "agent",
+              model: model && model !== "inherit" ? model : "",
+              provider: "gemini",
+              promptPreview: promptPrev,
+              replySnippet: "",
+              activeTool: "",
+              startedMs: rowTsMs,
+              durationSec: 0,
+              status: isLiveSub ? "Working" : "Completed",
+              derivedState: isLiveSub ? "running" : "idle",
+              focus: promptPrev,
+              stepCount: 0,
+              updateTime: subUpdateIso,
+            });
+          } else if (tc.name === "run_workflow") {
+            const role = String(unquoteArg(tc.args?.Description) || "Workflow").trim().slice(0, 80);
+            const isLiveSub = !resRow && effectiveRunState === "RUN_STATE_RUNNING";
+            const subId = `wf:${pRow.step_index ?? i}:${k}`;
+            quickSubMap.set(subId, {
+              id: subId,
+              role,
+              typeName: "workflow",
+              model: "",
+              provider: "gemini",
+              promptPreview: role,
+              replySnippet: "",
+              activeTool: "",
+              startedMs: rowTsMs,
+              durationSec: 0,
+              status: isLiveSub ? "Working" : (resRow?.status === "ERROR" ? "Error" : "Completed"),
+              derivedState: isLiveSub ? "running" : (resRow?.status === "ERROR" ? "error" : "idle"),
+              focus: role,
+              stepCount: 0,
+              updateTime: pRow.created_at || "",
+            });
+          } else if (tc.name === "swarm") {
+            const act = String(unquoteArg(tc.args?.action) || "").trim().toLowerCase();
+            if (act === "add") {
+              const role = String(unquoteArg(tc.args?.name) || "Swarm worker").trim().slice(0, 80);
+              const model = String(unquoteArg(tc.args?.model) || "").trim();
+              const brief = String(unquoteArg(tc.args?.brief) || "").replace(/\s+/g, " ").trim().slice(0, 140);
+              const isLiveSub = !resRow && effectiveRunState === "RUN_STATE_RUNNING";
+              const subId = `swarm:${role}`;
+              quickSubMap.set(subId, {
+                id: subId,
+                role,
+                typeName: "swarm",
+                model,
+                provider: "gemini",
+                promptPreview: brief,
+                replySnippet: "",
+                activeTool: "",
+                startedMs: rowTsMs,
+                durationSec: 0,
+                status: isLiveSub ? "Working" : "Completed",
+                derivedState: isLiveSub ? "running" : "idle",
+                focus: brief,
+                stepCount: 0,
+                updateTime: pRow.created_at || "",
+              });
+            }
+          } else if (tc.name === "run_command") {
+            const cmdLine = String(unquoteArg(tc.args?.CommandLine) || "");
+            const sumStr = String(unquoteArg(tc.args?.toolSummary) || "");
+            const cliAgent = detectCliAgentDelegation(cmdLine, sumStr);
+            if (cliAgent) {
+              if (cliAgent.agentType === "codex" || cliAgent.agentType === "claude") {
+                hasCliClaudeOrCodexLaunch = true;
+              }
+              const sids = extractSpawnedSessionIds(`${cmdLine}\n${outStr}`);
+              for (const sid of sids) spawnedSet.add(sid);
+              const tm = outStr.match(/task id:\s*([^\s\n]+)/i);
+              const taskId = tm && tm[1] ? tm[1].trim() : "";
+              const isLiveSub = Boolean((taskId && runningBgIdSet.has(taskId)) || (!resRow && effectiveRunState === "RUN_STATE_RUNNING"));
+              const exitCode = extractExitCode(outStr);
+              const isErr = !isLiveSub && ((exitCode !== null && exitCode !== 0) || resRow?.status === "ERROR");
+              const subId = taskId ? `cli:${taskId}` : `cli:${pRow.step_index ?? i}:${k}`;
+              quickSubMap.set(subId, {
+                id: subId,
+                role: cliAgent.agentRole,
+                typeName: cliAgent.agentType || "cli",
+                model: cliAgent.agentModel || "",
+                provider: ["codex", "claude", "gemini"].includes(cliAgent.agentType) ? cliAgent.agentType : "cli",
+                promptPreview: cliAgent.agentPrompt || cleanCommandPreview(cmdLine, 120),
+                replySnippet: extractLastMeaningfulLine(outStr, 120),
+                activeTool: isLiveSub ? cliAgent.labelRunning : "",
+                startedMs: rowTsMs,
+                durationSec: 0,
+                status: isLiveSub ? "Working" : (isErr ? "Error" : "Completed"),
+                derivedState: isLiveSub ? "running" : (isErr ? "error" : "idle"),
+                focus: cliAgent.agentPrompt || cleanCommandPreview(cmdLine, 100),
+                stepCount: 0,
+                updateTime: pRow.created_at || "",
+                ...(sids[0] ? { sessionId: sids[0] } : {}),
+              });
+            } else if (hasCliClaudeOrCodexLaunch) {
+              // Catch actively monitored background Claude/Codex session logs launched earlier in the SAME conversation
+              sessionFileRx.lastIndex = 0;
+              let fm;
+              while ((fm = sessionFileRx.exec(cmdLine)) !== null) {
+                if (fm[1]) monitoredClaudeOrCodexFiles.add(fm[1].toLowerCase());
+              }
+            }
+          }
+        }
+      }
+
+      if (hasCliClaudeOrCodexLaunch) {
+        for (const uid of monitoredClaudeOrCodexFiles) spawnedSet.add(uid);
+      }
+    } catch {}
+
+    const subagents = Array.from(quickSubMap.values()).slice(-16);
+    const data = {
+      subagents,
+      spawnedSessionIds: Array.from(spawnedSet).slice(-24),
+    };
+    lruSet(orchScanCache, convId, { sig: logStatSig, ts: Date.now(), data }, 140);
+    return data;
+  }
   function listArtifactFiles(convId) {
     const convDir = path.join(brainRoot, convId);
     const scratchDir = path.join(convDir, "scratch");
@@ -801,7 +1195,8 @@ export function createDesktopTranscriptTools({
     }
   }
 
-  function parseTranscriptQuick(convId, runState = "RUN_STATE_IDLE") {
+  function parseTranscriptQuick(convId, runState = "RUN_STATE_IDLE", opts = {}) {
+    const skipOrchestration = Boolean(opts?.skipOrchestration);
     const convDir = path.join(brainRoot, convId);
     const logPath = path.join(convDir, ".system_generated", "logs", "transcript.jsonl");
     const scratchDir = path.join(convDir, "scratch");
@@ -810,7 +1205,10 @@ export function createDesktopTranscriptTools({
     const logSig = safeStatSig(logPath) + (taskSig ? `|${taskSig}` : "");
     const cacheSig = `${runState}|${logSig}|${safeStatSig(convDir)}|${safeStatSig(scratchDir)}`;
     const cached = quickCache.get(convId);
-    if (cached && cached.sig === cacheSig) return cached.result;
+    const cacheMaxAge = (cached?.result?.derivedState === "running" || cached?.result?.isWorking) ? 15_000 : 300_000;
+    if (cached && cached.sig === cacheSig && (skipOrchestration || !cached.skipOrch) && (Date.now() - cached.ts) < cacheMaxAge) {
+      return cached.result;
+    }
 
     const result = {
       currentFocus: "", lastTool: "", stepCount: 0, activeSteps: [],
@@ -833,6 +1231,7 @@ export function createDesktopTranscriptTools({
       let lastHadQuestion = false, lastQuestionAnswered = false, lastHadPlan = false;
       let hasCompletedTurn = false, hasErrorOrCancel = false, stopReason = "", questionSummary = "";
       let lastToolDetail = "", lastPlannerIdx = -1, lastPlannerRow = null;
+      let consecutiveErrorCount = 0, lastErrorStepIdx = null, lastErrorRaw = "";
       const parsedRows = [];
 
       for (let i = 0; i < lines.length; i++) {
@@ -844,13 +1243,27 @@ export function createDesktopTranscriptTools({
 
         if (row.type === "USER_INPUT") {
           lastWasUserOnly = true;
+          hasCompletedTurn = false;
           pendingToolActivity = lastHadQuestion = lastQuestionAnswered = lastHadPlan = hasErrorOrCancel = false;
+          consecutiveErrorCount = 0;
+          lastErrorStepIdx = null;
+          lastErrorRaw = "";
           lastStartMs = tsMs;
           lastEndMs = tsMs;
+        } else if (row.type === "ERROR_MESSAGE") {
+          consecutiveErrorCount++;
+          hasErrorOrCancel = true;
+          lastErrorStepIdx = typeof row.step_index === "number" ? row.step_index : (truncatedHead ? null : i);
+          if (row.error || row.content) lastErrorRaw = String(row.error || row.content);
+          if (tsMs) lastEndMs = tsMs;
         } else if (row.type === "SYSTEM_MESSAGE" && typeof row.content === "string") {
           if (extractSystemMessageAsUser(row.content)) {
             lastWasUserOnly = true;
-            pendingToolActivity = lastHadQuestion = lastQuestionAnswered = lastHadPlan = false;
+            hasCompletedTurn = false;
+            pendingToolActivity = lastHadQuestion = lastQuestionAnswered = lastHadPlan = hasErrorOrCancel = false;
+            consecutiveErrorCount = 0;
+            lastErrorStepIdx = null;
+            lastErrorRaw = "";
           } else if (/\b(turn|run|execution|request)\s+(was\s+)?(interrupted|cancelled|canceled|aborted|stopped)\b/i.test(row.content) && !row.content.includes("finished with result:")) {
             hasErrorOrCancel = true;
             stopReason = "Stopped / interrupted";
@@ -859,6 +1272,9 @@ export function createDesktopTranscriptTools({
           lastQuestionAnswered = true;
         } else if (row.type === "PLANNER_RESPONSE") {
           lastWasUserOnly = false;
+          consecutiveErrorCount = 0;
+          lastErrorStepIdx = null;
+          lastErrorRaw = "";
           lastPlannerIdx = i;
           lastPlannerRow = row;
           lastQuestionAnswered = false;
@@ -897,6 +1313,13 @@ export function createDesktopTranscriptTools({
               hasRealTool = true;
               result.lastTool = tc.name;
               lastToolDetail = formatToolPresentGerund(tc.name, tc.args);
+              if (lastToolDetail) {
+                if (!Array.isArray(result.recentSteps)) result.recentSteps = [];
+                if (result.recentSteps[result.recentSteps.length - 1] !== lastToolDetail) {
+                  result.recentSteps.push(lastToolDetail);
+                  if (result.recentSteps.length > 5) result.recentSteps.shift();
+                }
+              }
               if (tc.name === "ask_question") {
                 lastHadQuestion = true;
                 lastQuestionAnswered = false;
@@ -928,6 +1351,18 @@ export function createDesktopTranscriptTools({
       }
 
       result.stepCount = maxStepIndex >= 0 ? (maxStepIndex + 1) : lines.length;
+      if (consecutiveErrorCount > 0 && !lastErrorRaw && lastErrorStepIdx !== null) {
+        const fullErr = readFullLinesMap(convDir, new Set([lastErrorStepIdx])).get(lastErrorStepIdx);
+        if (fullErr && (fullErr.error || fullErr.content)) {
+          lastErrorRaw = String(fullErr.error || fullErr.content);
+        }
+      }
+      const retryingErrorSummary = consecutiveErrorCount > 0
+        ? summarizeApiError(lastErrorRaw, consecutiveErrorCount)
+        : "";
+      if (retryingErrorSummary) {
+        stopReason = retryingErrorSummary;
+      }
       if (lastPlannerRow && Array.isArray(lastPlannerRow.truncated_fields)) {
         const needTools = lastPlannerRow.truncated_fields.includes("tool_calls");
         const needContent = lastPlannerRow.truncated_fields.includes("content");
@@ -938,6 +1373,8 @@ export function createDesktopTranscriptTools({
             for (const tc of full.tool_calls) {
               if (tc?.name === "ask_question") {
                 lastHadQuestion = true;
+                lastQuestionAnswered = false;
+                hasCompletedTurn = false;
                 const parsedQs = tc.args ? unquoteArg(tc.args.questions) : null;
                 if (Array.isArray(parsedQs) && parsedQs[0]?.question) questionSummary = String(parsedQs[0].question).slice(0, 88);
               }
@@ -945,7 +1382,7 @@ export function createDesktopTranscriptTools({
           }
           if (full && needContent && full.content && String(full.content).trim()) {
             pendingToolActivity = false;
-            hasCompletedTurn = true;
+            hasCompletedTurn = !lastHadQuestion;
             result.lastReplySnippet = cleanMarkdownSnippet(full.content, 180);
           }
         }
@@ -963,6 +1400,20 @@ export function createDesktopTranscriptTools({
         result.currentFocus = activeBgFocus;
       }
 
+      // Extract full-conversation subagents & cross-provider spawned Codex/Claude/ACP session IDs (stat-cached)
+      if (!skipOrchestration) {
+        const runningBgIdSet = new Set(bg.runningTasks.map((t) => t.taskId).filter(Boolean));
+        const orch = scanOrchestrationFull(convId, logPath, logSig, runningBgIdSet, effectiveRunState);
+        if (orch.subagents.length > 0) {
+          result.subagents = orch.subagents.slice(-12);
+          result.subagentCount = result.subagents.length;
+          result.liveSubagentCount = result.subagents.filter((s) => s.derivedState === "running").length;
+        }
+        if (orch.spawnedSessionIds.length > 0) {
+          result.spawnedSessionIds = orch.spawnedSessionIds;
+        }
+      }
+
       const questionPendingNow = lastHadQuestion && !lastQuestionAnswered && !hasCompletedTurn;
       const stoppedMidTurn = effectiveRunState === "RUN_STATE_IDLE" && !questionPendingNow && !hasBgRunning && (pendingToolActivity || hasErrorOrCancel || lastWasUserOnly);
       if (stoppedMidTurn && !stopReason) {
@@ -973,6 +1424,7 @@ export function createDesktopTranscriptTools({
       const status = deriveStatusMetadata(effectiveRunState, {
         currentFocus: (runState === "RUN_STATE_IDLE" && activeBgFocus) ? activeBgFocus : result.currentFocus,
         lastTool: result.lastTool, lastToolDetail,
+        retryingError: (effectiveRunState === "RUN_STATE_RUNNING" && retryingErrorSummary) ? retryingErrorSummary : "",
         stoppedMidTurn, stopReason, hasPendingQuestion: questionPendingNow, questionSummary,
         hasPendingPlan: lastHadPlan && effectiveRunState === "RUN_STATE_IDLE",
         hasCompletedTurn, lastDurationSec,
@@ -980,24 +1432,34 @@ export function createDesktopTranscriptTools({
       result.isPendingTurnActivity = Boolean(hasBgRunning || (!questionPendingNow && (pendingToolActivity || lastWasUserOnly) && !hasErrorOrCancel && !hasCompletedTurn));
       Object.assign(result, status);
     } catch {}
-    lruSet(quickCache, convId, { sig: cacheSig, ts: Date.now(), result }, 120);
+    lruSet(quickCache, convId, { sig: cacheSig, skipOrch: skipOrchestration, ts: Date.now(), result }, 120);
     return result;
   }
 
   function parseTranscriptFull(convId, afterStep = -1, runState = "RUN_STATE_IDLE", options = {}) {
     const isRunning = runState === "RUN_STATE_RUNNING";
     const recentFullOnly = Boolean(options?.recentFullOnly);
-    const recentRowWindow = Number(options?.recentRowWindow) || 180;
-    const cacheMode = recentFullOnly ? "recent" : "all";
+    const preferCached = Boolean(options?.preferCached);
+    const skipCacheWrite = Boolean(options?.skipCacheWrite);
+    const minRichTurns = Math.max(24, Number(options?.minRichTurns) || 24);
+    const recentRowWindow = Math.max(Number(options?.recentRowWindow) || 120, minRichTurns * 4);
+    const cacheMode = recentFullOnly ? `recent:${minRichTurns}` : "all";
     const convDir = path.join(brainRoot, convId);
     const logPath = path.join(convDir, ".system_generated", "logs", "transcript.jsonl");
     const fullPath = path.join(convDir, ".system_generated", "logs", "transcript_full.jsonl");
     const scratchDir = path.join(convDir, "scratch");
+    if (preferCached && afterStep === -1) {
+      const anyCached = transcriptCache.get(convId);
+      if (anyCached?.payload && (Date.now() - (anyCached.ts || 0)) < 120_000) {
+        return { ...anyCached.payload };
+      }
+    }
     const liveTaskSig = getLatestTasksSignature(convDir);
     const cacheSig = `${cacheMode}|${runState}|${safeStatSig(logPath)}|${safeStatSig(fullPath)}|${safeStatSig(convDir)}|${safeStatSig(scratchDir)}|${liveTaskSig}`;
     if (afterStep === -1) {
       const cached = transcriptCache.get(convId);
-      if (cached && cached.sig === cacheSig) return { ...cached.payload };
+      const maxAge = (cached?.payload?.derivedState === "running" || cached?.payload?.isWorking) ? 15_000 : 300_000;
+      if (cached && cached.sig === cacheSig && (Date.now() - (cached.ts || 0)) < maxAge) return { ...cached.payload };
     }
 
     const artifacts = listArtifactFiles(convId);
@@ -1048,7 +1510,7 @@ export function createDesktopTranscriptTools({
         if (rk.type === "USER_INPUT" || (rk.type === "PLANNER_RESPONSE" && (rk.content || (Array.isArray(rk.truncated_fields) && rk.truncated_fields.includes("content"))))) {
           seenTurns++;
         }
-        if (k <= minWindowStart && seenTurns >= 28 && (rk.type === "USER_INPUT" || (k > 0 && rows[k - 1]?.type === "PLANNER_RESPONSE" && rows[k - 1]?.content))) {
+        if (k <= minWindowStart && seenTurns >= minRichTurns && (rk.type === "USER_INPUT" || (k > 0 && rows[k - 1]?.type === "PLANNER_RESPONSE" && rows[k - 1]?.content))) {
           richStartIdx = k;
           break;
         }
@@ -1061,6 +1523,7 @@ export function createDesktopTranscriptTools({
     let turnCount = 0, totalDurationSec = 0, lastDurationSec = 0;
     let lastWasUserOnly = false, lastHadQuestion = false, lastHadPlan = false;
     let hasCompletedTurn = false, hasErrorOrCancel = false, stopReason = "", lastToolDetail = "";
+    let lastUserTurnStartMs = 0, consecutiveErrorCount = 0, lastErrorSummary = "";
     let lastTurnCancelIdx = -1;
     for (let j = Math.max(0, richStartIdx - 20); j < rows.length; j++) {
       const rj = rows[j];
@@ -1074,15 +1537,16 @@ export function createDesktopTranscriptTools({
     let pending = null;
     const resetPending = () => {
       pending = {
-        startMs: 0, endMs: 0, thoughts: [], steps: [], exploredCount: 0,
+        startMs: 0, endMs: 0, thoughts: [], steps: [], events: [], exploredCount: 0,
         turnChanges: new Map(), turnArtifacts: new Map(), turnMedia: new Map(),
         model: "", timestamp: "", stepIndex: 0,
+        turnInputTokens: 0, turnOutputTokens: 0, turnCacheReadTokens: 0,
       };
     };
     resetPending();
 
     const flushPendingAsAssistant = (text, model, timestamp, stepIndex, liveFlag, stoppedFlag) => {
-      const hasActivity = pending.thoughts.length > 0 || pending.steps.length > 0;
+      const hasActivity = pending.thoughts.length > 0 || pending.steps.length > 0 || pending.events.length > 0;
       const filesChanged = finalizeFileChanges(pending.turnChanges);
       const turnArtifacts = Array.from(pending.turnArtifacts.values());
       const turnMedia = Array.from(pending.turnMedia.values());
@@ -1096,11 +1560,30 @@ export function createDesktopTranscriptTools({
         return;
       }
       if (text) collectMarkdownMediaAndLinks(convId, text, mediaMap, linksMap, statMemo);
+      const hasTurnUsage = pending.turnInputTokens > 0 || pending.turnOutputTokens > 0 || pending.turnCacheReadTokens > 0;
+      const turnUsage = hasTurnUsage ? {
+        inputTokens: pending.turnInputTokens,
+        outputTokens: pending.turnOutputTokens,
+        cacheReadTokens: pending.turnCacheReadTokens,
+        estCostUsd: estimateTokenCostUsd({
+          model: model || pending.model,
+          inputTokens: pending.turnInputTokens,
+          outputTokens: pending.turnOutputTokens,
+          cacheReadTokens: pending.turnCacheReadTokens,
+        }).estCostUsd,
+      } : null;
       if (stepIndex > afterStep) {
         items.push({
           stepIndex, kind: "assistant", timestamp, model, text: text || "",
           isLive: Boolean(liveFlag), wasStopped: Boolean(stoppedFlag),
-          activity: hasActivity ? { durationSec, thoughts: pending.thoughts, steps: pending.steps, exploredCount: pending.exploredCount } : null,
+          activity: hasActivity ? {
+            durationSec,
+            thoughts: pending.thoughts,
+            steps: pending.steps,
+            events: pending.events,
+            exploredCount: pending.exploredCount,
+          } : null,
+          ...(turnUsage ? { turnUsage } : {}),
           filesChanged, artifacts: turnArtifacts, media: turnMedia,
         });
       }
@@ -1111,7 +1594,12 @@ export function createDesktopTranscriptTools({
       turnCount++;
       userPromptChars += text.length;
       lastWasUserOnly = true;
+      hasCompletedTurn = false;
       lastHadQuestion = lastHadPlan = hasErrorOrCancel = false;
+      consecutiveErrorCount = 0;
+      lastErrorSummary = "";
+      const uMs = timestamp ? Date.parse(timestamp) : 0;
+      if (uMs > 0) lastUserTurnStartMs = uMs;
       if (stepIdx > afterStep) {
         items.push({
           stepIndex: stepIdx, kind: "user", timestamp: timestamp || "", model: "", text,
@@ -1228,6 +1716,56 @@ export function createDesktopTranscriptTools({
         }
         const text = extractUserRequest(merged.content || "");
         if (text) pushUserItem(stepIdx, merged.created_at, text);
+      } else if (merged.type === "ERROR_MESSAGE") {
+        consecutiveErrorCount++;
+        hasErrorOrCancel = true;
+        const rawErr = String(merged.error || merged.content || "API transport error");
+        lastErrorSummary = summarizeApiError(rawErr, consecutiveErrorCount);
+        stopReason = lastErrorSummary;
+        const tsMs = merged.created_at ? Date.parse(merged.created_at) : 0;
+        if (!pending.startMs && tsMs) pending.startMs = tsMs;
+        if (tsMs) pending.endMs = tsMs;
+        if (merged.created_at) pending.timestamp = merged.created_at;
+        pending.stepIndex = stepIdx;
+        // Coalesce consecutive API retry errors into one updating error step so retries stay readable.
+        const prevStep = pending.steps[pending.steps.length - 1];
+        if (prevStep && prevStep.kind === "error" && prevStep.name === "api_error") {
+          prevStep.label = isRunning ? `Retrying (${consecutiveErrorCount})` : `API Error (${consecutiveErrorCount})`;
+          prevStep.summary = lastErrorSummary;
+          prevStep.status = isRunning ? "WAITING" : "ERROR";
+          prevStep.output = rawErr.slice(0, 4096);
+          prevStep.lastOutputLine = lastErrorSummary;
+          prevStep.stepId = `${stepIdx}:0`;
+        } else {
+          const errStepIdx = pending.steps.length;
+          pending.steps.push({
+            name: "api_error",
+            stepId: `${stepIdx}:0`,
+            kind: "error",
+            label: isRunning ? "Retrying" : "API Error",
+            summary: lastErrorSummary,
+            filePath: "",
+            fileName: "",
+            isReadOnly: false,
+            isDaemon: false,
+            addedLines: 0,
+            removedLines: 0,
+            diffSnippet: "",
+            args: "",
+            output: rawErr.slice(0, 4096),
+            argsTruncated: false,
+            outputTruncated: false,
+            totalOutputLines: countLines(rawErr),
+            durationSec: 0,
+            startedMs: tsMs || 0,
+            lastOutputLine: lastErrorSummary,
+            status: isRunning ? "WAITING" : "ERROR",
+            subagentConvId: "",
+            questions: [],
+            media: [],
+          });
+          pending.events.push({ type: "step", stepIndex: errStepIdx, ts: merged.created_at || "" });
+        }
       } else if (merged.type === "SYSTEM_MESSAGE" && typeof merged.content === "string") {
         const um = extractSystemMessageAsUser(merged.content);
         if (um) {
@@ -1241,6 +1779,8 @@ export function createDesktopTranscriptTools({
         }
       } else if (merged.type === "PLANNER_RESPONSE") {
         lastWasUserOnly = false;
+        consecutiveErrorCount = 0;
+        lastErrorSummary = "";
         const tsMs = merged.created_at ? Date.parse(merged.created_at) : 0;
         if (!pending.startMs && tsMs) pending.startMs = tsMs;
         if (tsMs) pending.endMs = tsMs;
@@ -1261,9 +1801,15 @@ export function createDesktopTranscriptTools({
           cumulativeInputTokens += inTok;
           cumulativeOutputTokens += outTok;
           cumulativeCacheTokens += cacheTok;
+          pending.turnInputTokens += inTok;
+          pending.turnOutputTokens += outTok;
+          pending.turnCacheReadTokens += cacheTok;
         }
         const thinkingText = merged.thinking ? String(merged.thinking).trim() : "";
-        if (thinkingText) pending.thoughts.push(thinkingText);
+        if (thinkingText) {
+          pending.thoughts.push(thinkingText);
+          pending.events.push({ type: "thought", text: thinkingText, ts: merged.created_at || "" });
+        }
 
         const toolCalls = Array.isArray(merged.tool_calls) ? merged.tool_calls : [];
         const pairedResults = [];
@@ -1271,21 +1817,46 @@ export function createDesktopTranscriptTools({
         for (let k = 0; k < toolCalls.length && lookahead < rows.length; k++) {
           while (lookahead < rows.length && rows[lookahead].type === "SYSTEM_MESSAGE") lookahead++;
           if (lookahead < rows.length && rows[lookahead].type === "GENERIC") {
-            pairedResults.push(rows[lookahead]);
-            if (rows[lookahead].created_at) {
-              const rMs = Date.parse(rows[lookahead].created_at);
+            const gRow = rows[lookahead];
+            const gStepIdx = typeof gRow.step_index === "number" ? gRow.step_index : lookahead;
+            const gFull = fullMap.get(gStepIdx);
+            pairedResults.push(gFull ? { ...gRow, ...gFull } : gRow);
+            if (gRow.created_at) {
+              const rMs = Date.parse(gRow.created_at);
               if (rMs > pending.endMs) pending.endMs = rMs;
             }
             lookahead++;
           }
         }
         const contentText = merged.content ? String(merged.content).trim() : "";
+        // Determine whether a subsequent turn or completion closed this planner step (works even with >=4 parallel tools).
+        let closedByLaterRow = false;
+        for (let r = lookahead; r < rows.length; r++) {
+          const rt = rows[r]?.type;
+          if (rt === "USER_INPUT" || rt === "PLANNER_RESPONSE") {
+            closedByLaterRow = true;
+            break;
+          }
+          if (rt === "SYSTEM_MESSAGE" && typeof rows[r].content === "string" && extractSystemMessageAsUser(rows[r].content)) {
+            closedByLaterRow = true;
+            break;
+          }
+        }
 
         for (let k = 0; k < toolCalls.length; k++) {
           const tc = toolCalls[k];
           if (!tc || !tc.name) continue;
           if (tc.name === "update_focus") {
-            if (tc.args?.focus) latestFocus = String(unquoteArg(tc.args.focus));
+            if (tc.args?.focus) {
+              const focusStr = String(unquoteArg(tc.args.focus)).trim();
+              if (focusStr) {
+                latestFocus = focusStr;
+                const prevEv = pending.events[pending.events.length - 1];
+                if (!prevEv || prevEv.type !== "phase" || prevEv.text !== focusStr) {
+                  pending.events.push({ type: "phase", text: focusStr, ts: merged.created_at || "" });
+                }
+              }
+            }
             continue;
           }
           if (tc.name === "update_steps") {
@@ -1308,12 +1879,36 @@ export function createDesktopTranscriptTools({
           }
           const activeBgTask = Boolean(taskId && i > lastTurnCancelIdx && !taskDoneMap.has(taskId) && isTaskLogRecentlyActive(convDir, taskId));
           const isQuestionCall = tc.name === "ask_question";
-          const turnClosed = !activeBgTask && (!isRunning || (!isQuestionCall && Boolean(contentText)) || i < rows.length - 4);
+          const turnClosed = !activeBgTask && (!isRunning || (!isQuestionCall && Boolean(contentText)) || closedByLaterRow);
           lastToolDetail = formatToolPresentGerund(tc.name, tc.args);
-          const toolItem = classifyToolCall(convId, tc.name, tc.args, resRow, turnClosed);
+          const resMs = resRow?.created_at ? Date.parse(resRow.created_at) : 0;
+          const stepDurSec = (tsMs > 0 && resMs >= tsMs) ? Math.max(1, Math.round((resMs - tsMs) / 1000)) : 0;
+          const toolItem = classifyToolCall(convId, tc.name, tc.args, resRow, turnClosed, {
+            stepId: `${stepIdx}:${k}`,
+            durationSec: stepDurSec,
+          });
+          if (tsMs > 0) toolItem.startedMs = tsMs;
+          if (taskId) {
+            toolItem.taskId = taskId;
+            const logMtime = getTaskLogMtimeMs(convDir, taskId);
+            if (logMtime > 0) toolItem.logMtimeMs = logMtime;
+          }
           if (taskId && (toolItem.status === "RUNNING" || toolItem.status === "DAEMON")) {
-            const tail = readTaskLogTail(convDir, taskId, 2000);
-            if (tail) toolItem.output = tail;
+            const tail = readTaskLogTail(convDir, taskId, 12288);
+            if (tail) {
+              toolItem.output = tail;
+              toolItem.totalOutputLines = countLines(tail);
+              const lastLn = extractLastMeaningfulLine(tail, 140);
+              if (lastLn) toolItem.lastOutputLine = lastLn;
+            }
+          }
+          // Resolve send_message recipient UUIDs -> human agent role names when known from earlier spawns
+          if (tc.name === "send_message" && toolItem.subagentConvId && subagentRefsMap.has(toolItem.subagentConvId)) {
+            const knownRef = subagentRefsMap.get(toolItem.subagentConvId);
+            if (knownRef?.role) {
+              toolItem.agentRole = knownRef.role;
+              toolItem.summary = knownRef.role;
+            }
           }
           toolPayloadChars += (toolItem.args ? toolItem.args.length : 0) + (toolItem.output ? toolItem.output.length : 0);
           if (toolItem.filePath) referencedPaths.add(path.normalize(toolItem.filePath));
@@ -1322,17 +1917,33 @@ export function createDesktopTranscriptTools({
             pending.turnMedia.set(m.path, m);
             referencedPaths.add(m.path);
           }
-          if (toolItem.kind === "command" && (taskId || toolItem.isDaemon)) {
+          if ((toolItem.kind === "command" || toolItem.agentAction === "delegate_cli") && (taskId || toolItem.isDaemon)) {
             backgroundTasks.push({
               taskId: taskId || `cmd-${stepIdx}-${k}`,
-              summary: toolItem.summary, status: toolItem.status, isDaemon: toolItem.isDaemon,
-              output: toolItem.output.slice(0, 1800),
+              summary: toolItem.summary,
+              commandLine: toolItem.commandLine || "",
+              lastOutputLine: toolItem.lastOutputLine || "",
+              status: toolItem.status,
+              isDaemon: toolItem.isDaemon,
+              startedMs: toolItem.startedMs || 0,
+              logMtimeMs: toolItem.logMtimeMs || 0,
+              ...(typeof toolItem.exitCode === "number" ? { exitCode: toolItem.exitCode } : {}),
+              output: toolItem.output.slice(0, 8192),
             });
           }
           if (toolItem.subagentConvId) {
+            const prevRef = subagentRefsMap.get(toolItem.subagentConvId);
+            const roleVal = (tc.args && (tc.args.Role || tc.args.TypeName))
+              ? String(unquoteArg(tc.args.Role || tc.args.TypeName))
+              : (prevRef?.role || toolItem.agentRole || toolItem.summary);
             subagentRefsMap.set(toolItem.subagentConvId, {
               id: toolItem.subagentConvId,
-              role: (tc.args && (tc.args.Role || tc.args.TypeName)) ? String(unquoteArg(tc.args.Role || tc.args.TypeName)) : toolItem.summary,
+              role: roleVal,
+              typeName: prevRef?.typeName || toolItem.agentType || "",
+              model: prevRef?.model || toolItem.agentModel || "",
+              provider: "gemini",
+              promptPreview: prevRef?.promptPreview || toolItem.agentPrompt || "",
+              startedMs: prevRef?.startedMs || toolItem.startedMs || 0,
               status: toolItem.status,
             });
           }
@@ -1345,7 +1956,9 @@ export function createDesktopTranscriptTools({
           ) {
             lastHadPlan = false;
           }
+          const stepIndexInTurn = pending.steps.length;
           pending.steps.push(toolItem);
+          pending.events.push({ type: "step", stepIndex: stepIndexInTurn, ts: merged.created_at || "" });
           if (toolItem.isReadOnly) pending.exploredCount++;
           if (toolItem.kind === "edit" || toolItem.kind === "write") {
             recordFileChange(pending.turnChanges, toolItem);
@@ -1422,15 +2035,21 @@ export function createDesktopTranscriptTools({
     const statusMeta = deriveStatusMetadata(effectiveRunState, {
       currentFocus: effectiveFocus,
       lastTool: backgroundTasks.length ? backgroundTasks[backgroundTasks.length - 1].summary : "",
-      lastToolDetail, stoppedMidTurn: realStoppedMidTurn, stopReason,
+      lastToolDetail,
+      retryingError: (effectiveRunState === "RUN_STATE_RUNNING" && lastErrorSummary) ? lastErrorSummary : "",
+      stoppedMidTurn: realStoppedMidTurn, stopReason,
       hasPendingQuestion: pendingQuestion, questionSummary,
       hasPendingPlan: lastHadPlan && !isRunning && runningBgTasks.length === 0,
       hasCompletedTurn, lastDurationSec,
     });
+    const activeSinceMs = statusMeta.derivedState === "running"
+      ? (pending.startMs || lastUserTurnStartMs || 0)
+      : 0;
 
     const payload = {
       items,
       latestFocus: effectiveFocus || (statusMeta.derivedState === "running" ? statusMeta.statusDetail : ""),
+      activeSinceMs,
       activeSteps, artifacts, media: Array.from(mediaMap.values()), links: Array.from(linksMap.values()),
       filesChanged: finalizeFileChanges(allChangesMap), backgroundTasks,
       subagents: Array.from(subagentRefsMap.values()), referencedPaths: Array.from(referencedPaths),
@@ -1445,16 +2064,93 @@ export function createDesktopTranscriptTools({
       ...statusMeta,
       totalSteps: rows.length,
     };
-    if (afterStep === -1) {
-      lruSet(transcriptCache, convId, { sig: cacheSig, payload }, 64);
+    if (afterStep === -1 && !skipCacheWrite) {
+      lruSet(transcriptCache, convId, { sig: cacheSig, ts: Date.now(), payload }, 64);
       return { ...payload };
     }
     return payload;
+  }
+
+  function readFullStepDetail(convId, stepId) {
+    const convDir = path.join(brainRoot, convId);
+    const logPath = path.join(convDir, ".system_generated", "logs", "transcript.jsonl");
+    if (!fs.existsSync(logPath)) return null;
+    const m = String(stepId || "").match(/^(\d+)(?::(\d+))?$/);
+    if (!m) return null;
+    const targetStepIdx = Number(m[1]);
+    const toolSubIdx = m[2] !== undefined ? Number(m[2]) : 0;
+
+    const { rows, taskDoneMap } = readDesktopLogIncremental({
+      convId, convDir, logPath, cacheMap: logParseCache,
+      afterStep: -1, recentFullOnly: false, recentRowWindow: 999999, readFullLines: (d, s) => readFullLinesMap(d, s, { maxFallbackBytes: Infinity }),
+    });
+    const fullRow = readFullLinesMap(convDir, new Set([targetStepIdx]), { maxFallbackBytes: Infinity }).get(targetStepIdx);
+    const rowPos = rows.findIndex((r, idx) => (typeof r.step_index === "number" ? r.step_index : idx) === targetStepIdx);
+    if (rowPos < 0 && !fullRow) return null;
+    const baseRow = rowPos >= 0 ? rows[rowPos] : {};
+    const merged = fullRow ? { ...baseRow, ...fullRow } : baseRow;
+    const toolCalls = Array.isArray(merged.tool_calls) ? merged.tool_calls : [];
+    const tc = toolCalls[toolSubIdx] || toolCalls[0] || null;
+
+    let resRow = null;
+    if (rowPos >= 0 && tc) {
+      let lookahead = rowPos + 1;
+      let matchedCount = 0;
+      while (lookahead < rows.length && matchedCount <= toolSubIdx) {
+        if (rows[lookahead].type === "SYSTEM_MESSAGE") { lookahead++; continue; }
+        if (rows[lookahead].type === "GENERIC") {
+          if (matchedCount === toolSubIdx) {
+            const genStepIdx = typeof rows[lookahead].step_index === "number" ? rows[lookahead].step_index : lookahead;
+            const genFull = readFullLinesMap(convDir, new Set([genStepIdx])).get(genStepIdx);
+            resRow = genFull ? { ...rows[lookahead], ...genFull } : rows[lookahead];
+            break;
+          }
+          matchedCount++;
+          lookahead++;
+        } else {
+          break;
+        }
+      }
+    }
+
+    const argsObj = {};
+    if (tc?.args && typeof tc.args === "object") {
+      for (const [k, v] of Object.entries(tc.args)) argsObj[k] = unquoteArg(v);
+    }
+    let fullArgs = "";
+    try { fullArgs = JSON.stringify(argsObj, null, 2); } catch { fullArgs = String(tc?.args || ""); }
+    let fullOutput = resRow && resRow.content ? String(resRow.content) : "";
+    const tm = fullOutput.match(/task id:\s*([^\s\n]+)/i);
+    if (tm && tm[1]) {
+      const tid = tm[1].trim();
+      if (taskDoneMap.has(tid)) fullOutput = String(taskDoneMap.get(tid));
+      else {
+        const logTail = readTaskLogTail(convDir, tid, 200_000);
+        if (logTail) fullOutput = logTail;
+      }
+    }
+    let diffSnippet = "";
+    const tgt = argsObj.Target || argsObj.TargetContent || "";
+    const rep = argsObj.Replacement || argsObj.ReplacementContent || "";
+    if (tgt || rep) {
+      diffSnippet = buildEditDiffSnippet(tgt, rep, { maxOldLines: 200, maxNewLines: 200, spaced: true }).snippet;
+    } else if (argsObj.Content || argsObj.CodeContent) {
+      diffSnippet = buildWriteDiffSnippet(argsObj.Content || argsObj.CodeContent);
+    }
+    return {
+      stepId: String(stepId),
+      name: tc?.name || "",
+      args: fullArgs.slice(0, 200_000),
+      output: fullOutput.slice(0, 200_000),
+      diffSnippet: diffSnippet.slice(0, 200_000),
+      thoughts: merged.thinking ? String(merged.thinking).trim().slice(0, 100_000) : "",
+    };
   }
 
   return {
     listArtifactFiles,
     parseTranscriptQuick,
     parseTranscriptFull,
+    readFullStepDetail,
   };
 }

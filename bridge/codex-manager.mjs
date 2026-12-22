@@ -1,15 +1,24 @@
 import { spawn } from "node:child_process";
+import { describeAction, rememberJob, resultLabel } from "./codex-action.mjs";
+import {
+  cleanCommandPreview,
+  detectCliAgentDelegation,
+  extractExitCode,
+  extractLastMeaningfulLine,
+} from "./agent-command-classify.mjs";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { codexUsage } from "./provider-usage.mjs";
 import { normalizeApprovalMode } from "./provider-settings.mjs";
+import { estimateTokenCostUsd, recordTurnCost } from "./credit-ledger.mjs";
 import {
   buildTurnOutcomeEvent,
   cleanTitle as stripTitle,
   clip,
   collectLocalMediaRefsFromText,
+  countLines,
   CYBRREMOTE_MEDIA_INSTRUCTIONS,
   inferContextLimit,
   resolveLocalMediaFileEntry,
@@ -108,12 +117,68 @@ function mapCommandStepMeta(item) {
   const status = item.status === "inProgress"
     ? "RUNNING"
     : (item.status === "completed" ? "DONE" : "ERROR");
-  const cmdSummary = clip(String(item.command || "").replace(/\s+/g, " ").trim() || "Shell command", 120);
+  const rawCmd = String(item.command || "");
+  const commandLine = cleanCommandPreview(rawCmd, 240);
+  const cmdSummary = clip(commandLine || "Shell command", 140);
+  const exitCode = typeof item.exitCode === "number" ? item.exitCode : extractExitCode(item.aggregatedOutput || "");
   const exitSuffix = item.status === "failed" && typeof item.exitCode === "number" ? ` (exit ${item.exitCode})` : "";
-  const out = item.aggregatedOutput ? clip(item.aggregatedOutput, 1600) : (exitSuffix ? `Exited with code ${item.exitCode}` : "");
+  const rawOut = item.aggregatedOutput ? String(item.aggregatedOutput) : (exitSuffix ? `Exited with code ${item.exitCode}` : "");
+  const totalOutputLines = rawOut ? countLines(rawOut) : 0;
+  const outputTruncated = rawOut.length > 12288;
+  const out = outputTruncated ? clip(rawOut, 12288) : rawOut;
+  const lastOutputLine = extractLastMeaningfulLine(rawOut);
+  const rawArgs = [item.command, item.cwd ? `cwd: ${item.cwd}` : ""].filter(Boolean).join("\n");
+  const argsTruncated = rawArgs.length > 8192;
+  const argsText = argsTruncated ? clip(rawArgs, 8192) : rawArgs;
+  const durationSec = (typeof item.durationMs === "number" && item.durationMs > 0)
+    ? Math.max(1, Math.round(item.durationMs / 1000))
+    : ((item.startedAtMs && item.completedAtMs && item.completedAtMs >= item.startedAtMs)
+      ? Math.max(1, Math.round((item.completedAtMs - item.startedAtMs) / 1000))
+      : 0);
+
+  const cliAgent = detectCliAgentDelegation(rawCmd);
+  if (cliAgent) {
+    return {
+      name: `cmd:${item.id}`,
+      stepId: String(item.id || ""),
+      kind: "subagent",
+      label: cliAgent.label,
+      summary: clip(cliAgent.promptPreview || cliAgent.role, 140) + exitSuffix,
+      filePath: "",
+      fileName: "",
+      isReadOnly: false,
+      isDaemon: false,
+      addedLines: 0,
+      removedLines: 0,
+      diffSnippet: "",
+      args: argsText,
+      output: out,
+      argsTruncated,
+      outputTruncated,
+      totalOutputLines,
+      durationSec,
+      startedMs: Number(item.startedAtMs || 0),
+      logMtimeMs: 0,
+      taskId: "",
+      commandLine,
+      exitCode,
+      lastOutputLine,
+      agentAction: "cli_exec",
+      agentRole: cliAgent.role,
+      agentType: cliAgent.provider,
+      agentModel: cliAgent.model,
+      agentPrompt: cliAgent.promptPreview,
+      status,
+      subagentConvId: "",
+      subagentConvIds: [],
+      questions: [],
+      media: [],
+    };
+  }
 
   return {
     name: `cmd:${item.id}`,
+    stepId: String(item.id || ""),
     kind,
     label,
     summary: cmdSummary + exitSuffix,
@@ -124,10 +189,26 @@ function mapCommandStepMeta(item) {
     addedLines: 0,
     removedLines: 0,
     diffSnippet: "",
-    args: clip([item.command, item.cwd ? `cwd: ${item.cwd}` : ""].filter(Boolean).join("\n"), 800),
+    args: argsText,
     output: out,
+    argsTruncated,
+    outputTruncated,
+    totalOutputLines,
+    durationSec,
+    startedMs: Number(item.startedAtMs || 0),
+    logMtimeMs: 0,
+    taskId: "",
+    commandLine,
+    exitCode,
+    lastOutputLine,
+    agentAction: "",
+    agentRole: "",
+    agentType: "",
+    agentModel: "",
+    agentPrompt: "",
     status,
     subagentConvId: "",
+    subagentConvIds: [],
     questions: [],
     media: [],
   };
@@ -184,6 +265,7 @@ function ensureAssistantTurnState(convModel, ts) {
       exploredCount: 0,
       thoughts: [],
       steps: [],
+      events: [],
     },
     filesChanged: [],
     artifacts: [],
@@ -206,7 +288,9 @@ function applyCodexItemToAssistantTurn(item, turn, ctx) {
       ...(Array.isArray(item.content) ? item.content : []),
     ].map((s) => String(s || "").trim()).filter(Boolean);
     if (segs.length) {
-      turn.activity.thoughts.push(segs.join("\n\n"));
+      const thoughtText = segs.join("\n\n");
+      turn.activity.thoughts.push(thoughtText);
+      turn.activity.events.push({ type: "thought", text: thoughtText, ts: turn.timestamp || "" });
     }
     return;
   }
@@ -230,8 +314,10 @@ function applyCodexItemToAssistantTurn(item, turn, ctx) {
       }
     }
     if (Array.isArray(item.questions) && item.questions.length) {
+      const qIdx = turn.activity.steps.length;
       turn.activity.steps.push({
         name: `q:${item.id}`,
+        stepId: String(item.id || ""),
         kind: "question",
         label: "Asked question",
         summary: clip(item.questions[0]?.question || "Input requested", 100),
@@ -254,6 +340,7 @@ function applyCodexItemToAssistantTurn(item, turn, ctx) {
         })),
         media: [],
       });
+      turn.activity.events.push({ type: "step", stepIndex: qIdx, ts: turn.timestamp || "" });
     }
     return;
   }
@@ -273,8 +360,10 @@ function applyCodexItemToAssistantTurn(item, turn, ctx) {
       };
       turn.artifacts.push(art);
       artifactsGallery.push(art);
+      const pIdx = turn.activity.steps.length;
       turn.activity.steps.push({
         name: `plan:${item.id}`,
+        stepId: String(item.id || ""),
         kind: "plan",
         label: "Plan",
         summary: cleanTitle(txt.split(/\r?\n/)[0] || "Execution plan", "Execution plan"),
@@ -286,18 +375,21 @@ function applyCodexItemToAssistantTurn(item, turn, ctx) {
         removedLines: 0,
         diffSnippet: "",
         args: "",
-        output: clip(txt, 4000),
+        output: clip(txt, 12288),
+        outputTruncated: txt.length > 12288,
+        totalOutputLines: countLines(txt),
         status: "DONE",
         subagentConvId: "",
         questions: [],
         media: [],
       });
-      if (!activeSteps.length) {
+      turn.activity.events.push({ type: "step", stepIndex: pIdx, ts: turn.timestamp || "" });
+      if (ctx.currentPlan && !activeSteps.length) {
         const bullets = txt.split(/\r?\n/).filter((l) => /^\s*(?:[-*]|\d+\.)\s+/.test(l)).slice(0, 12);
         for (const b of bullets) {
           activeSteps.push({
             title: b.replace(/^\s*(?:[-*]|\d+\.)\s+/, "").trim(),
-            status: "completed",
+            status: "done",
           });
         }
       }
@@ -307,7 +399,9 @@ function applyCodexItemToAssistantTurn(item, turn, ctx) {
 
   if (type === "commandExecution") {
     const step = mapCommandStepMeta(item);
+    const cIdx = turn.activity.steps.length;
     turn.activity.steps.push(step);
+    turn.activity.events.push({ type: "step", stepIndex: cIdx, ts: turn.timestamp || "" });
     if (step.isReadOnly) turn.activity.exploredCount++;
     return;
   }
@@ -318,7 +412,8 @@ function applyCodexItemToAssistantTurn(item, turn, ctx) {
       const filePath = String(chg.path || "");
       if (!filePath) continue;
       referencedPaths.add(path.normalize(filePath));
-      const { added, removed } = countDiffLines(chg.diff || "");
+      const rawDiff = String(chg.diff || "");
+      const { added, removed } = countDiffLines(rawDiff);
       const fileName = path.basename(filePath);
       const existing = filesChangedMap.get(filePath) || {
         path: filePath,
@@ -331,8 +426,10 @@ function applyCodexItemToAssistantTurn(item, turn, ctx) {
       existing.removedLines += removed;
       filesChangedMap.set(filePath, existing);
       if (!turn.filesChanged.includes(filePath)) turn.filesChanged.push(filePath);
+      const eIdx = turn.activity.steps.length;
       turn.activity.steps.push({
         name: `edit:${item.id}:${fileName}`,
+        stepId: String(item.id || ""),
         kind: "edit",
         label: chg.kind === "add" ? "Created" : (chg.kind === "delete" ? "Deleted" : "Edited"),
         summary: fileName,
@@ -342,7 +439,8 @@ function applyCodexItemToAssistantTurn(item, turn, ctx) {
         isDaemon: false,
         addedLines: added,
         removedLines: removed,
-        diffSnippet: clip(chg.diff || "", 1800),
+        diffSnippet: clip(rawDiff, 16384),
+        outputTruncated: rawDiff.length > 16384,
         args: filePath,
         output: "",
         status,
@@ -350,14 +448,17 @@ function applyCodexItemToAssistantTurn(item, turn, ctx) {
         questions: [],
         media: [],
       });
+      turn.activity.events.push({ type: "step", stepIndex: eIdx, ts: turn.timestamp || "" });
     }
     return;
   }
 
   if (type === "webSearch") {
     turn.activity.exploredCount++;
+    const wIdx = turn.activity.steps.length;
     turn.activity.steps.push({
       name: `web:${item.id}`,
+      stepId: String(item.id || ""),
       kind: "search",
       label: "Web search",
       summary: clip(item.query || "Web lookup", 120),
@@ -368,13 +469,14 @@ function applyCodexItemToAssistantTurn(item, turn, ctx) {
       addedLines: 0,
       removedLines: 0,
       diffSnippet: "",
-      args: stringifyCompact(item.action, 800),
+      args: stringifyCompact(item.action, 4096),
       output: "",
       status: "DONE",
       subagentConvId: "",
       questions: [],
       media: [],
     });
+    turn.activity.events.push({ type: "step", stepIndex: wIdx, ts: turn.timestamp || "" });
     return;
   }
 
@@ -382,8 +484,12 @@ function applyCodexItemToAssistantTurn(item, turn, ctx) {
     const isReadOnly = Boolean(item.readOnlyHint);
     if (isReadOnly) turn.activity.exploredCount++;
     const status = item.status === "inProgress" ? "RUNNING" : (item.status === "completed" ? "DONE" : "ERROR");
+    const rawArgs = stringifyCompact(item.arguments, 10000);
+    const rawOut = stringifyCompact(item.error || item.result, 14000);
+    const mIdx = turn.activity.steps.length;
     turn.activity.steps.push({
       name: `mcp:${item.id}`,
+      stepId: String(item.id || ""),
       kind: isReadOnly ? "read" : "tool",
       label: `MCP · ${item.server || "server"}`,
       summary: item.tool || "tool",
@@ -394,24 +500,33 @@ function applyCodexItemToAssistantTurn(item, turn, ctx) {
       addedLines: 0,
       removedLines: 0,
       diffSnippet: "",
-      args: stringifyCompact(item.arguments, 1200),
-      output: stringifyCompact(item.error || item.result, 2400),
+      args: clip(rawArgs, 8192),
+      output: clip(rawOut, 12288),
+      argsTruncated: rawArgs.length > 8192,
+      outputTruncated: rawOut.length > 12288,
+      totalOutputLines: countLines(rawOut),
       status,
       subagentConvId: "",
       questions: [],
       media: [],
     });
+    turn.activity.events.push({ type: "step", stepIndex: mIdx, ts: turn.timestamp || "" });
     return;
   }
 
   if (type === "dynamicToolCall" || type === "functionCallOutput") {
     const name = item.tool || item.name || "tool";
+    const action = describeAction(item);
     const status = item.status === "inProgress" ? "RUNNING" : (item.status === "failed" ? "ERROR" : "DONE");
+    const rawArgs = stringifyCompact(item.arguments, 10000);
+    const rawOut = stringifyCompact(item.contentItems ?? item.output, 14000);
+    const dIdx = turn.activity.steps.length;
     turn.activity.steps.push({
       name: `dyn:${item.id}`,
+      stepId: String(item.id || ""),
       kind: "tool",
       label: item.namespace ? `${item.namespace}.${name}` : name,
-      summary: name,
+      summary: action.summary,
       filePath: "",
       fileName: "",
       isReadOnly: false,
@@ -419,30 +534,63 @@ function applyCodexItemToAssistantTurn(item, turn, ctx) {
       addedLines: 0,
       removedLines: 0,
       diffSnippet: "",
-      args: stringifyCompact(item.arguments, 1200),
-      output: stringifyCompact(item.contentItems ?? item.output, 2400),
+      args: clip(rawArgs, 8192),
+      output: clip(rawOut, 12288),
+      argsTruncated: rawArgs.length > 8192,
+      outputTruncated: rawOut.length > 12288,
+      totalOutputLines: countLines(rawOut),
       status,
       subagentConvId: "",
       questions: [],
       media: [],
     });
+    turn.activity.events.push({ type: "step", stepIndex: dIdx, ts: turn.timestamp || "" });
     return;
   }
 
   if (type === "collabAgentToolCall" || type === "subAgentActivity") {
-    const targetRaw = type === "subAgentActivity"
-      ? item.agentThreadId
-      : (Array.isArray(item.receiverThreadIds) ? item.receiverThreadIds[0] : "");
-    const targetConvId = targetRaw ? codexConvId(targetRaw) : "";
-    const role = type === "subAgentActivity"
-      ? `${item.kind || "subagent"}${item.model ? ` (${item.model})` : ""}`
-      : `${item.tool || "subagent"}${item.model ? ` (${item.model})` : ""}`;
-    const summary = clip(item.prompt || item.agentPath || role, 100);
+    const rawTargets = type === "subAgentActivity"
+      ? (item.agentThreadId ? [String(item.agentThreadId)] : [])
+      : (Array.isArray(item.receiverThreadIds) ? item.receiverThreadIds.map(String).filter(Boolean) : []);
+    const targetConvIds = rawTargets.map((tid) => codexConvId(tid));
+    const targetRaw = rawTargets[0] || "";
+    const targetConvId = targetConvIds[0] || "";
+    const toolVerb = String(item.tool || item.kind || "spawnAgent").trim();
+    const toolLow = toolVerb.toLowerCase();
+    let agentAction = "spawn";
+    let label = "Spawned agent";
+    if (toolLow.includes("send") || toolLow.includes("input") || toolLow.includes("message")) {
+      agentAction = "message";
+      label = "Messaged agent";
+    } else if (toolLow.includes("wait")) {
+      agentAction = "wait";
+      label = rawTargets.length > 1 ? `Waiting on ${rawTargets.length} agents` : "Waiting on agent";
+    } else if (toolLow.includes("close") || toolLow.includes("kill") || toolLow.includes("stop")) {
+      agentAction = "stop";
+      label = "Closed agent";
+    } else if (toolLow.includes("resume")) {
+      agentAction = "resume";
+      label = "Resumed agent";
+    }
+    const roleBase = String(item.agentRole || item.nickname || (item.agentPath ? path.basename(item.agentPath) : "") || item.kind || toolVerb || "Codex Agent").trim();
+    const role = item.model && !roleBase.includes(item.model) ? `${roleBase} (${item.model})` : roleBase;
+    const promptPreview = clip(String(item.prompt || ""), 240);
+    const summary = clip(item.prompt || item.agentPath || role, 120);
     const status = item.status === "inProgress" ? "RUNNING" : (item.status === "failed" ? "ERROR" : "DONE");
+    const rawOut = stringifyCompact(item.agentsStates, 10000);
+    const recentSteps = [];
+    if (item.agentsStates && typeof item.agentsStates === "object") {
+      for (const [k, stVal] of Object.entries(item.agentsStates).slice(0, 4)) {
+        const msg = typeof stVal === "string" ? stVal : (stVal?.message || stVal?.status || "");
+        if (msg) recentSteps.push(clip(`${k}: ${msg}`, 96));
+      }
+    }
+    const sIdx = turn.activity.steps.length;
     turn.activity.steps.push({
       name: `sub:${item.id}`,
+      stepId: String(item.id || ""),
       kind: "subagent",
-      label: "Subagent",
+      label,
       summary,
       filePath: item.agentPath || "",
       fileName: item.agentPath ? path.basename(item.agentPath) : "",
@@ -451,23 +599,56 @@ function applyCodexItemToAssistantTurn(item, turn, ctx) {
       addedLines: 0,
       removedLines: 0,
       diffSnippet: "",
-      args: stringifyCompact({ model: item.model, effort: item.reasoningEffort, target: targetRaw }, 600),
-      output: stringifyCompact(item.agentsStates, 1200),
+      args: stringifyCompact({ tool: toolVerb, model: item.model, effort: item.reasoningEffort, targets: rawTargets, prompt: item.prompt }, 4096),
+      output: clip(rawOut, 8192),
+      outputTruncated: rawOut.length > 8192,
+      totalOutputLines: countLines(rawOut),
+      durationSec: (item.startedAtMs && item.completedAtMs && item.completedAtMs >= item.startedAtMs)
+        ? Math.max(1, Math.round((item.completedAtMs - item.startedAtMs) / 1000))
+        : 0,
+      startedMs: Number(item.startedAtMs || 0),
+      logMtimeMs: 0,
+      taskId: "",
+      commandLine: "",
+      exitCode: null,
+      lastOutputLine: recentSteps.at(-1) || "",
+      agentAction,
+      agentRole: clip(roleBase, 96),
+      agentType: "codex",
+      agentModel: String(item.model || ""),
+      agentPrompt: promptPreview,
       status,
       subagentConvId: targetConvId,
+      subagentConvIds: targetConvIds,
       questions: [],
       media: [],
     });
-    if (targetConvId) {
-      subagentsMap.set(targetConvId, {
-        id: targetConvId,
-        rawThreadId: targetRaw,
-        role,
-        status: status === "RUNNING" ? "Running" : "Completed",
-        derivedState: status === "RUNNING" ? "running" : "idle",
-        focus: summary,
-        stepCount: 0,
-        updateTime: turn.timestamp,
+    turn.activity.events.push({ type: "step", stepIndex: sIdx, ts: turn.timestamp || "" });
+    for (let ti = 0; ti < rawTargets.length; ti++) {
+      const rTid = rawTargets[ti];
+      const cTid = targetConvIds[ti];
+      const prev = subagentsMap.get(cTid) || {};
+      const stateObj = item.agentsStates && typeof item.agentsStates === "object" ? item.agentsStates[rTid] : null;
+      const stateStr = typeof stateObj === "string" ? stateObj : String(stateObj?.status || stateObj?.state || "");
+      const stateMsg = typeof stateObj === "object" ? String(stateObj?.message || stateObj?.result || "") : "";
+      const isTargetRunning = status === "RUNNING" || /running|in_progress|active/i.test(stateStr);
+      subagentsMap.set(cTid, {
+        id: cTid,
+        rawThreadId: rTid,
+        role: prev.role && agentAction !== "spawn" ? prev.role : role,
+        typeName: prev.typeName || "codex",
+        model: String(item.model || prev.model || ""),
+        provider: "codex",
+        promptPreview: promptPreview || prev.promptPreview || "",
+        replySnippet: clip(stateMsg || prev.replySnippet || "", 180),
+        activeTool: isTargetRunning ? (stateMsg || label) : "",
+        startedMs: prev.startedMs || Number(item.startedAtMs || 0),
+        status: isTargetRunning ? "Working" : (agentAction === "stop" ? "Closed" : "Completed"),
+        derivedState: isTargetRunning ? "running" : "idle",
+        focus: clip(stateMsg || summary || prev.focus || "", 120),
+        recentSteps: recentSteps.length ? recentSteps : (prev.recentSteps || []),
+        stepCount: Math.max(recentSteps.length, prev.stepCount || 0),
+        updateTime: turn.timestamp || prev.updateTime || "",
       });
     }
     return;
@@ -562,6 +743,27 @@ async function readTokenUsageFromRollout(filePath) {
   return null;
 }
 
+// Merge only the current turn. A saved snapshot can lag the stream, or lead it
+// when a delta is still in transit. Keep the longer prefix and terminal items.
+function mergeLiveItems(saved, live) {
+  const items = [...saved];
+  const positions = new Map(items.map((item, i) => [item.id, i]));
+  const hasUser = items.some(x => x.type === "userMessage") ||
+    live.orderedIds.some(id => !id.startsWith("user_tmp_") && live.itemsById.get(id)?.type === "userMessage");
+  for (const id of live.orderedIds) {
+    const next = live.itemsById.get(id);
+    if (!next || (hasUser && id.startsWith("user_tmp_"))) continue;
+    const i = positions.get(id);
+    if (i === undefined) { items.push(next); continue; }
+    const old = items[i];
+    if (["completed", "failed", "declined"].includes(old.status)) continue;
+    if (old.text && old.text.startsWith(next.text || "")) continue;
+    if (old.aggregatedOutput && old.aggregatedOutput.startsWith(next.aggregatedOutput || "") && old.status === next.status) continue;
+    items[i] = {...old, ...next};
+  }
+  return items;
+}
+
 export async function detectCodexExternalActivityFromFile(filePath, nowMs = Date.now()) {
   if (!filePath || !fs.existsSync(filePath)) return { working: false, focus: "", startedMs: 0, openCallCount: 0, statSig: "" };
   let fh;
@@ -570,9 +772,8 @@ export async function detectCodexExternalActivityFromFile(filePath, nowMs = Date
     const st = await fh.stat();
     const mtime = Math.round(st.mtimeMs);
     const statSig = `${mtime}:${st.size}`;
-    if (!mtime || (nowMs - mtime) > 900_000) {
-      return { working: false, focus: "", startedMs: 0, openCallCount: 0, statSig };
-    }
+    // Windows may retain the old mtime while Desktop holds the writer open.
+    let lastEventMs = 0;
     const tailBytes = Math.min(st.size, 64 * 1024);
     if (tailBytes <= 0) return { working: false, focus: "", startedMs: 0, openCallCount: 0, statSig };
     const buf = Buffer.allocUnsafe(tailBytes);
@@ -581,48 +782,74 @@ export async function detectCodexExternalActivityFromFile(filePath, nowMs = Date
     const startIdx = st.size > tailBytes ? 1 : 0;
 
     let activeTurn = false;
+    let sawBoundary = false;
     let startedMs = mtime;
     const openCalls = new Map();
+    const recent = [];
+    const jobs = new Map();
     for (let i = startIdx; i < lines.length; i++) {
       const line = lines[i].trim();
       if (!line) continue;
       let rec;
       try { rec = JSON.parse(line); } catch { continue; }
       const tsMs = rec.timestamp ? (Date.parse(rec.timestamp) || mtime) : mtime;
+      if (rec.type === "event_msg" || rec.type === "response_item") lastEventMs = Math.max(lastEventMs, tsMs);
       if (rec.type === "event_msg" && rec.payload) {
         const pt = rec.payload.type;
         if (pt === "task_started" || pt === "turn_started") {
+          sawBoundary = true;
           activeTurn = true;
           startedMs = tsMs;
           openCalls.clear();
+          recent.length = 0;
+          jobs.clear();
         } else if (pt === "task_complete" || pt === "turn_complete" || pt === "turn_aborted") {
+          sawBoundary = true;
           activeTurn = false;
           openCalls.clear();
+          recent.length = 0;
+          jobs.clear();
+        } else if (startIdx && !sawBoundary && pt === "token_count" && nowMs - tsMs < 45000) {
+          // The start marker may be outside the bounded tail on long turns.
+          activeTurn = true;
         }
       } else if (rec.type === "response_item" && rec.payload) {
         const pt = rec.payload.type;
         if ((pt === "function_call" || pt === "custom_tool_call") && rec.payload.call_id) {
-          openCalls.set(String(rec.payload.call_id), { name: String(rec.payload.name || "tool"), startedMs: tsMs });
+          const id = String(rec.payload.call_id);
+          const action = describeAction(rec.payload, jobs);
+          const entry = {id, ...action, startedMs:tsMs, status:"RUNNING", output:""};
+          recent.push(entry);
+          openCalls.set(id, entry);
         } else if ((pt === "function_call_output" || pt === "custom_tool_call_output") && rec.payload.call_id) {
-          openCalls.delete(String(rec.payload.call_id));
+          const id = String(rec.payload.call_id);
+          const entry = openCalls.get(id);
+          if (entry) {
+            rememberJob(jobs, entry, rec.payload.output);
+            Object.assign(entry, resultLabel(rec.payload.output), {durationSec:Math.max(0,Math.round((tsMs-entry.startedMs)/1000))});
+          }
+          openCalls.delete(id);
         }
       }
     }
 
-    if (openCalls.size > 0) {
+    if (openCalls.size > 0 && nowMs - lastEventMs < 900_000) {
       const latest = Array.from(openCalls.values()).at(-1);
       return {
         working: true,
-        focus: `Running ${latest?.name || "tool"}…`,
-        startedMs: latest?.startedMs || startedMs,
+        focus: latest.summary,
+        recent: recent.slice(-12),
+        startedMs: sawBoundary ? startedMs : recent[0].startedMs,
+        lastEventMs,
         openCallCount: openCalls.size,
         statSig,
       };
     }
-    if (activeTurn && (nowMs - mtime) < 45_000) {
-      return { working: true, focus: "Working in Codex…", startedMs, openCallCount: 0, statSig };
+    if (activeTurn && (nowMs - lastEventMs) < 45_000) {
+      return { working: true, focus: recent.length ? "Last action · " + recent.at(-1).summary : "Working in Codex…",
+        recent:recent.slice(-12), startedMs:sawBoundary ? startedMs : (recent[0]?.startedMs || lastEventMs), lastEventMs, openCallCount: 0, statSig };
     }
-    return { working: false, focus: "", startedMs: 0, openCallCount: 0, statSig };
+    return { working: false, focus: "", startedMs: 0, lastEventMs, openCallCount: 0, statSig };
   } catch {
     return { working: false, focus: "", startedMs: 0, openCallCount: 0, statSig: "" };
   } finally {
@@ -664,7 +891,9 @@ export class CodexManager {
     this.metaByRawId = new Map();
     this.liveByRawId = new Map();
     this.externalStateByRawId = new Map();
+    this.recentThreads = [];
     this.tokenUsageByRawId = new Map();
+    this.subagentsByRawId = new Map();
     this.transcriptCache = new Map();
     this.lastRateLimits = null;
   }
@@ -700,6 +929,18 @@ export class CodexManager {
   }
 
   cleanupProc(err) {
+    const affected = [];
+    for (const live of this.liveByRawId.values()) {
+      const wasActive = Boolean(live.running || live.pendingPermissions.size > 0 || live.liveTurn);
+      live.loadedOnServer = false;
+      live.activeTurnId = "";
+      live.running = false;
+      live.activeStartedMs = 0;
+      live.liveTurn = null;
+      live.currentFocus = "";
+      live.pendingPermissions.clear();
+      if (wasActive) affected.push(live.convId);
+    }
     this.proc = null;
     this.initialized = false;
     this.transcriptCache.clear();
@@ -710,6 +951,10 @@ export class CodexManager {
       p.reject(err || new Error("Codex app-server disconnected"));
     }
     this.pending.clear();
+    for (const convId of affected) {
+      this.onEvent?.({ type: "transcript_dirty", convId });
+      this.onEvent?.({ type: "conversations_dirty", convId });
+    }
   }
 
   async ensureInitialized() {
@@ -1113,6 +1358,8 @@ export class CodexManager {
     }
 
     if (method === "turn/started") {
+      live.activeSteps = [];
+      this.externalStateByRawId.delete(rawId);
       live.activeTurnId = String(params.turn?.id || "");
       live.running = true;
       live.activeStartedMs = Date.now();
@@ -1128,6 +1375,8 @@ export class CodexManager {
     }
 
     if (method === "turn/completed") {
+      live.activeSteps = [];
+      this.externalStateByRawId.delete(rawId);
       const status = params.turn?.status || "completed";
       live.lastStepCount = live.liveTurn?.orderedIds?.length || live.lastStepCount || 0;
       const meta = this.metaByRawId.get(rawId) || {};
@@ -1161,6 +1410,22 @@ export class CodexManager {
       const outcomeSummary = (status === "interrupted" || status === "failed")
         ? (live.stopReason || live.lastReplySnippet || "Turn stopped")
         : (live.lastReplySnippet || "");
+      const tok = this.tokenUsageByRawId.get(rawId);
+      if (tok?.last) {
+        const lIn = Math.max(0, Number(tok.last.input_tokens || 0) - Number(tok.last.cached_input_tokens || 0));
+        const lOut = Number(tok.last.output_tokens || 0);
+        const lCache = Number(tok.last.cached_input_tokens || 0);
+        recordTurnCost({
+          provider: "codex",
+          convId: live.convId,
+          title: meta.title || meta.name || meta.preview || "Codex Thread",
+          model: live.model || meta.model || "gpt-5.3-codex",
+          inputTokens: lIn,
+          outputTokens: lOut,
+          cacheReadTokens: lCache,
+          exact: false,
+        });
+      }
       this.onEvent?.(buildTurnOutcomeEvent({
         convId: live.convId,
         status,
@@ -1178,9 +1443,11 @@ export class CodexManager {
     }
 
     if (method === "turn/plan/updated" && Array.isArray(params.plan)) {
+      const current = params.plan.find(p => p.status === "inProgress");
+      if (current?.step) live.currentFocus = clip(current.step, 100);
       live.activeSteps = params.plan.map((p) => ({
         title: String(p.step || ""),
-        status: p.status === "completed" ? "completed" : (p.status === "inProgress" ? "running" : "pending"),
+        status: p.status === "completed" ? "done" : (p.status === "inProgress" || p.status === "in_progress" ? "in_progress" : "pending"),
       }));
       this.#emitProgressEvents(live, true);
       return;
@@ -1192,8 +1459,8 @@ export class CodexManager {
       lt.itemsById.set(item.id, { startedAtMs: Date.now(), ...item });
       if (!lt.orderedIds.includes(item.id)) lt.orderedIds.push(item.id);
       live.lastTool = String(item.type || "");
-      if (item.type === "commandExecution") live.currentFocus = `Running ${clip(item.command, 60)}`;
-      else if (item.type === "fileChange") live.currentFocus = "Editing files…";
+      if (["commandExecution","fileChange","dynamicToolCall","mcpToolCall"].includes(item.type))
+        live.currentFocus = describeAction(item).summary;
       else if (item.type === "webSearch") live.currentFocus = `Searching ${clip(item.query, 60)}`;
       this.#emitProgressEvents(live, true);
       return;
@@ -1202,7 +1469,12 @@ export class CodexManager {
     if (method === "item/completed" && params.item) {
       const lt = this.ensureLiveTurn(live);
       const item = params.item;
-      lt.itemsById.set(item.id, item);
+      const prev = lt.itemsById.get(item.id);
+      lt.itemsById.set(item.id, {
+        ...(prev?.startedAtMs ? { startedAtMs: prev.startedAtMs } : {}),
+        ...item,
+        completedAtMs: item.completedAtMs || Date.now(),
+      });
       if (!lt.orderedIds.includes(item.id)) lt.orderedIds.push(item.id);
       if (item.type === "agentMessage" && item.text) {
         live.lastReplySnippet = cleanTitle(item.text, "");
@@ -1219,9 +1491,19 @@ export class CodexManager {
         lt.itemsById.set(params.itemId, existing);
         lt.orderedIds.push(params.itemId);
       }
-      existing.text = `${existing.text || ""}${params.delta || ""}`;
+      const deltaStr = String(params.delta || "");
+      existing.text = `${existing.text || ""}${deltaStr}`;
       live.lastReplySnippet = cleanTitle(existing.text, "");
       live.currentFocus = "Writing response…";
+      if (deltaStr) {
+        this.onEvent?.({
+          type: "transcript_delta",
+          convId: live.convId,
+          kind: "text",
+          delta: deltaStr,
+          totalLen: existing.text.length,
+        });
+      }
       this.#emitProgressEvents(live, false);
       return;
     }
@@ -1236,8 +1518,17 @@ export class CodexManager {
       }
       const targetArr = method === "item/reasoning/summaryTextDelta" ? existing.summary : existing.content;
       if (!targetArr.length) targetArr.push("");
-      targetArr[0] += params.delta || "";
+      const deltaStr = String(params.delta || "");
+      targetArr[0] += deltaStr;
       live.currentFocus = "Reasoning…";
+      if (deltaStr) {
+        this.onEvent?.({
+          type: "transcript_delta",
+          convId: live.convId,
+          kind: "thought",
+          delta: deltaStr,
+        });
+      }
       this.#emitProgressEvents(live, false);
       return;
     }
@@ -1246,7 +1537,7 @@ export class CodexManager {
       const lt = this.ensureLiveTurn(live);
       const existing = lt.itemsById.get(params.itemId);
       if (existing && existing.type === "commandExecution") {
-        existing.aggregatedOutput = clip(`${existing.aggregatedOutput || ""}${params.delta || ""}`, 6000);
+        existing.aggregatedOutput = clip(`${existing.aggregatedOutput || ""}${params.delta || ""}`, 16384);
       }
       this.onEvent?.({ type: "transcript_dirty", convId: live.convId });
     }
@@ -1262,6 +1553,15 @@ export class CodexManager {
 
   async resolveRawId(convId) {
     if (this.rawByConvId.has(convId)) return this.rawByConvId.get(convId);
+    // Fast-path when caller passes a raw thread ID suffix directly (non-32-hex sha)
+    const prefix = "provider:native:codex:";
+    if (typeof convId === "string" && convId.startsWith(prefix)) {
+      const suffix = convId.slice(prefix.length);
+      if (suffix && !/^[0-9a-f]{32}$/i.test(suffix)) {
+        this.rawByConvId.set(convId, suffix);
+        return suffix;
+      }
+    }
     // Warm up thread index across active & archived if unknown (e.g. direct deep link / cold restart)
     await this.listThreads({ limit: 50, archived: false }).catch(() => {});
     if (this.rawByConvId.has(convId)) return this.rawByConvId.get(convId);
@@ -1299,10 +1599,13 @@ export class CodexManager {
     const hasPendingQuestion = live
       ? Array.from(live.pendingPermissions.values()).some((p) => p.kind === "question")
       : false;
+    const isWaiting = hasPendingQuestion || hasPendingPerm || flags.includes("waitingOnUserInput") || flags.includes("waitingOnApproval");
     const ext = !live?.running ? this.externalStateByRawId.get(rawId) : null;
     const extWindowMs = ext?.openCallCount > 0 ? 900_000 : 45_000;
-    const extFresh = Boolean(ext?.working && !live?.stoppedMidTurn && (Date.now() - (ext.checkedAt || 0)) < extWindowMs);
-    const isRunning = Boolean(live?.running || statusType === "active" || extFresh);
+    const extClockMs = Number(ext?.lastEventMs || ext?.startedMs || 0);
+    const extFresh = Boolean(ext?.working && !live?.stoppedMidTurn && extClockMs > 0 && (Date.now() - extClockMs) < extWindowMs);
+    const rawRunning = Boolean(live?.running || statusType === "active" || extFresh);
+    const isRunning = !isWaiting && rawRunning;
     const activeFocus = live?.currentFocus || (extFresh ? ext.focus : "") || (isRunning ? "Working in Codex…" : "");
     const activeSinceMs = isRunning
       ? Number((live?.activeStartedMs || 0) || (extFresh ? ext.startedMs : 0) || 0)
@@ -1342,6 +1645,19 @@ export class CodexManager {
       ? live.updateTime
       : (toIsoFromSeconds(thread.updatedAt) || createTime);
 
+    const nativeParentRaw = String(
+      thread.parentThreadId
+      || thread.source?.subagent?.parent_thread_id
+      || thread.source?.subagent?.parentThreadId
+      || thread.source?.parentThreadId
+      || "",
+    ).trim();
+    const nativeParentConvId = nativeParentRaw ? (nativeParentRaw.startsWith("provider:") ? nativeParentRaw : codexConvId(nativeParentRaw)) : "";
+    const parentConversationId = String(ann.parentConversationId || nativeParentConvId || "").trim();
+    const spawnedBy = String(ann.spawnedBy || (nativeParentConvId ? "subagent" : "")).trim();
+    const cachedSubs = this.subagentsByRawId.get(rawId) || [];
+    const liveSubCount = cachedSubs.filter((s) => s.derivedState === "running").length;
+
     return {
       id: convId,
       rawId,
@@ -1354,6 +1670,8 @@ export class CodexManager {
         cwd,
         branch: thread.gitInfo?.branch || "",
         createTime,
+        ...(parentConversationId && parentConversationId !== convId ? { parentConversationId } : {}),
+        ...(spawnedBy ? { spawnedBy } : {}),
       },
       annotations: {
         title,
@@ -1407,8 +1725,39 @@ export class CodexManager {
         stopReason: live?.stopReason || "",
         hasCompletedTurn: Boolean(thread.preview),
         lastDurationSec: 0,
+        ...(cachedSubs.length ? { subagents: cachedSubs, subagentCount: cachedSubs.length, liveSubagentCount: liveSubCount } : {}),
       },
     };
+  }
+
+  async refreshExternalProgress() {
+    if (this.refreshingProgress) return;
+    this.refreshingProgress = true;
+    try {
+      const ids = new Set([this.lastOpenedThread, ...this.recentThreads]);
+      for (const [extId, extState] of this.externalStateByRawId.entries()) {
+        if (extState?.working) ids.add(extId);
+      }
+      await Promise.allSettled([...ids].map(async id => {
+        const file = this.metaByRawId.get(id)?.path;
+        if (!file || this.liveByRawId.get(id)?.running) return;
+        const previous = this.externalStateByRawId.get(id);
+        const st = await fsp.stat(file);
+        const sig = Math.round(st.mtimeMs) + ":" + st.size;
+        const now = Date.now();
+        if (previous?.statSig === sig && (!previous.working || now - previous.checkedAt < 6000)) return;
+        const state = await detectCodexExternalActivityFromFile(file, now);
+        if (!state.statSig || this.liveByRawId.get(id)?.running ||
+            this.externalStateByRawId.get(id) !== previous) return;
+        this.externalStateByRawId.set(id, {...state, checkedAt: now});
+        if (!previous && !state.working) return;
+        if (previous?.statSig === state.statSig && previous.working === state.working) return;
+        this.invalidateTranscript(id);
+        const convId = codexConvId(id);
+        this.onEvent?.({type:"transcript_dirty", convId});
+        this.onEvent?.({type:"conversations_dirty", convId});
+      }));
+    } finally { this.refreshingProgress = false; }
   }
 
   async listThreads({ cursor = "", limit = 30, archived = false, searchTerm = "" } = {}) {
@@ -1423,6 +1772,9 @@ export class CodexManager {
       ...(searchTerm ? { searchTerm } : {}),
     });
     const list = Array.isArray(res?.data) ? res.data : [];
+    if (!cursor && !archived && !searchTerm) {
+      this.recentThreads = list.filter(t => t?.id && t.path && !t.ephemeral).slice(0, 12).map(t => t.id);
+    }
     const now = Date.now();
     const toCheck = [];
     for (const thread of list) {
@@ -1430,7 +1782,8 @@ export class CodexManager {
       this.registerThreadMeta(thread);
       const live = this.liveByRawId.get(thread.id);
       const updMs = thread.updatedAt ? Number(thread.updatedAt) * 1000 : 0;
-      if (!archived && !live?.running && thread.status?.type !== "active" && thread.path && updMs && (now - updMs) < 900_000) {
+      if (!archived && !live?.running && thread.status?.type !== "active" && thread.path &&
+          (this.recentThreads.includes(thread.id) || (updMs && now - updMs < 900_000))) {
         let statSig = "";
         try {
           const st = fs.statSync(thread.path);
@@ -1463,6 +1816,7 @@ export class CodexManager {
     if (!rawId) throw Object.assign(new Error("Codex conversation not found"), { statusCode: 404 });
 
     const lim = Math.max(1, Math.min(Number(limit) || 10, 50));
+    if (!cursor) this.lastOpenedThread = rawId;
     const liveExisting = this.liveByRawId.get(rawId);
     const metaExisting = this.metaByRawId.get(rawId);
     const tCacheKey = `${rawId}:${lim}:${cursor}`;
@@ -1481,7 +1835,11 @@ export class CodexManager {
       }
     }
 
-    const [threadResp, turnsResp] = await Promise.all([
+    const prefetchUsagePromise = (!this.tokenUsageByRawId.has(rawId) && metaExisting?.path)
+      ? readTokenUsageFromRollout(metaExisting.path).catch(() => null)
+      : Promise.resolve(null);
+
+    const [threadResp, turnsResp, prefetchedUsage] = await Promise.all([
       this.sendRequest("thread/read", { threadId: rawId, includeTurns: false }),
       this.sendRequest("thread/turns/list", {
         threadId: rawId,
@@ -1489,13 +1847,14 @@ export class CodexManager {
         sortDirection: "desc",
         itemsView: "full",
         ...(cursor ? { cursor } : {}),
-      }, Math.min(this.timeoutMs, 6000)).catch(() => this.sendRequest("thread/turns/list", {
+      }, Math.min(this.timeoutMs, 2500)).catch(() => this.sendRequest("thread/turns/list", {
         threadId: rawId,
         limit: lim,
         sortDirection: "desc",
         itemsView: "summary",
         ...(cursor ? { cursor } : {}),
       })),
+      prefetchUsagePromise,
     ]);
 
     const thread = threadResp?.thread || this.metaByRawId.get(rawId) || { id: rawId };
@@ -1503,7 +1862,9 @@ export class CodexManager {
     const live = this.liveByRawId.get(rawId);
 
     // Rollout token usage if not yet populated by live notifications
-    if (!this.tokenUsageByRawId.has(rawId) && thread.path) {
+    if (prefetchedUsage) {
+      this.tokenUsageByRawId.set(rawId, prefetchedUsage);
+    } else if (!this.tokenUsageByRawId.has(rawId) && thread.path) {
       const diskUsage = await readTokenUsageFromRollout(thread.path);
       if (diskUsage) this.tokenUsageByRawId.set(rawId, diskUsage);
     }
@@ -1532,9 +1893,25 @@ export class CodexManager {
     };
 
     let totalDurationSec = 0;
+    const stream = !cursor && live?.liveTurn;
+    let mergedLiveIntoPersisted = false;
+    if (stream) {
+      let index = turns.findIndex(t => t.id === stream.id);
+      if (index < 0 && String(stream.id || "").startsWith("live_") && turns.length > 0) {
+        const lastT = turns[turns.length - 1];
+        if (!["completed", "interrupted", "failed"].includes(lastT.status)) {
+          index = turns.length - 1;
+        }
+      }
+      if (index >= 0 && !["completed", "interrupted", "failed"].includes(turns[index].status)) {
+        turns[index] = {...turns[index], items: mergeLiveItems(turns[index].items || [], stream)};
+        mergedLiveIntoPersisted = true;
+      }
+    }
     const persistedTurnIds = new Set();
 
     for (const turn of turns) {
+      ctx.currentPlan = !cursor && turn === turns.at(-1) && turn.status === "completed" && !live?.running;
       if (turn.id) persistedTurnIds.add(turn.id);
       const turnTs = toIsoFromSeconds(turn.startedAt) || toIsoFromSeconds(turn.completedAt) || "";
       let assistantTurn = null;
@@ -1573,13 +1950,19 @@ export class CodexManager {
     }
 
     // Merge active live turn if not yet flushed into persisted turns (only on newest page i.e. !cursor)
-    if (!cursor && live?.liveTurn && !persistedTurnIds.has(live.liveTurn.id)) {
+    if (!cursor && live?.liveTurn && !mergedLiveIntoPersisted && !persistedTurnIds.has(live.liveTurn.id)) {
+      ctx.currentPlan = false;
       const lt = live.liveTurn;
-      const liveItems = lt.orderedIds.map((id) => lt.itemsById.get(id)).filter(Boolean);
+      const liveItems = mergeLiveItems([], lt);
+      const lastPersistedUser = [...items].reverse().find((x) => x.kind === "user");
       let assistantTurn = null;
       for (const rawItem of liveItems) {
         if (rawItem.type === "userMessage") {
-          items.push(parseUserMessageItem(rawItem, convId, mediaGallery, referencedPaths, live.updateTime));
+          const parsedU = parseUserMessageItem(rawItem, convId, mediaGallery, referencedPaths, live.updateTime);
+          if (String(rawItem.id || "").startsWith("user_tmp_") && lastPersistedUser && lastPersistedUser.text.trim() === parsedU.text.trim() && items.at(-1) === lastPersistedUser) {
+            continue;
+          }
+          items.push(parsedU);
           continue;
         }
         if (!assistantTurn) {
@@ -1602,7 +1985,7 @@ export class CodexManager {
     let derivedFocus = live?.currentFocus || "";
     if (!cursor && lastTurn) {
       const lastTurnRunning = lastTurn.status === "inProgress"
-        || (Array.isArray(lastTurn.items) && lastTurn.items.some((x) => x?.status === "inProgress"));
+        || (!lastTurn.status && Array.isArray(lastTurn.items) && lastTurn.items.some((x) => x?.status === "inProgress"));
       if (lastTurnRunning) {
         if (thread.status?.type !== "active") {
           thread.status = { type: "active", activeFlags: thread.status?.activeFlags || [] };
@@ -1645,18 +2028,77 @@ export class CodexManager {
     const contextPct = limitTok > 0 && usedTok > 0
       ? Math.min(100, Math.round((usedTok / limitTok) * 1000) / 10)
       : conv.telemetry.contextPct;
+    const lastAsst = [...items].reverse().find((it) => it.kind === "assistant");
+    if (lastAsst && (Number(lastU.input_tokens || 0) > 0 || Number(lastU.output_tokens || 0) > 0)) {
+      const uncachedIn = Math.max(0, Number(lastU.input_tokens || 0) - Number(lastU.cached_input_tokens || 0));
+      const outTok = Number(lastU.output_tokens || 0);
+      const cacheTok = Number(lastU.cached_input_tokens || 0);
+      lastAsst.turnUsage = {
+        inputTokens: uncachedIn,
+        outputTokens: outTok,
+        cacheReadTokens: cacheTok,
+        estCostUsd: estimateTokenCostUsd({
+          model: conv.telemetry.activeModel || convModel,
+          inputTokens: uncachedIn,
+          outputTokens: outTok,
+          cacheReadTokens: cacheTok,
+        }).estCostUsd,
+      };
+    }
 
     const subagents = Array.from(subagentsMap.values());
     for (const s of subagents) {
       if (s.rawThreadId && s.id) this.rawByConvId.set(s.id, s.rawThreadId);
     }
+    if (subagents.length > 0) {
+      this.subagentsByRawId.set(rawId, subagents.slice(-12).map((s) => ({
+        id: s.id,
+        role: s.role || "Subagent",
+        typeName: s.typeName || "codex",
+        model: s.model || "",
+        provider: s.provider || "codex",
+        promptPreview: s.promptPreview || "",
+        replySnippet: s.replySnippet || "",
+        activeTool: s.activeTool || "",
+        startedMs: Number(s.startedMs || 0),
+        durationSec: Number(s.durationSec || 0),
+        status: s.status || "Completed",
+        derivedState: s.derivedState || "idle",
+        focus: s.focus || "",
+        stepCount: Number(s.stepCount || 0),
+        updateTime: s.updateTime || "",
+      })));
+    }
 
+    // Desktop's app-server can return only the previous completed message.
+    // Use Android's expandable activity rows for the missing live tools.
+    const external = this.externalStateByRawId.get(rawId);
+    if (!cursor && !live?.running && conv.telemetry.isWorking && external?.recent?.length) {
+      const seen = new Set(items.flatMap(it => (it.activity?.steps || []).map(s => s.stepId)));
+      const missing = external.recent.filter(s => !seen.has(s.id));
+      if (missing.length) {
+        let row = items.at(-1);
+        if (!row?.isLive || !row.activity) {
+          const {textParts, _stepsById, ...card} = ensureAssistantTurnState(convModel, new Date(missing[0].startedMs).toISOString());
+          row = {...card, isLive:true, stepIndex:items.length};
+          items.push(row);
+        }
+        for (const s of missing) {
+          const stepIndex = row.activity.steps.length;
+          row.activity.steps.push({name:"desktop:"+s.id, stepId:s.id, kind:"tool",
+            label:s.status==="RUNNING"?"Active":s.status==="ERROR"?"Failed":"Finished",
+            summary:s.summary, args:s.detail, output:s.output, status:s.status, durationSec:s.durationSec || 0});
+          row.activity.events.push({type:"step",stepIndex,ts:new Date(s.startedMs).toISOString()});
+        }
+        conv.telemetry.stepCount = row.activity.steps.length;
+      }
+    }
     const payloadOut = {
       conversation: conv,
       items,
       latestFocus: derivedFocus || conv.telemetry.currentFocus,
       isWorking: conv.telemetry.derivedState === "running",
-      activeSinceMs: live?.activeStartedMs || (lastTurn?.status === "inProgress" && lastTurn?.startedAt ? lastTurn.startedAt * 1000 : 0),
+      activeSinceMs: conv.telemetry.activeSinceMs || (lastTurn?.status === "inProgress" && lastTurn?.startedAt ? lastTurn.startedAt * 1000 : 0),
       activeSteps,
       artifacts: artifactsGallery,
       media: mediaGallery,
@@ -1729,6 +2171,7 @@ export class CodexManager {
     if (!thread?.id) throw new Error("Codex thread/start returned no thread id");
     const convId = this.registerThreadMeta(thread);
     const live = this.ensureLiveSession(thread.id);
+    live.loadedOnServer = true;
     live.cwd = resolvedCwd;
     live.model = res.model || safeModel || thread.model || "";
     live.reasoningEffort = res.reasoningEffort || reasoningEffort || "";
@@ -1821,31 +2264,33 @@ export class CodexManager {
     }
     if (!input.length) throw new Error("Empty Codex prompt");
 
+    if (mode === "steer") {
+      const expectedTurnId = live.activeTurnId;
+      if (!expectedTurnId) throw Object.assign(new Error("No active Codex turn to steer"), {statusCode: 409});
+      await this.sendRequest("turn/steer", {threadId: rawId, input, expectedTurnId});
+      return {ok: true, mode: "steered", turnId: expectedTurnId};
+    }
+    const previousTurn = live.liveTurn;
+    const previousFocus = live.currentFocus;
+    const previousRunning = live.running;
+    const previousActiveStartedMs = live.activeStartedMs;
     const lt = this.ensureLiveTurn(live);
+    const nowMs = Date.now();
     const tempUserItem = {
-      id: `user_tmp_${Date.now()}`,
+      id: `user_tmp_${nowMs}`,
       type: "userMessage",
       content: input.map((p) => (p.type === "text" ? { type: "text", text: p.text } : { type: "localImage", path: p.path })),
-      startedAtMs: Date.now(),
+      startedAtMs: nowMs,
     };
     lt.itemsById.set(tempUserItem.id, tempUserItem);
     if (!lt.orderedIds.includes(tempUserItem.id)) lt.orderedIds.push(tempUserItem.id);
     live.running = true;
+    live.activeStartedMs = nowMs;
+    live.stoppedMidTurn = false;
+    live.stopReason = "";
     live.currentFocus = "Sending to Codex…";
-    live.updateTime = new Date().toISOString();
-
-    if (mode === "steer" && live.activeTurnId) {
-      try {
-        await this.sendRequest("turn/steer", {
-          threadId: rawId,
-          input,
-          expectedTurnId: live.activeTurnId,
-        });
-        return { ok: true, mode: "steered", turnId: live.activeTurnId };
-      } catch {
-        // Fall through to turn/start if active turn just completed
-      }
-    }
+    live.updateTime = new Date(nowMs).toISOString();
+    this.#emitProgressEvents(live, true);
 
     const res = await this.sendRequest("turn/start", {
       threadId: rawId,
@@ -1854,8 +2299,21 @@ export class CodexManager {
       ...(live.model ? { model: live.model } : {}),
       ...(live.reasoningEffort ? { effort: live.reasoningEffort } : {}),
       approvalPolicy,
+    }).catch(error => {
+      if (live.liveTurn === lt && live.currentFocus === "Sending to Codex…") {
+        lt.itemsById.delete(tempUserItem.id);
+        lt.orderedIds = lt.orderedIds.filter(id => id !== tempUserItem.id);
+        live.liveTurn = previousTurn;
+        live.running = previousRunning;
+        live.activeStartedMs = previousActiveStartedMs;
+        live.currentFocus = previousFocus;
+        live.loadedOnServer = false;
+        this.invalidateTranscript(rawId);
+        this.#emitProgressEvents(live, true);
+      }
+      throw error;
     });
-    if (res?.turn?.id) {
+    if (res?.turn?.id && live.liveTurn === lt) {
       live.activeTurnId = res.turn.id;
       lt.id = res.turn.id;
     }
@@ -1871,9 +2329,11 @@ export class CodexManager {
       await this.sendRequest("turn/interrupt", {
         threadId: rawId,
         turnId: live.activeTurnId,
-      });
+      }).catch(() => {});
     }
     live.running = false;
+    live.activeTurnId = "";
+    live.liveTurn = null;
     live.activeStartedMs = 0;
     live.stoppedMidTurn = true;
     live.stopReason = "Stopped by user";
@@ -1958,7 +2418,7 @@ export class CodexManager {
     }
     if (typeof effort === "string") {
       patch.effort = effort.trim();
-      if (live) live.effort = patch.effort;
+      if (live) live.reasoningEffort = patch.effort;
     }
     if (typeof approvalMode === "string" && approvalMode.trim()) {
       const norm = normalizeApprovalMode(approvalMode, approvalMode.trim());
@@ -2094,6 +2554,61 @@ export class CodexManager {
     } catch {
       return "";
     }
+  }
+
+  async getFullStepDetail(convId, stepId) {
+    const rawId = await this.resolveRawId(convId);
+    if (!rawId) return null;
+    const cleanId = String(stepId || "").replace(/^(?:cmd|edit|web|mcp|dyn|sub|plan|q):/, "");
+    const live = this.liveByRawId.get(rawId);
+    const extractItem = (item) => {
+      if (!item) return null;
+      if (item.type === "commandExecution") {
+        return {
+          stepId: String(stepId),
+          name: item.type,
+          args: [item.command, item.cwd ? `cwd: ${item.cwd}` : ""].filter(Boolean).join("\n").slice(0, 200_000),
+          output: String(item.aggregatedOutput || "").slice(0, 200_000),
+          diffSnippet: "",
+          thoughts: "",
+        };
+      }
+      if (item.type === "fileChange") {
+        const diffs = (Array.isArray(item.changes) ? item.changes : [])
+          .map((c) => `--- ${c.path || ""}\n${c.diff || ""}`).join("\n\n");
+        return {
+          stepId: String(stepId),
+          name: item.type,
+          args: (Array.isArray(item.changes) ? item.changes : []).map((c) => c.path).join("\n"),
+          output: "",
+          diffSnippet: diffs.slice(0, 200_000),
+          thoughts: "",
+        };
+      }
+      return {
+        stepId: String(stepId),
+        name: item.tool || item.name || item.type || "",
+        args: stringifyCompact(item.arguments ?? item.action ?? item.prompt, 200_000),
+        output: stringifyCompact(item.error ?? item.result ?? item.contentItems ?? item.output ?? item.agentsStates ?? item.text, 200_000),
+        diffSnippet: "",
+        thoughts: "",
+      };
+    };
+    if (live?.liveTurn?.itemsById) {
+      const hit = live.liveTurn.itemsById.get(cleanId) || live.liveTurn.itemsById.get(stepId);
+      if (hit) return extractItem(hit);
+    }
+    const turnsResp = await this.sendRequest("thread/turns/list", {
+      threadId: rawId, limit: 30, sortDirection: "desc", itemsView: "full",
+    }).catch(() => null);
+    for (const t of Array.isArray(turnsResp?.data) ? turnsResp.data : []) {
+      for (const it of Array.isArray(t?.items) ? t.items : []) {
+        if (String(it?.id || "") === cleanId || String(it?.id || "") === String(stepId)) {
+          return extractItem(it);
+        }
+      }
+    }
+    return null;
   }
 
   async readRateLimits() {

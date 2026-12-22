@@ -225,6 +225,8 @@ export function resolveLocalMediaFileEntry({
   }
   clean = clean.split("#")[0].split("?")[0].trim();
   if (!clean) return null;
+  const extHint = path.extname(clean).toLowerCase();
+  if (!LOCAL_MEDIA_MIME_BY_EXT[extHint]) return null;
 
   const uniqueBases = [];
   const seenBase = new Set();

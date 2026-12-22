@@ -91,103 +91,103 @@ final class Theme {
     static final ThemeSpec[] PRESETS = {
         // ---- Black & Matte Dark ("black with the GUI") ----
         new ThemeSpec("obsidian", "Obsidian", "Matte dark", CAT_BLACK, false, false,
-            0xFF0F0F10, 0xFF121315, 0xFF18191C, 0xFF141518, 0xFF222328, 0xFF23252B,
-            0xFF26272C, 0xFF1C1D21, 0xFFECECEE, 0xFF9CA3AF, 0xFF6B7280, "cobalt"),
+            0xFF0C0D0F, 0xFF101215, 0xFF15171B, 0xFF1B1E24, 0xFF232730, 0xFF21252D,
+            0xFF2B303B, 0xFF1E222B, 0xFFF2F3F5, 0xFF9EA6B5, 0xFF727B8C, "cobalt"),
 
         new ThemeSpec("oled_black", "Pure Black", "True OLED #000", CAT_BLACK, false, true,
-            0xFF000000, 0xFF050507, 0xFF0C0C0F, 0xFF08080A, 0xFF17171C, 0xFF1A1B22,
-            0xFF20212A, 0xFF14151B, 0xFFF3F4F6, 0xFF9CA3AF, 0xFF6B7280, "cobalt"),
+            0xFF000000, 0xFF060609, 0xFF0E0F13, 0xFF0A0B0E, 0xFF191A21, 0xFF1A1B22,
+            0xFF252630, 0xFF171820, 0xFFF3F4F6, 0xFFA4ABB7, 0xFF838B99, "cobalt"),
 
-        new ThemeSpec("black_cyan", "Black \u00b7 Cyan", "OLED + electric teal", CAT_BLACK, false, true,
-            0xFF000000, 0xFF030709, 0xFF081217, 0xFF050C10, 0xFF0F2129, 0xFF122730,
-            0xFF163340, 0xFF0D1F27, 0xFFE8FBFC, 0xFF8BB7BF, 0xFF537E87, "cyan"),
+        new ThemeSpec("black_cyan", "Black \u00b7 Cyan", "OLED + cyan", CAT_BLACK, false, true,
+            0xFF000000, 0xFF030709, 0xFF09141A, 0xFF060F14, 0xFF10242D, 0xFF122730,
+            0xFF1A3A49, 0xFF10252F, 0xFFE8FBFC, 0xFF94C0C8, 0xFF6B99A2, "cyan"),
 
-        new ThemeSpec("black_crimson", "Black \u00b7 Crimson", "OLED + rose red", CAT_BLACK, false, true,
-            0xFF000000, 0xFF080305, 0xFF13080C, 0xFF0C0508, 0xFF220E15, 0xFF271119,
-            0xFF391824, 0xFF200D14, 0xFFFFF0F3, 0xFFC98FA0, 0xFF8B5867, "rose"),
+        new ThemeSpec("black_crimson", "Black \u00b7 Crimson", "OLED + crimson", CAT_BLACK, false, true,
+            0xFF000000, 0xFF080305, 0xFF14090D, 0xFF0E0609, 0xFF241017, 0xFF271119,
+            0xFF3E1B28, 0xFF240F17, 0xFFFFF0F3, 0xFFD098A9, 0xFFA67383, "rose"),
 
-        new ThemeSpec("black_emerald", "Black \u00b7 Emerald", "OLED + matrix green", CAT_BLACK, false, true,
-            0xFF000000, 0xFF030805, 0xFF08140D, 0xFF050D08, 0xFF0F2418, 0xFF122B1D,
-            0xFF183C28, 0xFF0D2216, 0xFFECFCF2, 0xFF88BA9D, 0xFF528366, "emerald"),
+        new ThemeSpec("black_emerald", "Black \u00b7 Emerald", "OLED + emerald", CAT_BLACK, false, true,
+            0xFF000000, 0xFF030805, 0xFF09160E, 0xFF06100A, 0xFF10271A, 0xFF122B1D,
+            0xFF1B432D, 0xFF10281A, 0xFFECFCF2, 0xFF92C2A6, 0xFF6A9C7F, "emerald"),
 
-        new ThemeSpec("black_violet", "Black \u00b7 Violet", "OLED + ultraviolet", CAT_BLACK, false, true,
-            0xFF000000, 0xFF06030A, 0xFF10091B, 0xFF0A0612, 0xFF1C1130, 0xFF211538,
-            0xFF311F52, 0xFF1A102C, 0xFFF5EEFF, 0xFFB09CD6, 0xFF77629D, "violet"),
+        new ThemeSpec("black_violet", "Black \u00b7 Violet", "OLED + violet", CAT_BLACK, false, true,
+            0xFF000000, 0xFF06030A, 0xFF120B1E, 0xFF0C0715, 0xFF1E1334, 0xFF211538,
+            0xFF36235B, 0xFF1E1332, 0xFFF5EEFF, 0xFFB8A5DD, 0xFF907CB7, "violet"),
 
         new ThemeSpec("black_amber", "Black \u00b7 Gold", "OLED + warm gold", CAT_BLACK, false, true,
-            0xFF000000, 0xFF080602, 0xFF130E05, 0xFF0D0903, 0xFF22190A, 0xFF281E0C,
-            0xFF3A2C13, 0xFF201809, 0xFFFFF7EA, 0xFFC8AF88, 0xFF8E7753, "amber"),
+            0xFF000000, 0xFF080602, 0xFF151006, 0xFF0F0B04, 0xFF251B0B, 0xFF281E0C,
+            0xFF403116, 0xFF251C0B, 0xFFFFF7EA, 0xFFD0B892, 0xFFA58E69, "amber"),
 
         // ---- Colored GUI Themes ("colors with the GUI") ----
         new ThemeSpec("midnight", "Midnight Blue", "Deep sapphire UI", CAT_COLOR, false, false,
-            0xFF09111F, 0xFF0C1628, 0xFF122038, 0xFF0E192D, 0xFF1B2E50, 0xFF1F355C,
-            0xFF274170, 0xFF172745, 0xFFEDF4FF, 0xFF95B3DC, 0xFF6080AA, "cobalt"),
+            0xFF09111F, 0xFF0C1628, 0xFF122038, 0xFF0F1C32, 0xFF1D3256, 0xFF1F355C,
+            0xFF2C487A, 0xFF1B2D4E, 0xFFEDF4FF, 0xFF9DBAE2, 0xFF7999C3, "cobalt"),
 
         new ThemeSpec("aurora", "Aurora Teal", "Oceanic cyan UI", CAT_COLOR, false, false,
-            0xFF051418, 0xFF071C22, 0xFF0B272F, 0xFF081F26, 0xFF133944, 0xFF16424F,
-            0xFF1D5161, 0xFF0F2F39, 0xFFE7FBF9, 0xFF88BCC2, 0xFF53878E, "cyan"),
+            0xFF051418, 0xFF071C22, 0xFF0B272F, 0xFF092229, 0xFF143D49, 0xFF16424F,
+            0xFF215A6B, 0xFF123641, 0xFFE7FBF9, 0xFF92C4CA, 0xFF6EA3AA, "cyan"),
 
         new ThemeSpec("forest", "Emerald Pine", "Deep forest UI", CAT_COLOR, false, false,
-            0xFF07140D, 0xFF091C12, 0xFF0F271A, 0xFF0B1F14, 0xFF163927, 0xFF1A422D,
-            0xFF225339, 0xFF122F1F, 0xFFE9FAF0, 0xFF8CBCA1, 0xFF57866B, "emerald"),
+            0xFF07140D, 0xFF091C12, 0xFF0F271A, 0xFF0C2116, 0xFF173D2A, 0xFF1A422D,
+            0xFF265C40, 0xFF153624, 0xFFE9FAF0, 0xFF95C4AA, 0xFF71A186, "emerald"),
 
         new ThemeSpec("amethyst", "Amethyst Dusk", "Rich plum UI", CAT_COLOR, false, false,
-            0xFF110A1E, 0xFF160D26, 0xFF1F1436, 0xFF180F2B, 0xFF2B1D4A, 0xFF322255,
-            0xFF422C6E, 0xFF251842, 0xFFF4EDFF, 0xFFB7A1DC, 0xFF7F68A8, "violet"),
+            0xFF110A1E, 0xFF160D26, 0xFF1F1436, 0xFF1A102F, 0xFF2E1F4F, 0xFF322255,
+            0xFF493279, 0xFF2A1C4A, 0xFFF4EDFF, 0xFFC0ABE3, 0xFF9882BF, "violet"),
 
         new ThemeSpec("crimson", "Crimson Velvet", "Burgundy noir UI", CAT_COLOR, false, false,
-            0xFF17090D, 0xFF1F0C12, 0xFF2A121A, 0xFF210E14, 0xFF3B1A26, 0xFF441E2C,
-            0xFF582638, 0xFF31151F, 0xFFFFECF1, 0xFFD299A9, 0xFF955E6E, "rose"),
+            0xFF17090D, 0xFF1F0C12, 0xFF2A121A, 0xFF230F16, 0xFF3E1C28, 0xFF441E2C,
+            0xFF602A3E, 0xFF371823, 0xFFFFECF1, 0xFFD9A3B3, 0xFFB27C8C, "rose"),
 
         new ThemeSpec("espresso", "Espresso Gold", "Warm roast UI", CAT_COLOR, false, false,
-            0xFF140F0A, 0xFF1B140E, 0xFF251B12, 0xFF1E160F, 0xFF35281C, 0xFF3D2E20,
-            0xFF503C29, 0xFF2C2117, 0xFFFDF5E8, 0xFFC9B194, 0xFF90795E, "amber"),
+            0xFF140F0A, 0xFF1B140E, 0xFF251B12, 0xFF201710, 0xFF382B1E, 0xFF3D2E20,
+            0xFF57422D, 0xFF32261A, 0xFFFDF5E8, 0xFFD1BA9E, 0xFFA89176, "amber"),
 
         new ThemeSpec("nord", "Nordic Slate", "Arctic steel UI", CAT_COLOR, false, false,
-            0xFF161B24, 0xFF1B212D, 0xFF222A39, 0xFF1D2432, 0xFF2C364A, 0xFF323E54,
-            0xFF3E4B66, 0xFF262F41, 0xFFECEFF4, 0xFFA0ABC2, 0xFF6D7A93, "cobalt"),
+            0xFF161B24, 0xFF1B212D, 0xFF222A39, 0xFF1E2635, 0xFF2E394E, 0xFF323E54,
+            0xFF445270, 0xFF2B3549, 0xFFECEFF4, 0xFFA9B4CA, 0xFF8895AE, "cobalt"),
 
-        new ThemeSpec("synthwave", "Cyber Indigo", "Neon indigo UI", CAT_COLOR, false, false,
-            0xFF0C0818, 0xFF100B21, 0xFF181031, 0xFF130D27, 0xFF241849, 0xFF2A1C54,
-            0xFF3B2873, 0xFF1E143D, 0xFFF2EEFF, 0xFFAAA0E2, 0xFF7466B0, "cyan"),
+        new ThemeSpec("synthwave", "Deep Indigo", "Indigo slate UI", CAT_COLOR, false, false,
+            0xFF0C0818, 0xFF100B21, 0xFF181031, 0xFF140E2A, 0xFF261A4D, 0xFF2A1C54,
+            0xFF412C7F, 0xFF231746, 0xFFF2EEFF, 0xFFB3AAE7, 0xFF8E81C6, "cyan"),
 
-        // ---- Light & Tinted Paper Themes ----
-        new ThemeSpec("light", "Clean Paper", "Crisp white UI", CAT_LIGHT, true, false,
-            0xFFFFFFFF, 0xFFF7F7F8, 0xFFF4F4F5, 0xFFFAFAFB, 0xFFEAECEF, 0xFFEAECEF,
-            0xFFE4E4E7, 0xFFF0F0F3, 0xFF111113, 0xFF52525B, 0xFF71717A, "cobalt"),
+        // ---- Light & Tinted Paper Themes (distinct surface progression + AA contrast) ----
+        new ThemeSpec("light", "Clean Paper", "Studio white UI", CAT_LIGHT, true, false,
+            0xFFFCFCFD, 0xFFF6F7FA, 0xFFF1F3F7, 0xFFE9ECF2, 0xFFDBE0EA, 0xFFE3E7F0,
+            0xFFD3D8E4, 0xFFE4E7F0, 0xFF101216, 0xFF4B5160, 0xFF636A7A, "cobalt"),
 
         new ThemeSpec("warm_paper", "Warm Sand", "Cream sepia UI", CAT_LIGHT, true, false,
-            0xFFFAF5EB, 0xFFF3ECE0, 0xFFEFE6D5, 0xFFF7F1E5, 0xFFE5DAC3, 0xFFE5DAC3,
-            0xFFDDD0B8, 0xFFEAE1D0, 0xFF231C14, 0xFF6B5B47, 0xFF92806A, "amber"),
+            0xFFFAF5EB, 0xFFF3ECE0, 0xFFEEE4D2, 0xFFE8DEC9, 0xFFD6C6AA, 0xFFE1D4BC,
+            0xFFCDBDA0, 0xFFE1D5BF, 0xFF231C14, 0xFF5A4B38, 0xFF6E5D48, "amber"),
 
         new ThemeSpec("sky_mist", "Sky Mist", "Ice blue UI", CAT_LIGHT, true, false,
-            0xFFF2F7FF, 0xFFEBF2FE, 0xFFE4EDFD, 0xFFF7FAFF, 0xFFD6E5FC, 0xFFD6E5FC,
-            0xFFC5D7F6, 0xFFDDE9FB, 0xFF0F1A2E, 0xFF475E82, 0xFF6E85AB, "cobalt"),
+            0xFFF2F7FF, 0xFFEBF2FE, 0xFFE4EDFD, 0xFFDCE7FC, 0xFFC2D7FA, 0xFFD1E1FB,
+            0xFFB5CCF3, 0xFFD1E0FA, 0xFF0F1A2E, 0xFF3C5275, 0xFF4D658C, "cobalt"),
 
         new ThemeSpec("mint_dew", "Mint Dew", "Botanical light UI", CAT_LIGHT, true, false,
-            0xFFF1FBF6, 0xFFE7F6EE, 0xFFDFF1E7, 0xFFF6FCF9, 0xFFCEEBD9, 0xFFCEEBD9,
-            0xFFBCE0CB, 0xFFD8EFE2, 0xFF0D2419, 0xFF3F6954, 0xFF668F7A, "emerald"),
+            0xFFF1FBF6, 0xFFE7F6EE, 0xFFDFF1E7, 0xFFD5EBDF, 0xFFB8DFC9, 0xFFC8E5D5,
+            0xFFAAD5BC, 0xFFC8E4D4, 0xFF0D2419, 0xFF325A46, 0xFF436D57, "emerald"),
 
         new ThemeSpec("lavender", "Lavender", "Soft lilac UI", CAT_LIGHT, true, false,
-            0xFFF7F3FF, 0xFFEFE9FE, 0xFFE7DDF9, 0xFFFAF7FF, 0xFFDCD0F7, 0xFFDCD0F7,
-            0xFFCEBEEE, 0xFFE3D9F7, 0xFF1C1230, 0xFF5A4A7A, 0xFF8171A1, "violet"),
+            0xFFF7F3FF, 0xFFEFE9FE, 0xFFE7DDF9, 0xFFE0D5F8, 0xFFC8B6F1, 0xFFD5C6F5,
+            0xFFBBA5EA, 0xFFD9CCF5, 0xFF1C1230, 0xFF4D3D6C, 0xFF5F4E80, "violet"),
 
         new ThemeSpec("rose_quartz", "Rose Quartz", "Blush paper UI", CAT_LIGHT, true, false,
-            0xFFFFF4F6, 0xFFFDECEF, 0xFFF9DFE5, 0xFFFFF8F9, 0xFFF4CFD8, 0xFFF4CFD8,
-            0xFFEABEC9, 0xFFF6DAE1, 0xFF2A1118, 0xFF784955, 0xFFA1707D, "rose")
+            0xFFFFF4F6, 0xFFFDECEF, 0xFFF9E0E6, 0xFFF4D5DD, 0xFFE6B9C5, 0xFFEFCCD5,
+            0xFFDDA8B7, 0xFFF0CFD8, 0xFF2A1118, 0xFF663B46, 0xFF794A56, "rose")
     };
 
     static final AccentSpec[] ACCENTS = {
         new AccentSpec("auto", "Auto", 0, 0, 0, 0, 0, 0),
-        new AccentSpec("cobalt", "Cobalt", 0xFF2F7CF6, 0xFF60A5FA, 0x243B82F6, 0xFF2563EB, 0xFF1D4ED8, 0x1A2563EB),
+        new AccentSpec("cobalt", "Cobalt", 0xFF2563EB, 0xFF60A5FA, 0x243B82F6, 0xFF2563EB, 0xFF1D4ED8, 0x1A2563EB),
         new AccentSpec("cyan", "Cyan", 0xFF06B6D4, 0xFF22D3EE, 0x2406B6D4, 0xFF0891B2, 0xFF0E7490, 0x1A0891B2),
         new AccentSpec("emerald", "Emerald", 0xFF10B981, 0xFF34D399, 0x2410B981, 0xFF059669, 0xFF047857, 0x1A059669),
-        new AccentSpec("violet", "Violet", 0xFF8B5CF6, 0xFFA78BFA, 0x248B5CF6, 0xFF7C3AED, 0xFF6D28D9, 0x1A7C3AED),
-        new AccentSpec("rose", "Rose", 0xFFF43F5E, 0xFFFB7185, 0x24F43F5E, 0xFFE11D48, 0xFFBE123C, 0x1AE11D48),
-        new AccentSpec("amber", "Amber", 0xFFF59E0B, 0xFFFBBF24, 0x24F59E0B, 0xFFD97706, 0xFFB45309, 0x1AD97706),
+        new AccentSpec("violet", "Violet", 0xFF7C3AED, 0xFFA78BFA, 0x248B5CF6, 0xFF7C3AED, 0xFF6D28D9, 0x1A7C3AED),
+        new AccentSpec("rose", "Rose", 0xFFE11D48, 0xFFFB7185, 0x24F43F5E, 0xFFE11D48, 0xFFBE123C, 0x1AE11D48),
+        new AccentSpec("amber", "Amber", 0xFFF59E0B, 0xFFFBBF24, 0x24F59E0B, 0xFFD97706, 0xFF92400E, 0x1AD97706),
         new AccentSpec("coral", "Coral", 0xFFF97316, 0xFFFB923C, 0x24F97316, 0xFFEA580C, 0xFFC2410C, 0x1AEA580C),
         new AccentSpec("mint", "Mint", 0xFF14B8A6, 0xFF2DD4BF, 0x2414B8A6, 0xFF0D9488, 0xFF0F766E, 0x1A0D9488),
-        new AccentSpec("red", "Crimson", 0xFFEF4444, 0xFFF87171, 0x24EF4444, 0xFFDC2626, 0xFFB91C1C, 0x1ADC2626),
+        new AccentSpec("red", "Crimson", 0xFFDC2626, 0xFFF87171, 0x24EF4444, 0xFFDC2626, 0xFFB91C1C, 0x1ADC2626),
         new AccentSpec("mono", "Mono", 0xFFECECEE, 0xFFE5E7EB, 0x20FFFFFF, 0xFF111113, 0xFF111113, 0x14000000)
     };
 
@@ -315,18 +315,18 @@ final class Theme {
         }
 
         if (lightMode) {
-            GREEN          = 0xFF16A34A;
-            GREEN_BG       = 0x1A16A34A;
-            RED            = 0xFFDC2626;
+            GREEN          = 0xFF116932;
+            GREEN_BG       = 0x1C15803D;
+            RED            = 0xFFB91C1C;
             RED_BG         = 0x1ADC2626;
-            AMBER          = 0xFFCA8A04;
-            AMBER_BG       = 0x1ACA8A04;
-            STOPPED        = 0xFFD97706;
-            STOPPED_BG     = 0x1AD97706;
-            STOPPED_BORDER = 0x55D97706;
-            PURPLE         = 0xFF7C3AED;
+            AMBER          = 0xFF92400E;
+            AMBER_BG       = 0x1CD97706;
+            STOPPED        = 0xFF9A3412;
+            STOPPED_BG     = 0x1CD97706;
+            STOPPED_BORDER = 0x66B45309;
+            PURPLE         = 0xFF6D28D9;
             PURPLE_BG      = 0x1A7C3AED;
-            ORANGE         = 0xFFEA580C;
+            ORANGE         = 0xFFC2410C;
             SCRIM          = 0x48000000;
         } else {
             GREEN          = 0xFF4ADE80;
@@ -347,25 +347,27 @@ final class Theme {
         boolean isMono = "mono".equals(acc.id);
         int keyBase = isMono ? (lightMode ? 0xFF94A3B8 : 0xFF5B82C4) : BLUE;
         if (lightMode) {
-            GLASS_FILL      = withAlpha(blendColor(SURFACE_ALT, 0xFFFFFFFF, 0.35f), 196);
-            GLASS_SHEET     = withAlpha(blendColor(SURFACE_ALT, 0xFFFFFFFF, 0.48f), 228);
+            GLASS_FILL      = withAlpha(blendColor(SURFACE_ALT, 0xFFFFFFFF, 0.25f), 214);
+            GLASS_SHEET     = withAlpha(blendColor(BG, 0xFFFFFFFF, 0.55f), 238);
             GLASS_BAR       = withAlpha(BG, 168);
-            GLASS_RIM_TOP   = blendColor(0xF0FFFFFF, keyBase, isMono ? 0.08f : 0.18f);
-            GLASS_RIM_BOT   = withAlpha(BORDER, 155);
+            GLASS_RIM_TOP   = blendRgb(0xF5FFFFFF, keyBase, isMono ? 0.10f : 0.20f);
+            GLASS_RIM_BOT   = withAlpha(BORDER, 210);
             GLASS_HIGHLIGHT = 0x72FFFFFF;
             GI_KEY          = blendColor(BG, keyBase, 0.20f);
             GI_BOUNCE       = blendColor(BG, isMono ? 0xFF64748B : BLUE_TEXT, 0.14f);
             GI_AMBIENT      = blendColor(BG, SURFACE, 0.36f);
         } else {
-            GLASS_FILL      = withAlpha(blendColor(BG, SURFACE, pureBlack ? 0.20f : 0.35f), pureBlack ? 186 : 176);
-            GLASS_SHEET     = withAlpha(blendColor(BG, SURFACE, pureBlack ? 0.28f : 0.44f), pureBlack ? 222 : 210);
+            GLASS_FILL      = withAlpha(blendColor(BG, SURFACE, pureBlack ? 0.52f : 0.42f), pureBlack ? 196 : 182);
+            GLASS_SHEET     = withAlpha(blendColor(BG, SURFACE, pureBlack ? 0.58f : 0.50f), pureBlack ? 228 : 216);
             GLASS_BAR       = withAlpha(BG, pureBlack ? 178 : 162);
-            GLASS_RIM_TOP   = blendColor(0x36FFFFFF, keyBase, isMono ? 0.14f : 0.28f);
-            GLASS_RIM_BOT   = withAlpha(0xFFFFFFFF, 16);
-            GLASS_HIGHLIGHT = 0x1CFFFFFF;
-            GI_KEY          = isMono ? 0xFF5B82C4 : BLUE;
-            GI_BOUNCE       = isMono ? 0xFF3A4B70 : blendColor(BLUE, PURPLE, 0.35f);
-            GI_AMBIENT      = isMono ? 0xFF1A2233 : blendColor(BG, BLUE, 0.24f);
+            GLASS_RIM_TOP   = blendRgb(0x38FFFFFF, keyBase, isMono ? 0.12f : 0.22f);
+            GLASS_RIM_BOT   = withAlpha(0xFFFFFFFF, pureBlack ? 34 : 24);
+            GLASS_HIGHLIGHT = 0x18FFFFFF;
+            // Restrained neutral-tinted illumination — never inject gratuitous purple glow onto non-violet themes
+            boolean explicitNeutral = ("obsidian".equals(spec.id) || "oled_black".equals(spec.id)) && "auto".equals(reqAccent.id);
+            GI_KEY          = isMono || explicitNeutral ? blendColor(SURFACE_HOVER, keyBase, 0.32f) : blendColor(SURFACE_HOVER, BLUE, 0.52f);
+            GI_BOUNCE       = isMono || explicitNeutral ? blendColor(SURFACE, SURFACE_HOVER, 0.60f) : blendColor(SURFACE_HOVER, BLUE, 0.26f);
+            GI_AMBIENT      = isMono || explicitNeutral ? blendColor(BG, SURFACE_HOVER, 0.38f) : blendColor(BG, BLUE, 0.16f);
         }
     }
 
@@ -378,17 +380,45 @@ final class Theme {
         return Color.argb(a, r, g, b);
     }
 
+    static int blendRgb(int c1, int c2, float ratio) {
+        float t = Math.max(0f, Math.min(1f, ratio));
+        int a = Color.alpha(c1);
+        int r = Math.round(Color.red(c1) + (Color.red(c2) - Color.red(c1)) * t);
+        int g = Math.round(Color.green(c1) + (Color.green(c2) - Color.green(c1)) * t);
+        int b = Math.round(Color.blue(c1) + (Color.blue(c2) - Color.blue(c1)) * t);
+        return Color.argb(a, r, g, b);
+    }
+
     static int accentSwatchColor(AccentSpec acc, boolean lightMode) {
         if ("auto".equals(acc.id)) return lightMode ? 0xFF64748B : 0xFF94A3B8;
         return lightMode ? acc.lightFill : acc.darkFill;
     }
 
+    private static double srgbToLinear(int channel) {
+        double c = channel / 255.0;
+        return c <= 0.03928 ? (c / 12.92) : Math.pow((c + 0.055) / 1.055, 2.4);
+    }
+
     static int contrastOn(int bgColor) {
-        int r = Color.red(bgColor);
-        int g = Color.green(bgColor);
-        int b = Color.blue(bgColor);
-        double lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0;
-        return lum > 0.60 ? 0xFF0A0B0D : 0xFFFFFFFF;
+        double rl = srgbToLinear(Color.red(bgColor));
+        double gl = srgbToLinear(Color.green(bgColor));
+        double bl = srgbToLinear(Color.blue(bgColor));
+        double relLum = 0.2126 * rl + 0.7152 * gl + 0.0722 * bl;
+        return relLum > 0.179 ? 0xFF0A0B0D : 0xFFFFFFFF;
+    }
+
+    static android.view.ViewOutlineProvider roundOutline(final float radiusPx) {
+        return new android.view.ViewOutlineProvider() {
+            @Override
+            public void getOutline(android.view.View view, android.graphics.Outline outline) {
+                int w = view.getWidth();
+                int h = view.getHeight();
+                if (w > 0 && h > 0) {
+                    float r = Math.min(radiusPx, Math.min(w, h) * 0.5f);
+                    outline.setRoundRect(0, 0, w, h, r);
+                }
+            }
+        };
     }
 
     static int withAlpha(int color, int alpha) {

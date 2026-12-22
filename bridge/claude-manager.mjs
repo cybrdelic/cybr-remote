@@ -7,12 +7,14 @@ import {
   ClaudeImagePool,
   claudeRichItems,
   detectClaudeExternalActivity,
+  extractClaudeFullStepDetail,
   extractClaudeMainChainFromJsonl,
   mapClaudeToolUse,
   resolveClaudeSessionJsonlPath,
   safeMarkdown,
 } from "./claude-rich-history.mjs";
 import { readLogFileTail } from "./conversation-tools.mjs";
+import { recordTurnCost } from "./credit-ledger.mjs";
 import { readLocalClaudeModelCatalogue } from "./provider-models.mjs";
 import { claudeUsage, writeUsageCapture } from "./provider-usage.mjs";
 import { normalizeApprovalMode } from "./provider-settings.mjs";
@@ -157,14 +159,47 @@ export class ClaudeManager {
     this.liveByRawId = new Map();
     this.externalStateByRawId = new Map();
     this.usageByRawId = new Map();
+    this.subagentsByRawId = new Map();
+    this.subagentDirPeekByRawId = new Map();
     this.sdkRateLimits = new Map();
     this.taskLogFilesByConvId = new Map();
     this.jsonlPathByRawId = new Map();
+    this.jsonlChainCache = new Map();
+    this.richBaseCache = new Map();
     this.transcriptCache = new Map();
+    this.subagentPreviewCache = new Map();
     this.listCache = new Map();
     this.lastRateObservedAt = 0;
     this.lastUserDefaults = { model: "", effort: "" };
     this.cachedSupportedCommands = [];
+  }
+
+  closeAll() {
+    for (const live of this.liveByRawId.values()) {
+      if (live._idleTimer) {
+        clearTimeout(live._idleTimer);
+        live._idleTimer = null;
+      }
+      try { live.promptQueue?.close(); } catch {}
+      try { live.abortController?.abort(); } catch {}
+      try { live.query?.close(); } catch {}
+    }
+  }
+
+  #touchIdleTimer(live) {
+    if (!live) return;
+    if (live._idleTimer) {
+      clearTimeout(live._idleTimer);
+      live._idleTimer = null;
+    }
+    if (!live.query || live.running || (live.pendingPermissions?.size || 0) > 0) return;
+    live._idleTimer = setTimeout(() => {
+      if (!live.query || live.running || (live.pendingPermissions?.size || 0) > 0) return;
+      try { live.promptQueue?.close(); } catch {}
+      try { live.query?.close(); } catch {}
+      live._idleTimer = null;
+    }, 15 * 60 * 1000);
+    live._idleTimer.unref?.();
   }
 
   invalidateTranscript(rawId = "") {
@@ -217,7 +252,7 @@ export class ClaudeManager {
     }
 
     const workDir = cwd && fs.existsSync(cwd) ? cwd : os.homedir();
-    const res = await readLocalClaudeModelCatalogue(this.executable, workDir, 8000);
+    const res = await readLocalClaudeModelCatalogue(this.executable, workDir, 22000);
     if (res.models?.length) {
       return await this.#annotateCatalogDefaults(res.models, res.status);
     }
@@ -242,11 +277,12 @@ export class ClaudeManager {
     const hasExactDefault = Boolean(usableDefModel && models.some((m) => m.id === usableDefModel));
     const preferredFallback = models.some((m) => m.id === "opus") ? "opus" : "default";
     const overageOk = this.#isOverageAllowed();
+    const opusLabel = models.find((m) => m.id === "opus")?.label || "Opus";
     const annotated = models.map((m) => {
       const isFableModel = m.id === "fable" || m.id.toLowerCase().includes("fable");
       let desc = m.description || "";
       if (isFableModel && !overageOk) {
-        desc = "Requires extra Claude usage credits · Opus 5.5 works on Pro";
+        desc = `Requires extra Claude usage credits · ${opusLabel} works on Pro`;
       }
       return {
         ...m,
@@ -301,11 +337,46 @@ export class ClaudeManager {
     const jsonlPath = this.#getJsonlPath(rawId, cwd);
     if (!jsonlPath) return rawMsgs;
     try {
+      const st = fs.statSync(jsonlPath);
+      const statSig = `${Math.round(st.mtimeMs)}:${st.size}`;
+      const hit = this.jsonlChainCache.get(jsonlPath);
+      if (hit && hit.statSig === statSig) {
+        return hit.chain.length > rawMsgs.length ? hit.chain : rawMsgs;
+      }
       const text = fs.readFileSync(jsonlPath, "utf8");
       const chain = extractClaudeMainChainFromJsonl(text);
+      if (this.jsonlChainCache.size >= 32) {
+        const oldest = this.jsonlChainCache.keys().next().value;
+        if (oldest !== undefined) this.jsonlChainCache.delete(oldest);
+      }
+      this.jsonlChainCache.set(jsonlPath, { statSig, size: st.size, chain });
       if (chain.length > rawMsgs.length) return chain;
     } catch {}
     return rawMsgs;
+  }
+
+  async #resolveCompleteMessagesAsync(rawId, sdkMessages = [], cwd = "") {
+    const rawMsgs = Array.isArray(sdkMessages) ? sdkMessages : [];
+    const jsonlPath = this.#getJsonlPath(rawId, cwd);
+    if (!jsonlPath) return { msgs: rawMsgs, statSig: "" };
+    try {
+      const st = await fsp.stat(jsonlPath);
+      const statSig = `${Math.round(st.mtimeMs)}:${st.size}`;
+      const hit = this.jsonlChainCache.get(jsonlPath);
+      if (hit && hit.statSig === statSig) {
+        return { msgs: hit.chain.length > rawMsgs.length ? hit.chain : rawMsgs, statSig };
+      }
+      const text = await fsp.readFile(jsonlPath, "utf8");
+      const chain = extractClaudeMainChainFromJsonl(text);
+      if (this.jsonlChainCache.size >= 32) {
+        const oldest = this.jsonlChainCache.keys().next().value;
+        if (oldest !== undefined) this.jsonlChainCache.delete(oldest);
+      }
+      this.jsonlChainCache.set(jsonlPath, { statSig, size: st.size, chain });
+      return { msgs: chain.length > rawMsgs.length ? chain : rawMsgs, statSig };
+    } catch {
+      return { msgs: rawMsgs, statSig: "" };
+    }
   }
 
   async #loadTailEntriesForActivity(rawId, cwd = "") {
@@ -425,6 +496,10 @@ export class ClaudeManager {
         promptQueue: null,
         abortController: null,
         liveUserPrompt: "",
+        liveUserSentAtMs: 0,
+        liveUserHasImages: false,
+        lastPromptPushedAt: 0,
+        _idleTimer: null,
         liveAssistant: null,
         updateTime: new Date().toISOString(),
       };
@@ -478,17 +553,19 @@ export class ClaudeManager {
     const hasPendingQuestion = live
       ? Array.from(live.pendingPermissions.values()).some((p) => p.kind === "question")
       : false;
+    const isWaiting = hasPendingQuestion || hasPendingPerm;
     const ext = !live?.query ? this.externalStateByRawId.get(rawId) : null;
     const diskMs = Number(info.lastModified || 0);
     const extWindowMs = ext?.openToolCount > 0 ? 900_000 : 25_000;
-    const extFresh = Boolean(ext?.working && !live?.stoppedMidTurn && (Date.now() - Math.max(ext.checkedAt || 0, diskMs)) < extWindowMs);
-    const isRunning = live?.query ? Boolean(live.running) : (Boolean(live?.running) || extFresh);
+    const extFresh = Boolean(ext?.working && !live?.stoppedMidTurn && diskMs > 0 && (Date.now() - diskMs) < extWindowMs);
+    const rawRunning = live?.query ? Boolean(live.running) : (Boolean(live?.running) || extFresh);
+    const isRunning = !isWaiting && rawRunning;
     const activeSinceMs = isRunning
       ? Number((live?.activeStartedMs || 0) || (extFresh ? ext.startedMs : 0) || diskMs || 0)
       : 0;
     const focusText = live?.currentFocus || (extFresh ? ext.focus : "") || (isRunning ? "Working in Claude…" : "");
-    const extStopped = Boolean(!live?.query && !isRunning && ext?.endedMidTurn);
-    const effectiveStopped = !hasPendingQuestion && !hasPendingPerm && !isRunning
+    const extStopped = Boolean(!live?.query && !rawRunning && ext?.endedMidTurn);
+    const effectiveStopped = !isWaiting && !isRunning
       && Boolean(live?.stoppedMidTurn || extStopped);
     const effectiveStopReason = live?.stopReason || (extStopped ? (ext?.stopReason || "") : "");
 
@@ -522,6 +599,60 @@ export class ClaudeManager {
     const diskUpdate = toIsoFromMs(info.lastModified) || createTime;
     const updateTime = live?.updateTime && live.updateTime > diskUpdate ? live.updateTime : diskUpdate;
 
+    const parentConversationId = String(ann.parentConversationId || "").trim();
+    const spawnedBy = String(ann.spawnedBy || "").trim();
+    let quickSubs = this.subagentsByRawId.get(rawId) || [];
+    if (!quickSubs.length) {
+      const jsonlPath = this.#getJsonlPath(rawId, cwd);
+      if (jsonlPath) {
+        const subDir = path.join(path.dirname(jsonlPath), rawId, "subagents");
+        try {
+          if (fs.existsSync(subDir)) {
+            const dst = fs.statSync(subDir);
+            const sig = `${Math.round(dst.mtimeMs)}`;
+            const cachedPeek = this.subagentDirPeekByRawId.get(rawId);
+            if (cachedPeek && cachedPeek.sig === sig && (Date.now() - cachedPeek.at) < 30_000) {
+              quickSubs = cachedPeek.rows;
+            } else {
+              const files = fs.readdirSync(subDir)
+                .filter((f) => f.endsWith(".jsonl") && !f.startsWith("."))
+                .slice(-12);
+              const nowMs = Date.now();
+              quickSubs = files.map((f) => {
+                const agentId = f.replace(/^agent-/, "").replace(/\.jsonl$/, "");
+                let isLiveSub = false;
+                let subUpd = updateTime;
+                try {
+                  const fst = fs.statSync(path.join(subDir, f));
+                  subUpd = new Date(fst.mtimeMs).toISOString();
+                  if ((nowMs - fst.mtimeMs) < 25_000) isLiveSub = true;
+                } catch {}
+                return {
+                  id: `${convId}:agent:${agentId}`,
+                  role: `Agent ${agentId.slice(0, 8)}`,
+                  typeName: "claude",
+                  model: "",
+                  provider: "claude",
+                  promptPreview: "",
+                  replySnippet: "",
+                  activeTool: "",
+                  startedMs: 0,
+                  durationSec: 0,
+                  status: isLiveSub ? "Working" : "Completed",
+                  derivedState: isLiveSub ? "running" : "idle",
+                  focus: "",
+                  stepCount: 0,
+                  updateTime: subUpd,
+                };
+              });
+              this.subagentDirPeekByRawId.set(rawId, { sig, at: nowMs, rows: quickSubs });
+            }
+          }
+        } catch {}
+      }
+    }
+    const liveSubCount = quickSubs.filter((s) => s.derivedState === "running").length;
+
     return {
       id: convId,
       rawId,
@@ -534,6 +665,8 @@ export class ClaudeManager {
         cwd,
         branch: info.gitBranch || "",
         createTime,
+        ...(parentConversationId && parentConversationId !== convId ? { parentConversationId } : {}),
+        ...(spawnedBy ? { spawnedBy } : {}),
       },
       annotations: {
         title,
@@ -587,6 +720,7 @@ export class ClaudeManager {
         stopReason: effectiveStopReason,
         hasCompletedTurn: Boolean(info.firstPrompt || info.summary),
         lastDurationSec: 0,
+        ...(quickSubs.length ? { subagents: quickSubs, subagentCount: quickSubs.length, liveSubagentCount: liveSubCount } : {}),
       },
     };
   }
@@ -607,8 +741,10 @@ export class ClaudeManager {
     });
     const rows = [];
     const recentToCheck = [];
+    const seenRawIds = new Set();
     for (const info of Array.isArray(list) ? list : []) {
       if (!info?.sessionId) continue;
+      seenRawIds.add(info.sessionId);
       this.registerSessionMeta(info);
       const convId = claudeConvId(info.sessionId);
       const ann = this.annotations?.get(convId) || {};
@@ -627,6 +763,23 @@ export class ClaudeManager {
         }
       }
       rows.push({ info, isArch });
+    }
+    // Include brand-new in-memory sessions before Claude CLI flushes their JSONL to disk
+    if (!archived && offset === 0) {
+      for (const [rawId, live] of this.liveByRawId.entries()) {
+        if (seenRawIds.has(rawId)) continue;
+        const ann = this.annotations?.get(live.convId) || {};
+        if (ann.archived) continue;
+        const meta = this.metaByRawId.get(rawId) || {
+          sessionId: rawId,
+          summary: live.liveUserPrompt || "New Claude session",
+          firstPrompt: live.liveUserPrompt || "",
+          cwd: live.cwd || "",
+          createdAt: live.activeStartedMs || now,
+          lastModified: now,
+        };
+        rows.unshift({ info: meta, isArch: false });
+      }
     }
     if (recentToCheck.length) {
       await Promise.allSettled(recentToCheck.slice(0, 20).map(async (info) => {
@@ -663,7 +816,7 @@ export class ClaudeManager {
     }
     if (!liveExisting?.running && !(liveExisting?.pendingPermissions?.size > 0) && statSig) {
       const hit = this.transcriptCache.get(tCacheKey);
-      if (hit && !hit.isWorking && hit.statSig === statSig && hit.annSig === annSig && (Date.now() - hit.at) < 30_000) {
+      if (hit && !hit.isWorking && hit.statSig === statSig && hit.annSig === annSig && (Date.now() - hit.at) < 300_000) {
         this.transcriptCache.delete(tCacheKey);
         this.transcriptCache.set(tCacheKey, hit);
         return { ...hit.payload };
@@ -671,9 +824,13 @@ export class ClaudeManager {
     }
 
     const sdk = await this.loadSdk();
-    const [info, allMessages, subagentIds] = await Promise.all([
+    const hasLocalJsonl = Boolean(jsonlPath && statSig);
+    const [info, directResolved, allMessagesSdk, subagentIds] = await Promise.all([
       sdk.getSessionInfo(rawId).catch(() => this.metaByRawId.get(rawId) || { sessionId: rawId }),
-      sdk.getSessionMessages(rawId, { includeSystemMessages: false }),
+      hasLocalJsonl ? this.#resolveCompleteMessagesAsync(rawId, [], this.metaByRawId.get(rawId)?.cwd || liveExisting?.cwd || "") : Promise.resolve(null),
+      !hasLocalJsonl && typeof sdk.getSessionMessages === "function"
+        ? sdk.getSessionMessages(rawId, { includeSystemMessages: false }).catch(() => [])
+        : Promise.resolve([]),
       typeof sdk.listSubagents === "function" ? sdk.listSubagents(rawId).catch(() => []) : Promise.resolve([]),
     ]);
 
@@ -681,7 +838,16 @@ export class ClaudeManager {
     this.registerSessionMeta(sessInfo);
     const live = this.liveByRawId.get(rawId);
 
-    const msgs = this.#resolveCompleteMessages(rawId, allMessages);
+    let resolved = directResolved;
+    if (!resolved || !resolved.msgs?.length) {
+      let fallbackSdk = allMessagesSdk;
+      if (hasLocalJsonl && (!fallbackSdk || !fallbackSdk.length) && typeof sdk.getSessionMessages === "function") {
+        fallbackSdk = await sdk.getSessionMessages(rawId, { includeSystemMessages: false }).catch(() => []);
+      }
+      resolved = await this.#resolveCompleteMessagesAsync(rawId, fallbackSdk, sessInfo.cwd || live?.cwd || "");
+    }
+    const msgs = resolved.msgs;
+    const effectiveStatSig = resolved.statSig || statSig;
     const nowMs = Date.now();
     const diskMtime = Number(sessInfo.lastModified || 0);
     const ext = !live?.query ? detectClaudeExternalActivity(msgs.slice(-120), diskMtime, nowMs) : null;
@@ -694,17 +860,32 @@ export class ClaudeManager {
     }
     const transcriptRunning = Boolean(live?.running || (ext?.working && !live?.stoppedMidTurn));
 
-    const fullRich = claudeRichItems(msgs, convId, this.#imagePool, {
-      isRunning: transcriptRunning,
-      cwd: sessInfo.cwd || live?.cwd || "",
-    });
+    const richCacheKey = `${convId}:${effectiveStatSig}:${transcriptRunning ? 1 : 0}`;
+    let fullRich = effectiveStatSig ? this.richBaseCache.get(richCacheKey) : null;
+    if (!fullRich) {
+      fullRich = claudeRichItems(msgs, convId, this.#imagePool, {
+        isRunning: transcriptRunning,
+        cwd: sessInfo.cwd || live?.cwd || "",
+      });
+      if (effectiveStatSig) {
+        if (this.richBaseCache.size >= 32) {
+          const oldest = this.richBaseCache.keys().next().value;
+          if (oldest !== undefined) this.richBaseCache.delete(oldest);
+        }
+        this.richBaseCache.set(richCacheKey, fullRich);
+      }
+    }
     const allRichItems = Array.isArray(fullRich.items) ? fullRich.items : [];
     const endIdx = cursor && /^\d+$/.test(cursor) ? Math.min(allRichItems.length, Number(cursor)) : allRichItems.length;
     const startIdx = Math.max(0, endIdx - pageLimit);
     const nextCursor = startIdx > 0 ? String(startIdx) : "";
     const rich = {
       ...fullRich,
-      items: allRichItems.slice(startIdx, endIdx).map((it, i) => ({ ...it, stepIndex: startIdx + i })),
+      items: allRichItems.slice(startIdx, endIdx).map((it, i) => ({
+        ...it,
+        ...(it.activity ? { activity: { ...it.activity, steps: (it.activity.steps || []).map((s) => ({ ...s })), events: [...(it.activity.events || [])], thoughts: [...(it.activity.thoughts || [])] } } : {}),
+        stepIndex: startIdx + i,
+      })),
     };
     if (rich.usageSummary?.contextUsedTokens > 0 || rich.usageSummary?.activeModel !== "claude") {
       this.usageByRawId.set(rawId, rich.usageSummary);
@@ -739,14 +920,23 @@ export class ClaudeManager {
 
     // If a live SDK turn is currently streaming and not yet written/flushed in this page, overlay it
     if (!cursor && live?.running) {
-      if (live.liveUserPrompt) {
+      const displayPrompt = live.liveUserPrompt || (live.liveUserHasImages ? "[Attached image]" : "");
+      if (displayPrompt) {
         const lastUser = [...items].reverse().find((x) => x.kind === "user");
-        if (!lastUser || lastUser.text.trim() !== live.liveUserPrompt.trim()) {
+        const lastUserMs = lastUser?.timestamp ? (Date.parse(lastUser.timestamp) || 0) : 0;
+        const alreadyFlushed = Boolean(
+          lastUser
+          && (
+            (live.liveUserSentAtMs > 0 && lastUserMs >= live.liveUserSentAtMs - 2500)
+            || (!live.liveUserSentAtMs && lastUser.text.trim() === displayPrompt.trim())
+          ),
+        );
+        if (!alreadyFlushed) {
           items.push({
             kind: "user",
             timestamp: live.updateTime,
             model: "",
-            text: live.liveUserPrompt,
+            text: displayPrompt,
             isLive: false,
             wasStopped: false,
             activity: null,
@@ -767,14 +957,18 @@ export class ClaudeManager {
             lastItem.activity = { durationSec: 1, exploredCount: 0, thoughts: [], steps: [] };
           }
           const diskSteps = Array.isArray(lastItem.activity.steps) ? lastItem.activity.steps : [];
+          const diskEvents = Array.isArray(lastItem.activity.events) ? [...lastItem.activity.events] : [];
           const diskStepIds = new Set(diskSteps.map((s) => s.name).filter(Boolean));
           for (const ls of cleanLiveSteps) {
             if (ls.name && diskStepIds.has(ls.name)) continue;
             if (!ls.name && cleanLiveSteps.length <= diskSteps.length) continue;
+            const newIdx = diskSteps.length;
             diskSteps.push(ls);
+            diskEvents.push({ type: "step", stepIndex: newIdx, ts: live.updateTime });
             if (ls.name) diskStepIds.add(ls.name);
           }
           lastItem.activity.steps = diskSteps;
+          lastItem.activity.events = diskEvents;
           lastItem.activity.exploredCount = diskSteps.filter((s) => s.isReadOnly).length;
           lastItem.activity.durationSec = Math.max(
             Number(lastItem.activity.durationSec || 0),
@@ -782,11 +976,18 @@ export class ClaudeManager {
           );
           if ((!lastItem.activity.thoughts || !lastItem.activity.thoughts.length) && la.thinking) {
             lastItem.activity.thoughts = [la.thinking];
+            lastItem.activity.events.unshift({ type: "thought", text: la.thinking, ts: live.updateTime });
           }
           if ((!lastItem.text || la.text.length > lastItem.text.length + 12) && la.text) {
             lastItem.text = la.text;
           }
         } else {
+          const liveEvents = Array.isArray(la.events) && la.events.length
+            ? [...la.events]
+            : [
+                ...(la.thinking ? [{ type: "thought", text: la.thinking, ts: live.updateTime }] : []),
+                ...cleanLiveSteps.map((_, idx) => ({ type: "step", stepIndex: idx, ts: live.updateTime })),
+              ];
           items.push({
             kind: "assistant",
             timestamp: live.updateTime,
@@ -799,6 +1000,7 @@ export class ClaudeManager {
               exploredCount: cleanLiveSteps.filter((s) => s.isReadOnly).length,
               thoughts: la.thinking ? [la.thinking] : [],
               steps: cleanLiveSteps,
+              events: liveEvents,
             },
             filesChanged: [],
             artifacts: [],
@@ -810,18 +1012,130 @@ export class ClaudeManager {
 
     items.forEach((it, idx) => { it.stepIndex = startIdx + idx; });
 
+    // Collect Agent/Task step metadata so SubagentItems get human roles, types, models & task briefs
+    const stepMetaByRawAgentId = new Map();
+    const allSubagentSteps = [];
+    for (const it of items) {
+      for (const st of it.activity?.steps || []) {
+        if (st.kind === "subagent" && st.agentAction === "spawn") {
+          allSubagentSteps.push(st);
+          if (st.subagentConvId) stepMetaByRawAgentId.set(String(st.subagentConvId), st);
+        }
+      }
+    }
+
     const subagents = Array.isArray(subagentIds)
-      ? subagentIds.slice(0, 30).map((agentId) => ({
-          id: `${convId}:agent:${agentId}`,
-          rawAgentId: agentId,
-          role: `Agent ${agentId.slice(0, 8)}`,
-          status: "Completed",
-          derivedState: "idle",
-          focus: "",
-          stepCount: 0,
-          updateTime: toIsoFromMs(sessInfo.lastModified),
-        }))
+      ? subagentIds.slice(0, 30).map((agentId, idx) => {
+          const stMeta = stepMetaByRawAgentId.get(String(agentId)) || allSubagentSteps[idx] || null;
+          const isStepRunning = stMeta?.status === "RUNNING";
+          return {
+            id: `${convId}:agent:${agentId}`,
+            rawAgentId: agentId,
+            role: stMeta?.agentRole || `Agent ${agentId.slice(0, 8)}`,
+            typeName: stMeta?.agentType || "claude",
+            model: stMeta?.agentModel || "",
+            provider: "claude",
+            promptPreview: stMeta?.agentPrompt || "",
+            replySnippet: "",
+            activeTool: "",
+            startedMs: Number(stMeta?.startedMs || 0),
+            durationSec: Number(stMeta?.durationSec || 0),
+            status: isStepRunning ? "Working" : "Completed",
+            derivedState: isStepRunning ? "running" : "idle",
+            focus: stMeta?.summary || "",
+            recentSteps: [],
+            stepCount: 0,
+            updateTime: toIsoFromMs(sessInfo.lastModified),
+          };
+        })
       : [];
+    // Populate inline trace preview for up to 5 latest subagents and link Agent tool calls (stat-cached)
+    if (subagents.length > 0 && typeof sdk.getSubagentMessages === "function") {
+      const subDir = jsonlPath ? path.join(path.dirname(jsonlPath), rawId, "subagents") : "";
+      await Promise.allSettled(subagents.slice(-5).map(async (sub) => {
+        try {
+          let subStatSig = "";
+          if (subDir) {
+            try {
+              const sf = path.join(subDir, `agent-${sub.rawAgentId}.jsonl`);
+              const sst = fs.statSync(sf);
+              subStatSig = `${Math.round(sst.mtimeMs)}:${sst.size}`;
+            } catch {}
+          }
+          const subCacheKey = `${rawId}:${sub.rawAgentId}`;
+          const cachedSub = this.subagentPreviewCache.get(subCacheKey);
+          const subCacheTtl = sub.derivedState === "running" ? 5_000 : 300_000;
+          if (cachedSub && ((subStatSig && cachedSub.statSig === subStatSig) || (!subStatSig && !transcriptRunning)) && (Date.now() - cachedSub.at) < subCacheTtl) {
+            sub.stepCount = cachedSub.stepCount;
+            sub.recentSteps = [...cachedSub.recentSteps];
+            if (cachedSub.replySnippet) sub.replySnippet = cachedSub.replySnippet;
+            if (cachedSub.activeTool) sub.activeTool = cachedSub.activeTool;
+            if (cachedSub.model && !sub.model) sub.model = cachedSub.model;
+            if (cachedSub.focus) sub.focus = cachedSub.focus;
+            return;
+          }
+          const sMsgs = await sdk.getSubagentMessages(rawId, sub.rawAgentId);
+          if (!Array.isArray(sMsgs) || !sMsgs.length) return;
+          const sRich = claudeRichItems(sMsgs.slice(-40), sub.id, this.#imagePool, { includeSidechain: true });
+          const allSubSteps = [];
+          let lastReply = "";
+          let activeTool = "";
+          for (const it of sRich.items || []) {
+            if (it.kind === "assistant" && it.text) lastReply = clip(it.text.replace(/\s+/g, " "), 180);
+            for (const st of it.activity?.steps || []) {
+              const stepText = `${st.label}${st.summary ? " " + st.summary : ""}`.trim();
+              allSubSteps.push(stepText);
+              if (st.status === "RUNNING") activeTool = stepText;
+            }
+          }
+          sub.stepCount = allSubSteps.length || (sRich.items?.length || 0);
+          sub.recentSteps = allSubSteps.slice(-4);
+          if (lastReply) sub.replySnippet = lastReply;
+          if (activeTool) sub.activeTool = activeTool;
+          const modelVal = sRich.usageSummary?.activeModel && sRich.usageSummary.activeModel !== "claude" ? sRich.usageSummary.activeModel : "";
+          if (modelVal && !sub.model) sub.model = modelVal;
+          if (allSubSteps.length) sub.focus = activeTool || allSubSteps[allSubSteps.length - 1];
+          if (this.subagentPreviewCache.size >= 64) {
+            const oldest = this.subagentPreviewCache.keys().next().value;
+            if (oldest !== undefined) this.subagentPreviewCache.delete(oldest);
+          }
+          this.subagentPreviewCache.set(subCacheKey, {
+            at: Date.now(),
+            statSig: subStatSig,
+            stepCount: sub.stepCount,
+            recentSteps: sub.recentSteps,
+            replySnippet: sub.replySnippet,
+            activeTool: sub.activeTool,
+            model: modelVal,
+            focus: sub.focus,
+          });
+        } catch {}
+      }));
+    }
+    const subByRaw = new Map(subagents.map((s) => [s.rawAgentId, s]));
+    let fallbackSubIdx = 0;
+    for (const it of items) {
+      for (const st of it.activity?.steps || []) {
+        if (st.kind === "subagent") {
+          let linkedSub = null;
+          if (st.subagentConvId && subByRaw.has(st.subagentConvId)) {
+            linkedSub = subByRaw.get(st.subagentConvId);
+            st.subagentConvId = linkedSub.id;
+          } else if (!st.subagentConvId && st.agentAction === "spawn" && fallbackSubIdx < subagents.length) {
+            linkedSub = subagents[fallbackSubIdx++];
+            st.subagentConvId = linkedSub.id;
+          }
+          if (linkedSub) {
+            if (linkedSub.model && !st.agentModel) st.agentModel = linkedSub.model;
+            if (linkedSub.replySnippet && !st.lastOutputLine) st.lastOutputLine = linkedSub.replySnippet;
+            if (st.status === "RUNNING" && linkedSub.derivedState !== "running") {
+              linkedSub.derivedState = "running";
+              linkedSub.status = "Working";
+            }
+          }
+        }
+      }
+    }
 
     const conv = this.serializeConversation(sessInfo);
     const activeModel = conv.telemetry.activeModel;
@@ -857,6 +1171,25 @@ export class ClaudeManager {
     if (taskLogMap.size > 0) this.taskLogFilesByConvId.set(convId, taskLogMap);
     const backgroundTasks = rawBgTasks.map(({ outputFile: _of, ...rest }) => rest);
 
+    if (subagents.length > 0) {
+      this.subagentsByRawId.set(rawId, subagents.slice(-12).map((s) => ({
+        id: s.id,
+        role: s.role || "Claude Agent",
+        typeName: s.typeName || "claude",
+        model: s.model || "",
+        provider: "claude",
+        promptPreview: s.promptPreview || "",
+        replySnippet: s.replySnippet || "",
+        activeTool: s.activeTool || "",
+        startedMs: Number(s.startedMs || 0),
+        durationSec: Number(s.durationSec || 0),
+        status: s.status || "Completed",
+        derivedState: s.derivedState || "idle",
+        focus: s.focus || "",
+        stepCount: Number(s.stepCount || 0),
+        updateTime: s.updateTime || "",
+      })));
+    }
     const outPayload = {
       conversation: conv,
       items,
@@ -900,7 +1233,7 @@ export class ClaudeManager {
       hasMoreOlder: Boolean(nextCursor),
     };
     if (!outPayload.isWorking && !(live?.pendingPermissions?.size > 0) && statSig) {
-      if (this.transcriptCache.size >= 24) {
+      if (this.transcriptCache.size >= 48) {
         const oldest = this.transcriptCache.keys().next().value;
         this.transcriptCache.delete(oldest);
       }
@@ -1161,14 +1494,27 @@ export class ClaudeManager {
           if (msg.state === "running" || msg.state === "requires_action") {
             live.running = true;
             if (!live.activeStartedMs) live.activeStartedMs = Date.now();
+            this.#touchIdleTimer(live);
           } else if (msg.state === "idle") {
+            const justPushedPrompt = Boolean(
+              live.lastPromptPushedAt
+              && (Date.now() - live.lastPromptPushedAt) < 1500
+              && !live.liveAssistant?.text
+              && !(live.liveAssistant?.steps?.length),
+            );
+            if (justPushedPrompt) {
+              continue;
+            }
             const wasWorking = live.running;
             live.lastStepCount = live.liveAssistant?.steps?.length || live.lastStepCount || 0;
             live.running = false;
             live.activeStartedMs = 0;
             live.liveAssistant = null;
             live.liveUserPrompt = "";
+            live.liveUserSentAtMs = 0;
+            live.liveUserHasImages = false;
             live.currentFocus = "";
+            this.#touchIdleTimer(live);
             if (wasWorking) {
               this.#emitTurnCompleted(live, live.stoppedMidTurn ? "stopped" : "completed");
             }
@@ -1193,9 +1539,22 @@ export class ClaudeManager {
               live.liveAssistant.text += ev.delta.text;
               live.lastReplySnippet = clip(live.liveAssistant.text.replace(/\s+/g, " "), 140);
               live.currentFocus = "Writing response…";
+              this.onEvent?.({
+                type: "transcript_delta",
+                convId: live.convId,
+                kind: "text",
+                delta: ev.delta.text,
+                totalLen: live.liveAssistant.text.length,
+              });
             } else if (ev.delta.type === "thinking_delta" && ev.delta.thinking) {
               live.liveAssistant.thinking += ev.delta.thinking;
               live.currentFocus = "Thinking…";
+              this.onEvent?.({
+                type: "transcript_delta",
+                convId: live.convId,
+                kind: "thought",
+                delta: ev.delta.thinking,
+              });
             }
           } else if (ev.type === "content_block_start" && ev.content_block?.type === "tool_use") {
             const blockId = String(ev.content_block.id || "");
@@ -1282,12 +1641,47 @@ export class ClaudeManager {
           const editCount = Array.isArray(live.liveAssistant?.steps)
             ? live.liveAssistant.steps.filter((s) => s.kind === "edit").length : 0;
           live.lastTurnOutcome = { filesCount: editCount };
+          const meta = this.metaByRawId.get(live.rawId) || {};
+          const u = msg.usage && typeof msg.usage === "object" ? msg.usage : {};
+          const totalCostUsd = typeof msg.total_cost_usd === "number" && Number.isFinite(msg.total_cost_usd)
+            ? msg.total_cost_usd : null;
+          let modelCtxWin = 0;
+          let primaryModel = live.model || "";
+          if (msg.modelUsage && typeof msg.modelUsage === "object") {
+            for (const [mName, mu] of Object.entries(msg.modelUsage)) {
+              if (!primaryModel && mName) primaryModel = mName;
+              if (typeof mu?.contextWindow === "number" && mu.contextWindow > modelCtxWin) {
+                modelCtxWin = mu.contextWindow;
+              }
+            }
+          }
+          if (modelCtxWin > 0) {
+            const prevU = this.usageByRawId.get(live.rawId) || {};
+            this.usageByRawId.set(live.rawId, { ...prevU, contextLimitTokens: modelCtxWin });
+          }
+          if (totalCostUsd !== null || Number(u.input_tokens || 0) > 0 || Number(u.output_tokens || 0) > 0) {
+            recordTurnCost({
+              provider: "claude",
+              convId: live.convId,
+              title: meta.customTitle || meta.summary || meta.firstPrompt || "Claude Code",
+              model: primaryModel || "claude",
+              inputTokens: Number(u.input_tokens || 0),
+              outputTokens: Number(u.output_tokens || 0),
+              cacheReadTokens: Number(u.cache_read_input_tokens || 0),
+              cacheCreationTokens: Number(u.cache_creation_input_tokens || 0),
+              costUsd: totalCostUsd,
+              exact: totalCostUsd !== null,
+            });
+          }
           live.running = false;
           live.activeStartedMs = 0;
           live.liveAssistant = null;
           live.liveUserPrompt = "";
+          live.liveUserSentAtMs = 0;
+          live.liveUserHasImages = false;
           live.currentFocus = "";
           live.pendingPermissions.clear();
+          this.#touchIdleTimer(live);
           const isErr = Boolean(msg.is_error || msg.subtype?.startsWith("error"));
           if (isErr) {
             live.stoppedMidTurn = true;
@@ -1301,14 +1695,23 @@ export class ClaudeManager {
       live.stopReason = e?.message || "Claude stream ended";
     } finally {
       if (live.query === q) {
+        if (live._idleTimer) {
+          clearTimeout(live._idleTimer);
+          live._idleTimer = null;
+        }
         const wasRunning = Boolean(live.running);
         live.query = null;
         live.promptQueue = null;
         live.running = false;
         live.activeStartedMs = 0;
         live.liveAssistant = null;
+        live.liveUserPrompt = "";
+        live.liveUserSentAtMs = 0;
+        live.liveUserHasImages = false;
         live.currentFocus = "";
         live.pendingPermissions.clear();
+        this.invalidateTranscript(live.rawId);
+        this.listCache.clear();
         if (wasRunning) {
           this.#emitTurnCompleted(live, "stopped");
         }
@@ -1319,6 +1722,8 @@ export class ClaudeManager {
   #emitTurnCompleted(live, status = "completed") {
     if (!live || live._turnCompletedEmitted) return;
     live._turnCompletedEmitted = true;
+    this.invalidateTranscript(live.rawId);
+    this.listCache.clear();
     const meta = this.metaByRawId.get(live.rawId) || {};
     const outcome = live.lastTurnOutcome || {};
     const summary = status === "stopped"
@@ -1446,17 +1851,27 @@ export class ClaudeManager {
     if (!blocks.length) throw new Error("Empty Claude message");
 
     const content = blocks.length === 1 && blocks[0].type === "text" ? blocks[0].text : blocks;
+    const wasAlreadyRunning = Boolean(live.running);
+    const nowMs = Date.now();
     live.running = true;
-    live.activeStartedMs = Date.now();
-    live.lastStepCount = 0;
-    live.lastTool = "";
+    if (!live.activeStartedMs) live.activeStartedMs = nowMs;
+    if (!wasAlreadyRunning) {
+      live.lastStepCount = 0;
+      live.lastTool = "";
+      live.liveAssistant = this.#newLiveAssistantState(nowMs);
+    } else if (!live.liveAssistant) {
+      live.liveAssistant = this.#newLiveAssistantState(nowMs);
+    }
     live._turnCompletedEmitted = false;
     live.stoppedMidTurn = false;
     live.stopReason = "";
     live.liveUserPrompt = String(text || "");
-    live.liveAssistant = this.#newLiveAssistantState();
-    live.currentFocus = "Thinking…";
-    live.updateTime = new Date().toISOString();
+    live.liveUserSentAtMs = nowMs;
+    live.liveUserHasImages = blocks.some((b) => b?.type === "image");
+    live.lastPromptPushedAt = nowMs;
+    live.currentFocus = wasAlreadyRunning ? (live.currentFocus || "Thinking…") : "Thinking…";
+    live.updateTime = new Date(nowMs).toISOString();
+    this.#touchIdleTimer(live);
     this.externalStateByRawId.delete(rawId);
 
     live.promptQueue.push({
@@ -1492,6 +1907,10 @@ export class ClaudeManager {
     live.stopReason = "Stopped by user";
     live.currentFocus = "";
     live.liveAssistant = null;
+    live.liveUserPrompt = "";
+    live.liveUserSentAtMs = 0;
+    live.liveUserHasImages = false;
+    this.#touchIdleTimer(live);
     this.externalStateByRawId.delete(rawId);
     this.#emitProgressEvents(live, true);
     return { ok: true };
@@ -1624,6 +2043,10 @@ export class ClaudeManager {
     if (!rawId) throw Object.assign(new Error("Claude conversation not found"), { statusCode: 404 });
     const live = this.liveByRawId.get(rawId);
     if (live) {
+      if (live._idleTimer) {
+        clearTimeout(live._idleTimer);
+        live._idleTimer = null;
+      }
       try { live.promptQueue?.close(); } catch {}
       try { live.abortController?.abort(); } catch {}
       try { live.query?.close(); } catch {}
@@ -1736,6 +2159,15 @@ export class ClaudeManager {
       filesChanged: rich.filesChanged,
       artifacts: rich.artifacts,
     };
+  }
+
+  async getFullStepDetail(convId, stepId) {
+    const rawId = await this.resolveRawId(convId);
+    if (!rawId) return null;
+    const sdk = await this.loadSdk();
+    const allMessages = await sdk.getSessionMessages(rawId, { includeSystemMessages: false }).catch(() => []);
+    const msgs = this.#resolveCompleteMessages(rawId, allMessages);
+    return extractClaudeFullStepDetail(msgs, stepId);
   }
 
   async getSupportedCommands(convId) {

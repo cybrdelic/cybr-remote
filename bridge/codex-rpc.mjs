@@ -1,31 +1,55 @@
 import { spawn } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
 
 /**
  * Reusable newline-delimited Buffer/String frame reader with bounded buffer checks.
  */
 export function createJsonlLineAccumulator({ maxLineBytes = 32 * 1024 * 1024, onLine, onOversize } = {}) {
   let pending = "";
+  let droppingOversize = false;
+  let decoder = new StringDecoder("utf8");
   return {
     push(chunk) {
-      const str = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      const str = typeof chunk === "string" ? chunk : decoder.write(chunk);
       if (!str) return;
-      if (pending.length + str.length > maxLineBytes) {
-        const prefix = pending + str.slice(0, 512);
-        pending = "";
-        if (typeof onOversize === "function") onOversize(prefix);
-        return;
+      let offset = 0;
+      if (droppingOversize) {
+        const nl = str.indexOf("\n");
+        if (nl === -1) return;
+        droppingOversize = false;
+        offset = nl + 1;
       }
-      pending += str;
-      let nl = pending.indexOf("\n");
-      while (nl !== -1) {
-        const line = pending.slice(0, nl).trim();
-        pending = pending.slice(nl + 1);
+      while (offset < str.length) {
+        const nl = str.indexOf("\n", offset);
+        if (nl === -1) {
+          const tail = str.slice(offset);
+          if (Buffer.byteLength(pending, "utf8") + Buffer.byteLength(tail, "utf8") > maxLineBytes) {
+            const prefix = (pending + tail).slice(0, 512);
+            pending = "";
+            droppingOversize = true;
+            if (typeof onOversize === "function") onOversize(prefix);
+            return;
+          }
+          pending += tail;
+          return;
+        }
+        const seg = str.slice(offset, nl);
+        offset = nl + 1;
+        if (Buffer.byteLength(pending, "utf8") + Buffer.byteLength(seg, "utf8") > maxLineBytes) {
+          const prefix = (pending + seg).slice(0, 512);
+          pending = "";
+          if (typeof onOversize === "function") onOversize(prefix);
+          continue;
+        }
+        const line = (pending + seg).trim();
+        pending = "";
         if (line && typeof onLine === "function") onLine(line);
-        nl = pending.indexOf("\n");
       }
     },
     reset() {
       pending = "";
+      droppingOversize = false;
+      decoder = new StringDecoder("utf8");
     },
   };
 }
@@ -49,6 +73,7 @@ export function runOneShotJsonRpc({
   let finished = false;
   let total = 0;
   let buffer = "";
+  let decoder = new StringDecoder("utf8");
   let timer = null;
 
   const stop = () => {
@@ -96,7 +121,7 @@ export function runOneShotJsonRpc({
       if (typeof onProcessError === "function") onProcessError(Object.assign(new Error("RPC response exceeds limit"), { code: "OVERSIZE" }));
       return;
     }
-    buffer += typeof part === "string" ? part : part.toString("utf8");
+    buffer += typeof part === "string" ? part : decoder.write(part);
     let idx;
     while (!finished && (idx = buffer.indexOf("\n")) >= 0) {
       const line = buffer.slice(0, idx).trim();

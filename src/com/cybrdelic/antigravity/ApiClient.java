@@ -36,6 +36,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.zip.GZIPInputStream;
+import java.util.zip.GZIPOutputStream;
 
 /**
  * Pure HttpURLConnection client for the Antigravity PC Bridge with policy-driven LAN -> Tailscale
@@ -73,16 +74,22 @@ final class ApiClient {
     private final LruCache<String, Bitmap> bitmapCache;
     private final LruCache<String, Models.TranscriptPayload> transcriptCache = new LruCache<>(24);
     private final ConcurrentHashMap<String, String> transcriptEtags = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Object> diskReadLocks = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, String> listEtags = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Integer> bitmapEpochs = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, List<Models.ConversationItem>> listCache = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, JSONObject> feedSnapshots = new ConcurrentHashMap<>();
+    private volatile boolean activeFeedPartial;
+    boolean isActiveFeedPartial() { return activeFeedPartial; }
     private final File diskCacheDir;
-    private final ExecutorService diskCacheExec = Executors.newSingleThreadExecutor(r -> {
+    private static final ExecutorService DISK_CACHE_EXEC = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "cybr-disk-cache");
         t.setDaemon(true);
         return t;
     });
+    static final long MODEL_CATALOG_TTL_MS = 60_000L;
     private volatile List<Models.ProviderModelCatalog> cachedProviderCatalogs = null;
+    private volatile long cachedProviderCatalogsAtMs = 0L;
     private volatile Map<String, Models.ProviderSetting> cachedProviderSettings = null;
     private volatile List<ProviderLimits.BankedReset> lastGeminiBankedResets = Collections.emptyList();
     private volatile String lanUrl;
@@ -107,6 +114,7 @@ final class ApiClient {
             if (base != null) tmpCacheDir = new File(base, "cybr_snap_v1");
         } catch (Throwable ignored) {}
         this.diskCacheDir = tmpCacheDir;
+        loadPersistedTranscriptEtags();
         ConnectivityManager cm = null;
         try { cm = ctx.getSystemService(ConnectivityManager.class); } catch (Throwable ignored) {}
         this.connectivity = cm;
@@ -188,6 +196,29 @@ final class ApiClient {
         }
         return headers;
     }
+
+    Map<String, String> getAuthHeadersForUrl(String fullUrl) {
+        if (fullUrl == null || fullUrl.isEmpty() || !isOwnBridgeUrl(fullUrl)) {
+            return Collections.emptyMap();
+        }
+        return getAuthHeaders();
+    }
+
+    private static String encodePathSegment(String segment) throws Exception {
+        return URLEncoder.encode(segment != null ? segment : "", "UTF-8").replace("+", "%20");
+    }
+
+    private static String sanitizeHeaderAscii(String value, String fallback) {
+        if (value == null || value.isEmpty()) return fallback;
+        StringBuilder sb = new StringBuilder(value.length());
+        for (int i = 0; i < value.length(); i++) {
+            char ch = value.charAt(i);
+            if (ch >= 0x20 && ch <= 0x7E) sb.append(ch);
+            else sb.append('_');
+        }
+        String out = sb.toString().trim();
+        return out.isEmpty() ? fallback : out;
+    }
     String getActiveLabel() { return activeLabel; }
     String getActiveBaseUrl() { return activeBaseUrl; }
     long getLastLatencyMs() { return lastLatencyMs; }
@@ -247,13 +278,68 @@ final class ApiClient {
         return diskCacheDir != null ? new File(diskCacheDir, "feed_home.json") : null;
     }
 
+    private void loadPersistedTranscriptEtags() {
+        try {
+            String raw = prefs.getString("tr_etags_v1", "");
+            if (raw == null || raw.isEmpty()) return;
+            JSONObject obj = new JSONObject(raw);
+            java.util.Iterator<String> it = obj.keys();
+            int count = 0;
+            while (it.hasNext() && count < 48) {
+                String k = it.next();
+                String v = obj.optString(k, "");
+                if (k != null && !k.isEmpty() && !v.isEmpty()) {
+                    transcriptEtags.put(k, v);
+                    count++;
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void saveTranscriptEtags() {
+        DISK_CACHE_EXEC.execute(() -> {
+            try {
+                JSONObject obj = new JSONObject();
+                int count = 0;
+                for (Map.Entry<String, String> e : transcriptEtags.entrySet()) {
+                    if (e.getKey() != null && e.getValue() != null && !e.getValue().isEmpty()) {
+                        obj.put(e.getKey(), e.getValue());
+                        if (++count >= 48) break;
+                    }
+                }
+                prefs.edit().putString("tr_etags_v1", obj.toString()).apply();
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    private void clearTranscriptEtag(String convId) {
+        if (convId == null || convId.isEmpty()) return;
+        if (transcriptEtags.remove(convId) != null) {
+            saveTranscriptEtags();
+        }
+    }
+
     private static String readDiskText(File file) {
-        if (file == null || !file.isFile() || file.length() <= 0 || file.length() > 900_000L) return "";
+        if (file == null || !file.isFile() || file.length() <= 0 || file.length() > 3_000_000L) return "";
         try (FileInputStream fis = new FileInputStream(file)) {
-            ByteArrayOutputStream baos = new ByteArrayOutputStream((int) Math.min(file.length(), 65536));
-            byte[] buf = new byte[8192];
-            int n;
-            while ((n = fis.read(buf)) != -1) baos.write(buf, 0, n);
+            byte[] header = new byte[2];
+            int hRead = fis.read(header);
+            if (hRead <= 0) return "";
+            boolean isGzip = (hRead == 2 && (header[0] & 0xFF) == 0x1F && (header[1] & 0xFF) == 0x8B);
+            ByteArrayOutputStream baos = new ByteArrayOutputStream((int) Math.min(file.length() * (isGzip ? 4 : 1), 131072));
+            if (isGzip) {
+                try (FileInputStream fis2 = new FileInputStream(file);
+                     GZIPInputStream gis = new GZIPInputStream(fis2, 8192)) {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = gis.read(buf)) != -1) baos.write(buf, 0, n);
+                }
+            } else {
+                baos.write(header, 0, hRead);
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = fis.read(buf)) != -1) baos.write(buf, 0, n);
+            }
             return new String(baos.toByteArray(), StandardCharsets.UTF_8);
         } catch (Throwable ignored) {
             return "";
@@ -261,23 +347,23 @@ final class ApiClient {
     }
 
     private void writeDiskJsonAsync(final File file, final String jsonBody, final boolean pruneTranscripts) {
-        if (file == null || diskCacheDir == null || jsonBody == null || jsonBody.isEmpty() || jsonBody.length() > 768_000) return;
-        diskCacheExec.execute(() -> {
+        if (file == null || diskCacheDir == null || jsonBody == null || jsonBody.isEmpty() || jsonBody.length() > 2_600_000) return;
+        DISK_CACHE_EXEC.execute(() -> {
             try {
                 if (!diskCacheDir.exists()) diskCacheDir.mkdirs();
-                File tmp = new File(diskCacheDir, file.getName() + ".tmp");
-                try (FileOutputStream fos = new FileOutputStream(tmp)) {
-                    fos.write(jsonBody.getBytes(StandardCharsets.UTF_8));
+                File tmp = new File(diskCacheDir, file.getName() + "." + System.nanoTime() + ".tmp");
+                try (FileOutputStream fos = new FileOutputStream(tmp);
+                     GZIPOutputStream gos = new GZIPOutputStream(fos)) {
+                    gos.write(jsonBody.getBytes(StandardCharsets.UTF_8));
                 }
-                if (file.exists()) file.delete();
                 if (!tmp.renameTo(file)) {
                     tmp.delete();
                 }
                 if (pruneTranscripts) {
                     File[] trs = diskCacheDir.listFiles((d, name) -> name.startsWith("tr_") && name.endsWith(".json"));
-                    if (trs != null && trs.length > 30) {
+                    if (trs != null && trs.length > 36) {
                         Arrays.sort(trs, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
-                        for (int i = 0; i < trs.length - 30; i++) {
+                        for (int i = 0; i < trs.length - 36; i++) {
                             trs[i].delete();
                         }
                     }
@@ -286,21 +372,38 @@ final class ApiClient {
         });
     }
 
+    private static List<Models.ConversationItem> cloneConversations(List<Models.ConversationItem> src) {
+        if (src == null || src.isEmpty()) return Collections.emptyList();
+        List<Models.ConversationItem> copy = new ArrayList<>(src.size());
+        for (Models.ConversationItem c : src) {
+            if (c != null) copy.add(c.copy());
+        }
+        return copy;
+    }
+
     List<Models.ConversationItem> getCachedConversations() {
         List<Models.ConversationItem> mem = listCache.get("list:false");
-        if (mem != null && !mem.isEmpty()) return new ArrayList<>(mem);
+        if (mem != null && !mem.isEmpty()) return cloneConversations(mem);
         String raw = readDiskText(feedDiskFile());
         if (!raw.isEmpty()) {
             try {
                 JSONObject obj = new JSONObject(raw);
                 List<Models.ConversationItem> parsed = parseConversationArray(obj.optJSONArray("conversations"));
                 if (!parsed.isEmpty()) {
-                    listCache.put("list:false", new ArrayList<>(parsed));
+                    listCache.put("list:false", cloneConversations(parsed));
+                    feedSnapshots.put("list:false", obj);
                     return parsed;
                 }
             } catch (Throwable ignored) {}
         }
         return Collections.emptyList();
+    }
+
+    Models.TranscriptPayload getCachedTranscriptMemoryOnly(String convId) {
+        if (convId == null || convId.isEmpty()) return null;
+        synchronized (transcriptCache) {
+            return transcriptCache.get(convId);
+        }
     }
 
     Models.TranscriptPayload getCachedTranscript(String convId) {
@@ -309,17 +412,24 @@ final class ApiClient {
             Models.TranscriptPayload hit = transcriptCache.get(convId);
             if (hit != null) return hit;
         }
-        String raw = readDiskText(transcriptDiskFile(convId));
-        if (!raw.isEmpty()) {
-            try {
-                Models.TranscriptPayload parsed = Models.parseTranscript(new JSONObject(raw));
-                if (parsed != null) {
-                    synchronized (transcriptCache) {
-                        transcriptCache.put(convId, parsed);
+        Object lock = diskReadLocks.computeIfAbsent(convId, k -> new Object());
+        synchronized (lock) {
+            synchronized (transcriptCache) {
+                Models.TranscriptPayload hit = transcriptCache.get(convId);
+                if (hit != null) return hit;
+            }
+            String raw = readDiskText(transcriptDiskFile(convId));
+            if (!raw.isEmpty()) {
+                try {
+                    Models.TranscriptPayload parsed = Models.parseTranscript(new JSONObject(raw));
+                    if (parsed != null) {
+                        synchronized (transcriptCache) {
+                            transcriptCache.put(convId, parsed);
+                        }
+                        return parsed;
                     }
-                    return parsed;
-                }
-            } catch (Throwable ignored) {}
+                } catch (Throwable ignored) {}
+            }
         }
         return null;
     }
@@ -347,7 +457,12 @@ final class ApiClient {
         this.token = newToken != null ? newToken.trim() : "";
         this.activeBaseUrl = "";
         this.activeLabel = "Connecting";
+        this.lastLatencyMs = -1L;
         this.policy = policyFor(this.lanUrl, this.tailscaleUrl, true);
+        this.cachedProviderCatalogs = null;
+        this.cachedProviderCatalogsAtMs = 0L;
+        this.cachedProviderSettings = null;
+        this.lastGeminiBankedResets = Collections.emptyList();
         clearBitmapCache();
         synchronized (transcriptCache) {
             transcriptCache.evictAll();
@@ -355,6 +470,19 @@ final class ApiClient {
         transcriptEtags.clear();
         listEtags.clear();
         listCache.clear();
+        feedSnapshots.clear();
+        activeFeedPartial = false;
+        if (diskCacheDir != null) {
+            final File dir = diskCacheDir;
+            DISK_CACHE_EXEC.execute(() -> {
+                try {
+                    File[] fs = dir.listFiles();
+                    if (fs != null) {
+                        for (File f : fs) f.delete();
+                    }
+                } catch (Throwable ignored) {}
+            });
+        }
         prefs.edit()
             .putString(PREF_LAN_URL, lanUrl)
             .putString(PREF_TS_URL, tailscaleUrl)
@@ -378,77 +506,83 @@ final class ApiClient {
         p.updateNetwork(currentNetworkKey());
         BridgeEndpointPolicy.Route[] routes = orderedRoutes(p);
         Exception lastErr = null;
-        for (BridgeEndpointPolicy.Route route : routes) {
-            long now = SystemClock.elapsedRealtime();
-            BridgeEndpointPolicy.Attempt attempt = p.acquire(route, now);
-            if (attempt == null) continue;
-            long t0 = System.currentTimeMillis();
-            boolean reachable = false;
-            try {
-                RawHttpResp raw = rawRequest(route.base + "/health", "GET", null, route.connectMs, 3500, null);
-                JSONObject res = raw.json();
-                if (!res.has("ok") || !res.optBoolean("ok", false)) {
-                    throw new Exception("Invalid health payload");
-                }
-                long finishNow = SystemClock.elapsedRealtime();
-                p.finish(attempt, true, finishNow);
-                reachable = true;
+        for (int pass = 0; pass < 2; pass++) {
+            boolean attempted = false;
+            for (BridgeEndpointPolicy.Route route : routes) {
+                long now = SystemClock.elapsedRealtime();
+                BridgeEndpointPolicy.Attempt attempt = p.acquire(route, now);
+                if (attempt == null) continue;
+                attempted = true;
+                long t0 = System.currentTimeMillis();
+                boolean reachable = false;
+                try {
+                    RawHttpResp raw = rawRequest(route.base + "/health", "GET", null, route.connectMs, 3500, null);
+                    JSONObject res = raw.json();
+                    if (!res.has("ok") || !res.optBoolean("ok", false)) {
+                        throw new Exception("Invalid health payload");
+                    }
+                    long finishNow = SystemClock.elapsedRealtime();
+                    p.finish(attempt, true, finishNow);
+                    reachable = true;
 
-                if (token != null && !token.isEmpty()
-                        && res.has("authenticated") && !res.optBoolean("authenticated", true)) {
-                    activeLabel = "Unauthorized";
-                    lastLatencyMs = System.currentTimeMillis() - t0;
-                    info.ok = false;
+                    if (token != null && !token.isEmpty()
+                            && res.has("authenticated") && !res.optBoolean("authenticated", true)) {
+                        activeLabel = "Unauthorized";
+                        lastLatencyMs = -1L;
+                        info.ok = false;
+                        info.endpointLabel = route.label;
+                        info.baseUrl = route.base;
+                        info.error = "Unauthorized (check bridge token)";
+                        return info;
+                    }
+
+                    long dt = System.currentTimeMillis() - t0;
+                    info.ok = true;
+                    info.lsConnected = res.optBoolean("lsConnected", false);
+                    info.agyInstalled = res.optBoolean("agyInstalled", false);
+                    info.agyReady = res.optBoolean("agyReady", false);
+                    info.codexEnabled = res.optBoolean("codexEnabled", false);
+                    info.claudeEnabled = res.optBoolean("claudeEnabled", false);
+                    info.codexRunningCount = res.optInt("codexRunningCount", 0);
+                    info.claudeRunningCount = res.optInt("claudeRunningCount", 0);
                     info.endpointLabel = route.label;
                     info.baseUrl = route.base;
-                    info.error = "Unauthorized (check bridge token)";
+                    info.latencyMs = dt;
+                    if (p.shouldPublish(route, finishNow)) {
+                        activeLabel = route.label;
+                        activeBaseUrl = route.base;
+                        lastLatencyMs = dt;
+                    } else if (!activeLabel.isEmpty()) {
+                        info.endpointLabel = activeLabel;
+                        info.baseUrl = activeBaseUrl;
+                    }
+                    lastLsConnected = info.lsConnected;
+                    lastAgyInstalled = info.agyInstalled;
+                    lastAgyReady = info.agyReady;
+                    lastCodexEnabled = info.codexEnabled;
+                    lastClaudeEnabled = info.claudeEnabled;
                     return info;
-                }
-
-                long dt = System.currentTimeMillis() - t0;
-                info.ok = true;
-                info.lsConnected = res.optBoolean("lsConnected", false);
-                info.agyInstalled = res.optBoolean("agyInstalled", false);
-                info.agyReady = res.optBoolean("agyReady", false);
-                info.codexEnabled = res.optBoolean("codexEnabled", false);
-                info.claudeEnabled = res.optBoolean("claudeEnabled", false);
-                info.codexRunningCount = res.optInt("codexRunningCount", 0);
-                info.claudeRunningCount = res.optInt("claudeRunningCount", 0);
-                info.endpointLabel = route.label;
-                info.baseUrl = route.base;
-                info.latencyMs = dt;
-                if (p.shouldPublish(route, finishNow)) {
-                    activeLabel = route.label;
-                    activeBaseUrl = route.base;
-                    lastLatencyMs = dt;
-                } else if (!activeLabel.isEmpty()) {
-                    info.endpointLabel = activeLabel;
-                    info.baseUrl = activeBaseUrl;
-                }
-                lastLsConnected = info.lsConnected;
-                lastAgyInstalled = info.agyInstalled;
-                lastAgyReady = info.agyReady;
-                lastCodexEnabled = info.codexEnabled;
-                lastClaudeEnabled = info.claudeEnabled;
-                return info;
-            } catch (Exception e) {
-                lastErr = e;
-                if (!reachable) {
-                    long failNow = SystemClock.elapsedRealtime();
-                    if (e instanceof HttpStatusException) {
-                        int st = ((HttpStatusException) e).status;
-                        p.finish(attempt, st >= 300 && st < 500, failNow);
-                        if (st >= 300 && st < 500) {
-                            info.ok = false;
-                            info.endpointLabel = route.label;
-                            info.error = e.getMessage();
-                            return info;
+                } catch (Exception e) {
+                    lastErr = e;
+                    if (!reachable) {
+                        long failNow = SystemClock.elapsedRealtime();
+                        if (e instanceof HttpStatusException) {
+                            int st = ((HttpStatusException) e).status;
+                            p.finish(attempt, st >= 300 && st < 500, failNow);
+                            if (st >= 300 && st < 500) {
+                                info.ok = false;
+                                info.endpointLabel = route.label;
+                                info.error = e.getMessage();
+                                return info;
+                            }
+                        } else {
+                            p.finish(attempt, Boolean.FALSE, failNow);
                         }
-                    } else {
-                        p.finish(attempt, Boolean.FALSE, failNow);
                     }
                 }
             }
+            if (attempted || !p.hasInFlight(SystemClock.elapsedRealtime())) break;
+            p.awaitInFlight(2000L);
         }
         long nowEnd = SystemClock.elapsedRealtime();
         if (p.offline(nowEnd)) {
@@ -463,24 +597,85 @@ final class ApiClient {
 
     List<Models.ConversationItem> listConversations(boolean includeArchived) throws Exception {
         String key = "list:" + includeArchived;
-        String cachedEtag = listCache.containsKey(key) ? listEtags.get(key) : null;
+        List<Models.ConversationItem> cached = listCache.get(key);
+        String cachedEtag = cached != null ? listEtags.get(key) : null;
         RawHttpResp resp = requestApiWithEtag(
-            "/api/conversations?pageSize=25&includeArchived=" + includeArchived,
+            "/api/conversations?pageSize=100&includeArchived=" + includeArchived,
             "GET", null, 16000, cachedEtag);
         if (resp.notModified) {
-            List<Models.ConversationItem> cached = listCache.get(key);
-            if (cached != null) return new ArrayList<>(cached);
+            List<Models.ConversationItem> cur = listCache.get(key);
+            if (cur != null) return cloneConversations(cur);
+            if (cached != null) return cloneConversations(cached);
         }
         JSONObject obj = resp.json();
+        JSONObject prior = feedSnapshots.get(key);
+        if (prior == null && !includeArchived) {
+            String disk = readDiskText(feedDiskFile());
+            if (!disk.isEmpty()) try { prior = new JSONObject(disk); } catch (Exception ignored) {}
+        }
+        boolean partial = "partial".equals(obj.optString("feedStatus"));
+        if (!includeArchived) activeFeedPartial = partial;
+        obj = mergePartialFeed(obj, prior);
+        feedSnapshots.put(key, obj);
         List<Models.ConversationItem> items = parseConversationArray(obj.optJSONArray("conversations"));
-        listCache.put(key, new ArrayList<>(items));
+        listCache.put(key, cloneConversations(items));
         if (!includeArchived && resp.body != null && !resp.body.isEmpty()) {
-            writeDiskJsonAsync(feedDiskFile(), resp.body, false);
+            writeDiskJsonAsync(feedDiskFile(), obj.toString(), false);
         }
         if (resp.etag != null && !resp.etag.isEmpty()) {
             listEtags.put(key, resp.etag);
+        } else {
+            listEtags.remove(key);
         }
         return items;
+    }
+
+    // A source timeout is not an empty history. Retain missing rows only
+    // from affected providers; a complete feed remains authoritative.
+    static JSONObject mergePartialFeed(JSONObject fresh, JSONObject prior) throws Exception {
+        if (prior == null || !"partial".equals(fresh.optString("feedStatus"))) return fresh;
+        JSONArray errors = fresh.optJSONArray("providerHistoryErrors");
+        java.util.Set<String> delayed = new java.util.HashSet<>();
+        if (errors != null) for (int i = 0; i < errors.length(); i++) {
+            String e = errors.optString(i).toLowerCase(java.util.Locale.ROOT);
+            if (e.contains("antigravity") || e.contains("gemini")) delayed.add("gemini");
+            if (e.contains("codex")) delayed.add("codex");
+            if (e.contains("claude")) delayed.add("claude");
+        }
+        JSONArray incoming = fresh.optJSONArray("conversations"), old = prior.optJSONArray("conversations");
+        JSONArray merged = new JSONArray();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        if (incoming != null) for (int i = 0; i < incoming.length(); i++) {
+            JSONObject row = incoming.optJSONObject(i);
+            if (row != null && !row.optString("id").isEmpty() && seen.add(row.optString("id"))) merged.put(row);
+        }
+        if (old != null) for (int i = 0; i < old.length() && merged.length() < 400; i++) {
+            JSONObject row = old.optJSONObject(i);
+            if (row == null) continue;
+            Models.ConversationItem c = Models.parseConversation(row);
+            if (!c.id.isEmpty() && (delayed.isEmpty() || delayed.contains(c.provider)) && seen.add(c.id)) merged.put(row);
+        }
+        fresh.put("conversations", merged);
+        return fresh;
+    }
+
+    private void forgetFeedRow(String id) {
+        for (String key : feedSnapshots.keySet()) {
+            JSONObject cached = feedSnapshots.get(key);
+            if (cached == null) continue;
+            try {
+                JSONObject copy = new JSONObject(cached.toString());
+                JSONArray rows = copy.optJSONArray("conversations"), kept = new JSONArray();
+                if (rows != null) for (int i = 0; i < rows.length(); i++) {
+                    JSONObject row = rows.optJSONObject(i);
+                    if (row != null && !id.equals(row.optString("id"))) kept.put(row);
+                }
+                copy.put("conversations", kept);
+                feedSnapshots.put(key, copy);
+                listCache.put(key, cloneConversations(parseConversationArray(kept)));
+                if ("list:false".equals(key)) writeDiskJsonAsync(feedDiskFile(), copy.toString(), false);
+            } catch (Exception ignored) {}
+        }
     }
 
     List<Models.ConversationItem> searchConversations(String query) throws Exception {
@@ -519,14 +714,22 @@ final class ApiClient {
         return ProviderLimits.parse(obj);
     }
 
+    boolean isProviderModelsCacheFresh() {
+        return cachedProviderCatalogs != null && !cachedProviderCatalogs.isEmpty()
+            && (System.currentTimeMillis() - cachedProviderCatalogsAtMs) < MODEL_CATALOG_TTL_MS;
+    }
+
     List<Models.ProviderModelCatalog> getProviderModels(boolean forceRefresh) throws Exception {
-        if (!forceRefresh && cachedProviderCatalogs != null && !cachedProviderCatalogs.isEmpty()) {
+        if (!forceRefresh && isProviderModelsCacheFresh()) {
             return cachedProviderCatalogs;
         }
         String path = forceRefresh ? "/api/models/providers?refresh=1" : "/api/models/providers";
         JSONObject obj = requestApi(path, "GET", null, 18000);
         List<Models.ProviderModelCatalog> cats = Models.parseProviderModelsResponse(obj);
-        if (!cats.isEmpty()) cachedProviderCatalogs = cats;
+        if (!cats.isEmpty()) {
+            cachedProviderCatalogs = cats;
+            cachedProviderCatalogsAtMs = System.currentTimeMillis();
+        }
         return cats;
     }
 
@@ -562,18 +765,20 @@ final class ApiClient {
     }
 
     Models.TranscriptPayload getTranscriptPage(String id, String cursor, int limit) throws Exception {
-        String path = "/api/conversations/" + URLEncoder.encode(id, "UTF-8")
+        String path = "/api/conversations/" + encodePathSegment(id)
             + "/transcript?limit=" + Math.max(10, limit)
+            + "&compact=1"
             + (cursor != null && !cursor.isEmpty() ? ("&cursor=" + URLEncoder.encode(cursor, "UTF-8")) : "");
         JSONObject obj = requestApi(path, "GET", null, 18000);
         return Models.parseTranscript(obj);
     }
 
     Models.TranscriptPayload getTranscript(String id, int afterStep) throws Exception {
-        int lim = (id != null && id.startsWith("provider:native:codex:")) ? 8 : 16;
-        String path = "/api/conversations/" + URLEncoder.encode(id, "UTF-8")
+        int lim = (id != null && id.startsWith("provider:native:codex:")) ? 10 : 18;
+        String path = "/api/conversations/" + encodePathSegment(id)
             + "/transcript?afterStep=" + afterStep
-            + (afterStep == -1 ? ("&limit=" + lim + "&compact=1") : "");
+            + "&compact=1"
+            + (afterStep == -1 ? ("&limit=" + lim) : "");
         String cachedEtag = null;
         Models.TranscriptPayload cached = null;
         if (afterStep == -1) {
@@ -593,17 +798,34 @@ final class ApiClient {
                 writeDiskJsonAsync(transcriptDiskFile(id), resp.body, true);
             }
             if (resp.etag != null && !resp.etag.isEmpty()) {
-                transcriptEtags.put(id, resp.etag);
+                String prev = transcriptEtags.put(id, resp.etag);
+                if (!resp.etag.equals(prev)) saveTranscriptEtags();
             } else {
-                transcriptEtags.remove(id);
+                clearTranscriptEtag(id);
             }
         }
         return payload;
     }
 
+    Models.FullStepDetail getFullStepDetail(String convId, String stepId) throws Exception {
+        String path = "/api/conversations/" + encodePathSegment(convId)
+            + "/steps/" + encodePathSegment(stepId) + "/full";
+        JSONObject obj = requestApi(path, "GET", null, 15000);
+        Models.FullStepDetail d = new Models.FullStepDetail();
+        if (obj != null) {
+            d.stepId = obj.optString("stepId", stepId);
+            d.name = obj.optString("name", "");
+            d.args = obj.optString("args", "");
+            d.output = obj.optString("output", "");
+            d.diffSnippet = obj.optString("diffSnippet", "");
+            d.thoughts = obj.optString("thoughts", "");
+        }
+        return d;
+    }
+
     String getArtifactContent(String convId, String filename) throws Exception {
-        String path = "/api/conversations/" + URLEncoder.encode(convId, "UTF-8")
-            + "/artifacts/" + URLEncoder.encode(filename, "UTF-8");
+        String path = "/api/conversations/" + encodePathSegment(convId)
+            + "/artifacts/" + encodePathSegment(filename);
         JSONObject obj = requestApi(path, "GET", null);
         return obj.optString("content", "");
     }
@@ -615,7 +837,7 @@ final class ApiClient {
     FilesListing listFiles(String convId, String query, String cwd, String dir, String scope) throws Exception {
         StringBuilder path = new StringBuilder();
         if (convId != null && !convId.isEmpty() && !"_workspace".equals(convId)) {
-            path.append("/api/conversations/").append(URLEncoder.encode(convId, "UTF-8")).append("/files");
+            path.append("/api/conversations/").append(encodePathSegment(convId)).append("/files");
         } else {
             path.append("/api/files");
         }
@@ -688,6 +910,7 @@ final class ApiClient {
         fp.path = obj.optString("path", "");
         fp.mimeType = obj.optString("mimeType", "text/plain");
         fp.sizeBytes = obj.optLong("sizeBytes", 0L);
+        fp.mtimeMs = obj.optLong("mtimeMs", 0L);
         fp.isImage = obj.optBoolean("isImage", false);
         fp.isPdf = obj.optBoolean("isPdf", false);
         fp.isVideo = obj.optBoolean("isVideo", false);
@@ -772,6 +995,12 @@ final class ApiClient {
     List<Models.GitRepoChanges> runGitAction(String convId, String workspace, String action,
                                              String filePath, String message, boolean stageAll,
                                              String branch, boolean confirm) throws Exception {
+        return runGitAction(convId, workspace, action, filePath, message, stageAll, branch, -1, confirm);
+    }
+
+    List<Models.GitRepoChanges> runGitAction(String convId, String workspace, String action,
+                                             String filePath, String message, boolean stageAll,
+                                             String branch, int hunkIndex, boolean confirm) throws Exception {
         String path = "/api/conversations/" + URLEncoder.encode(convId, "UTF-8") + "/git/action";
         JSONObject body = new JSONObject();
         if (workspace != null && !workspace.isEmpty()) body.put("workspace", workspace);
@@ -779,10 +1008,115 @@ final class ApiClient {
         if (filePath != null && !filePath.isEmpty()) body.put("filePath", filePath);
         if (message != null && !message.isEmpty()) body.put("message", message);
         if (branch != null && !branch.isEmpty()) body.put("branch", branch);
+        if (hunkIndex >= 0) body.put("hunkIndex", hunkIndex);
         if (confirm) body.put("confirm", true);
         body.put("stageAll", stageAll);
         JSONObject res = requestApi(path, "POST", body, 20000);
         return parseGitReposArray(res.optJSONArray("repos"));
+    }
+
+    long saveFileContent(String convId, String filePath, String content, long expectedMtimeMs) throws Exception {
+        String scope = (convId != null && !convId.isEmpty()) ? convId : "_workspace";
+        String path = "/api/conversations/" + URLEncoder.encode(scope, "UTF-8")
+            + "/file?path=" + URLEncoder.encode(filePath != null ? filePath : "", "UTF-8");
+        JSONObject body = new JSONObject();
+        body.put("content", content != null ? content : "");
+        if (expectedMtimeMs > 0L) body.put("expectedMtimeMs", expectedMtimeMs);
+        JSONObject res = requestApi(path, "PUT", body, 15000);
+        return res.optLong("mtimeMs", System.currentTimeMillis());
+    }
+
+    Models.TerminalSessionItem runTerminalCommand(String cwd, String command) throws Exception {
+        JSONObject body = new JSONObject();
+        if (cwd != null && !cwd.isEmpty()) body.put("cwd", cwd);
+        body.put("command", command != null ? command : "");
+        JSONObject res = requestApi("/api/terminal/run", "POST", body, 15000);
+        return Models.TerminalSessionItem.fromJson(res.optJSONObject("session"));
+    }
+
+    Models.TerminalSessionItem getTerminalSession(String sessionId) throws Exception {
+        String p = "/api/terminal/" + URLEncoder.encode(sessionId != null ? sessionId : "", "UTF-8");
+        JSONObject res = requestApi(p, "GET", null, 10000);
+        return Models.TerminalSessionItem.fromJson(res.optJSONObject("session"));
+    }
+
+    void killTerminalSession(String sessionId) throws Exception {
+        String p = "/api/terminal/" + URLEncoder.encode(sessionId != null ? sessionId : "", "UTF-8") + "/kill";
+        requestApi(p, "POST", new JSONObject(), 10000);
+    }
+
+    List<String> getTerminalHistory() throws Exception {
+        JSONObject res = requestApi("/api/terminal/history", "GET", null, 8000);
+        List<String> out = new ArrayList<>();
+        JSONArray arr = res.optJSONArray("history");
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject item = arr.optJSONObject(i);
+                String cmd = item != null ? item.optString("command", "").trim() : "";
+                if (!cmd.isEmpty()) out.add(cmd);
+            }
+        }
+        return out;
+    }
+
+    List<Models.PreviewPortItem> listPreviewPorts() throws Exception {
+        JSONObject res = requestApi("/api/preview/ports", "GET", null, 10000);
+        List<Models.PreviewPortItem> out = new ArrayList<>();
+        JSONArray arr = res.optJSONArray("ports");
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                Models.PreviewPortItem item = Models.PreviewPortItem.fromJson(arr.optJSONObject(i));
+                if (item.port > 0) out.add(item);
+            }
+        }
+        return out;
+    }
+
+    String buildAuthorizedPreviewUrl(int port) {
+        String base = activeBaseUrl;
+        if (base == null || base.isEmpty()) base = lanUrl;
+        if (base == null || base.isEmpty()) base = tailscaleUrl;
+        if (base == null || base.isEmpty()) return "";
+        String cleanBase = base.endsWith("/") ? base.substring(0, base.length() - 1) : base;
+        String url = cleanBase + "/api/preview/proxy/" + port + "/";
+        if (token != null && !token.isEmpty()) {
+            try {
+                url += "?token=" + URLEncoder.encode(token, "UTF-8");
+            } catch (Exception ignored) {}
+        }
+        return url;
+    }
+
+    List<Models.PromptMacroItem> listPromptMacros() throws Exception {
+        JSONObject res = requestApi("/api/macros", "GET", null, 10000);
+        return parseMacrosArray(res.optJSONArray("macros"));
+    }
+
+    List<Models.PromptMacroItem> savePromptMacro(String id, String trigger, String title, String bodyText) throws Exception {
+        JSONObject body = new JSONObject();
+        if (id != null && !id.isEmpty()) body.put("id", id);
+        body.put("trigger", trigger != null ? trigger : "");
+        body.put("title", title != null ? title : "");
+        body.put("body", bodyText != null ? bodyText : "");
+        JSONObject res = requestApi("/api/macros", "POST", body, 10000);
+        return parseMacrosArray(res.optJSONArray("macros"));
+    }
+
+    List<Models.PromptMacroItem> deletePromptMacro(String id) throws Exception {
+        String p = "/api/macros/" + URLEncoder.encode(id != null ? id : "", "UTF-8");
+        JSONObject res = requestApi(p, "DELETE", null, 10000);
+        return parseMacrosArray(res.optJSONArray("macros"));
+    }
+
+    private static List<Models.PromptMacroItem> parseMacrosArray(JSONArray arr) {
+        List<Models.PromptMacroItem> out = new ArrayList<>();
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                Models.PromptMacroItem m = Models.PromptMacroItem.fromJson(arr.optJSONObject(i));
+                if (!m.trigger.isEmpty()) out.add(m);
+            }
+        }
+        return out;
     }
 
     Models.TranscriptPayload getSubagentTranscript(String convId, String subagentId) throws Exception {
@@ -810,7 +1144,7 @@ final class ApiClient {
         String safeName = (filename != null && !filename.isEmpty()) ? filename : "upload.bin";
         String safeMime = (mimeType != null && !mimeType.isEmpty()) ? mimeType : "application/octet-stream";
         String baseEndpoint = (convIdOrNull != null && !convIdOrNull.isEmpty() && !"_workspace".equals(convIdOrNull))
-            ? ("/api/conversations/" + URLEncoder.encode(convIdOrNull, "UTF-8") + "/upload")
+            ? ("/api/conversations/" + encodePathSegment(convIdOrNull) + "/upload")
             : "/api/uploads";
         StringBuilder qs = new StringBuilder(baseEndpoint);
         qs.append("?filename=").append(URLEncoder.encode(safeName, "UTF-8"));
@@ -825,100 +1159,113 @@ final class ApiClient {
         BridgeEndpointPolicy.Route[] routes = orderedRoutes(p);
         Exception lastErr = null;
         boolean attempted = false;
-        for (BridgeEndpointPolicy.Route route : routes) {
-            long now = SystemClock.elapsedRealtime();
-            BridgeEndpointPolicy.Attempt attempt = p.acquire(route, now);
-            if (attempt == null) continue;
-            attempted = true;
-            HttpURLConnection conn = null;
-            boolean streamStarted = false;
-            try {
-                conn = (HttpURLConnection) URI.create(route.base + path).toURL().openConnection();
-                conn.setInstanceFollowRedirects(false);
-                conn.setRequestMethod("POST");
-                conn.setConnectTimeout(route.connectMs);
-                conn.setReadTimeout(90000);
-                conn.setDoOutput(true);
-                conn.setRequestProperty("Accept", "application/json");
-                conn.setRequestProperty("Content-Type", "application/octet-stream");
-                conn.setRequestProperty("X-Filename", safeName);
-                conn.setRequestProperty("X-Mime-Type", safeMime);
-                if (token != null && !token.isEmpty()) {
-                    conn.setRequestProperty("Authorization", "Bearer " + token);
-                }
-                if (knownSizeBytes >= 0) {
-                    conn.setFixedLengthStreamingMode(knownSizeBytes);
-                } else {
-                    conn.setChunkedStreamingMode(32768);
-                }
-                InputStream rawIn;
+        for (int pass = 0; pass < 2; pass++) {
+            for (BridgeEndpointPolicy.Route route : routes) {
+                long now = SystemClock.elapsedRealtime();
+                BridgeEndpointPolicy.Attempt attempt = p.acquire(route, now);
+                if (attempt == null) continue;
+                attempted = true;
+                HttpURLConnection conn = null;
+                boolean streamStarted = false;
+                boolean attemptFinished = false;
                 try {
-                    rawIn = opener.open();
-                    if (rawIn == null) throw new Exception("Cannot open upload stream");
-                } catch (Exception localErr) {
-                    p.finish(attempt, null, SystemClock.elapsedRealtime());
-                    throw localErr;
-                }
-                conn.connect();
-                streamStarted = true;
-                long sent = 0L;
-                try (InputStream in = rawIn;
-                     OutputStream os = conn.getOutputStream()) {
-                    byte[] buf = new byte[32768];
-                    int n;
-                    long lastNotify = 0L;
-                    while ((n = in.read(buf)) != -1) {
-                        os.write(buf, 0, n);
-                        sent += n;
-                        if (progressCb != null && (sent - lastNotify >= 49152L || (knownSizeBytes > 0 && sent >= knownSizeBytes))) {
-                            lastNotify = sent;
-                            progressCb.onProgress(sent, knownSizeBytes);
+                    conn = (HttpURLConnection) URI.create(route.base + path).toURL().openConnection();
+                    conn.setInstanceFollowRedirects(false);
+                    conn.setRequestMethod("POST");
+                    conn.setConnectTimeout(route.connectMs);
+                    conn.setReadTimeout(90000);
+                    conn.setDoOutput(true);
+                    conn.setRequestProperty("Accept", "application/json");
+                    conn.setRequestProperty("Content-Type", "application/octet-stream");
+                    conn.setRequestProperty("X-Filename", sanitizeHeaderAscii(safeName, "upload.bin"));
+                    conn.setRequestProperty("X-Mime-Type", sanitizeHeaderAscii(safeMime, "application/octet-stream"));
+                    if (token != null && !token.isEmpty()) {
+                        conn.setRequestProperty("Authorization", "Bearer " + token);
+                    }
+                    if (knownSizeBytes >= 0) {
+                        conn.setFixedLengthStreamingMode(knownSizeBytes);
+                    } else {
+                        conn.setChunkedStreamingMode(32768);
+                    }
+                    InputStream rawIn;
+                    try {
+                        rawIn = opener.open();
+                        if (rawIn == null) throw new Exception("Cannot open upload stream");
+                    } catch (Exception localErr) {
+                        p.finish(attempt, null, SystemClock.elapsedRealtime());
+                        attemptFinished = true;
+                        throw localErr;
+                    }
+                    long sent = 0L;
+                    try (InputStream in = rawIn) {
+                        conn.connect();
+                        streamStarted = true;
+                        try (OutputStream os = conn.getOutputStream()) {
+                            byte[] buf = new byte[32768];
+                            int n;
+                            long lastNotify = 0L;
+                            while ((n = in.read(buf)) != -1) {
+                                os.write(buf, 0, n);
+                                sent += n;
+                                if (progressCb != null && (sent - lastNotify >= 49152L || (knownSizeBytes > 0 && sent >= knownSizeBytes))) {
+                                    lastNotify = sent;
+                                    progressCb.onProgress(sent, knownSizeBytes);
+                                }
+                            }
+                            os.flush();
                         }
                     }
-                    os.flush();
-                }
-                if (progressCb != null) progressCb.onProgress(sent, knownSizeBytes > 0 ? knownSizeBytes : sent);
+                    if (progressCb != null) progressCb.onProgress(sent, knownSizeBytes > 0 ? knownSizeBytes : sent);
 
-                int code = conn.getResponseCode();
-                InputStream rawIs = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
-                String respText = readTextStream(rawIs, conn.getContentEncoding());
-                long fin = SystemClock.elapsedRealtime();
-                if (code < 200 || code >= 300) {
-                    p.finish(attempt, code < 500, fin);
-                    String msg = parseErrorMessage(respText, code);
-                    throw new HttpStatusException(code, msg);
-                }
-                p.finish(attempt, true, fin);
-                if (p.shouldPublish(route, fin)) {
-                    activeBaseUrl = route.base;
-                    activeLabel = route.label;
-                }
-                JSONObject res = respText.isEmpty() ? new JSONObject() : new JSONObject(respText);
-                Models.AttachmentDraft d = new Models.AttachmentDraft();
-                d.name = res.optString("name", safeName);
-                d.path = res.optString("path", "");
-                d.mimeType = res.optString("mimeType", safeMime);
-                d.sizeBytes = res.optLong("sizeBytes", Math.max(0L, sent));
-                d.urlPath = res.optString("urlPath", "");
-                d.thumbUrlPath = res.optString("thumbUrlPath", "");
-                d.status = "ready";
-                d.progressPct = 100;
-                d.isQuote = false;
-                return d;
-            } catch (Exception e) {
-                if (conn != null) {
-                    try { conn.disconnect(); } catch (Exception ignored) {}
-                }
-                long fin = SystemClock.elapsedRealtime();
-                if (e instanceof HttpStatusException) {
-                    throw e;
-                }
-                p.finish(attempt, Boolean.FALSE, fin);
-                lastErr = e;
-                if (streamStarted && !isPreSendConnectFailure(e)) {
-                    throw new Exception("Upload interrupted (" + (e.getMessage() != null ? e.getMessage() : "network error") + ")");
+                    int code = conn.getResponseCode();
+                    InputStream rawIs = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
+                    String respText = readTextStream(rawIs, conn.getContentEncoding());
+                    long fin = SystemClock.elapsedRealtime();
+                    if (code < 200 || code >= 300) {
+                        p.finish(attempt, code < 500, fin);
+                        attemptFinished = true;
+                        String msg = parseErrorMessage(respText, code);
+                        throw new HttpStatusException(code, msg);
+                    }
+                    p.finish(attempt, true, fin);
+                    attemptFinished = true;
+                    if (p.shouldPublish(route, fin)) {
+                        activeBaseUrl = route.base;
+                        activeLabel = route.label;
+                    }
+                    JSONObject res = respText.isEmpty() ? new JSONObject() : new JSONObject(respText);
+                    Models.AttachmentDraft d = new Models.AttachmentDraft();
+                    d.name = res.optString("name", safeName);
+                    d.path = res.optString("path", "");
+                    d.mimeType = res.optString("mimeType", safeMime);
+                    d.sizeBytes = res.optLong("sizeBytes", Math.max(0L, sent));
+                    d.urlPath = res.optString("urlPath", "");
+                    d.thumbUrlPath = res.optString("thumbUrlPath", "");
+                    d.status = "ready";
+                    d.progressPct = 100;
+                    d.isQuote = false;
+                    return d;
+                } catch (Exception e) {
+                    if (conn != null) {
+                        try { conn.disconnect(); } catch (Exception ignored) {}
+                    }
+                    long fin = SystemClock.elapsedRealtime();
+                    if (e instanceof HttpStatusException) {
+                        throw e;
+                    }
+                    if (!attemptFinished) {
+                        p.finish(attempt, Boolean.FALSE, fin);
+                    } else {
+                        throw e;
+                    }
+                    lastErr = e;
+                    if (streamStarted && !isPreSendConnectFailure(e)) {
+                        throw new Exception("Upload interrupted (" + (e.getMessage() != null ? e.getMessage() : "network error") + ")");
+                    }
                 }
             }
+            if (attempted || !p.hasInFlight(SystemClock.elapsedRealtime())) break;
+            p.awaitInFlight(2000L);
         }
         if (!attempted && p.offline(SystemClock.elapsedRealtime())) {
             activeLabel = "Offline";
@@ -1022,7 +1369,7 @@ final class ApiClient {
         Models.PermissionResult pr = new Models.PermissionResult();
         if (res != null) {
             pr.ok = res.optBoolean("ok", true);
-            pr.resolvedPopup = res.optBoolean("resolvedPopup", true);
+            pr.resolvedPopup = res.optBoolean("resolvedPopup", false);
             pr.queuedMessage = res.optBoolean("queuedMessage", false);
             pr.notice = res.optString("notice", "");
         }
@@ -1068,6 +1415,9 @@ final class ApiClient {
         if (mode != null && !mode.trim().isEmpty()) body.put("mode", mode.trim());
         putAttachmentsJson(body, attachments);
         String path = "/api/conversations/" + URLEncoder.encode(convId, "UTF-8") + "/message";
+        // Clear ETags before AND after send so concurrent SSE/poll refreshes never receive a stale 304
+        transcriptEtags.remove(convId);
+        listEtags.clear();
         requestApi(path, "POST", body, 35000);
         transcriptEtags.remove(convId);
         listEtags.clear();
@@ -1083,7 +1433,11 @@ final class ApiClient {
         if (mode != null && !mode.trim().isEmpty()) body.put("mode", mode.trim());
         putAttachmentsJson(body, attachments);
         String path = "/api/conversations/" + URLEncoder.encode(convId, "UTF-8") + "/queue";
+        transcriptEtags.remove(convId);
+        listEtags.clear();
         JSONObject res = requestApi(path, "POST", body, 18000);
+        transcriptEtags.remove(convId);
+        listEtags.clear();
         return Models.parseQueueState(res.optJSONObject("queue"));
     }
 
@@ -1092,6 +1446,8 @@ final class ApiClient {
         body.put("paused", paused);
         String path = "/api/conversations/" + URLEncoder.encode(convId, "UTF-8") + "/queue";
         JSONObject res = requestApi(path, "PATCH", body, 16000);
+        transcriptEtags.remove(convId);
+        listEtags.clear();
         return Models.parseQueueState(res.optJSONObject("queue"));
     }
 
@@ -1102,15 +1458,26 @@ final class ApiClient {
         String path = "/api/conversations/" + URLEncoder.encode(convId, "UTF-8")
             + "/queue/" + URLEncoder.encode(qid, "UTF-8");
         JSONObject res = requestApi(path, "PATCH", body, 16000);
+        transcriptEtags.remove(convId);
+        listEtags.clear();
         return Models.parseQueueState(res.optJSONObject("queue"));
     }
 
     Models.QueueState sendQueuedItemNow(String convId, String qid, String action) throws Exception {
+        return sendQueuedItemNow(convId, qid, action, null);
+    }
+
+    Models.QueueState sendQueuedItemNow(String convId, String qid, String action, String editedText) throws Exception {
         JSONObject body = new JSONObject();
         body.put("action", (action != null && !action.isEmpty()) ? action : "send_now");
+        if (editedText != null && !editedText.trim().isEmpty()) body.put("text", editedText.trim());
         String path = "/api/conversations/" + URLEncoder.encode(convId, "UTF-8")
             + "/queue/" + URLEncoder.encode(qid, "UTF-8");
+        transcriptEtags.remove(convId);
+        listEtags.clear();
         JSONObject res = requestApi(path, "PATCH", body, 35000);
+        transcriptEtags.remove(convId);
+        listEtags.clear();
         return Models.parseQueueState(res.optJSONObject("queue"));
     }
 
@@ -1118,12 +1485,16 @@ final class ApiClient {
         String path = "/api/conversations/" + URLEncoder.encode(convId, "UTF-8")
             + "/queue/" + URLEncoder.encode(qid, "UTF-8");
         JSONObject res = requestApi(path, "DELETE", null, 16000);
+        transcriptEtags.remove(convId);
+        listEtags.clear();
         return Models.parseQueueState(res.optJSONObject("queue"));
     }
 
     Models.QueueState clearQueue(String convId) throws Exception {
         String path = "/api/conversations/" + URLEncoder.encode(convId, "UTF-8") + "/queue";
         JSONObject res = requestApi(path, "DELETE", null, 16000);
+        transcriptEtags.remove(convId);
+        listEtags.clear();
         return Models.parseQueueState(res.optJSONObject("queue"));
     }
 
@@ -1136,12 +1507,17 @@ final class ApiClient {
         body.put("command", command != null ? command : "");
         if (args != null && !args.isEmpty()) body.put("args", args);
         String path = "/api/conversations/" + URLEncoder.encode(convId, "UTF-8") + "/command";
-        return requestApi(path, "POST", body, 35000);
+        transcriptEtags.remove(convId);
+        listEtags.clear();
+        JSONObject res = requestApi(path, "POST", body, 35000);
+        transcriptEtags.remove(convId);
+        listEtags.clear();
+        return res;
     }
 
     Models.TaskLogChunk getTaskLog(String convId, String taskId, long offset) throws Exception {
-        String path = "/api/conversations/" + URLEncoder.encode(convId, "UTF-8")
-            + "/tasks/" + URLEncoder.encode(taskId, "UTF-8")
+        String path = "/api/conversations/" + encodePathSegment(convId)
+            + "/tasks/" + encodePathSegment(taskId)
             + "/log?offset=" + offset;
         JSONObject res = requestApi(path, "GET", null, 12000);
         Models.TaskLogChunk chunk = new Models.TaskLogChunk();
@@ -1157,7 +1533,12 @@ final class ApiClient {
     }
 
     Models.ProviderCommandsResult getConversationCommands(String convId) throws Exception {
-        String path = "/api/conversations/" + URLEncoder.encode(convId, "UTF-8") + "/commands";
+        return getConversationCommands(convId, true);
+    }
+
+    Models.ProviderCommandsResult getConversationCommands(String convId, boolean includeRevertPoints) throws Exception {
+        String path = "/api/conversations/" + URLEncoder.encode(convId, "UTF-8") + "/commands"
+            + (includeRevertPoints ? "" : "?includeRevertPoints=0");
         JSONObject res = requestApi(path, "GET", null, 12000);
         Models.ProviderCommandsResult out = new Models.ProviderCommandsResult();
         out.provider = res.optString("provider", "");
@@ -1212,6 +1593,7 @@ final class ApiClient {
         if (approvalMode != null && !approvalMode.isEmpty()) body.put("approvalMode", approvalMode);
         String path = "/api/conversations/" + URLEncoder.encode(sourceConvId, "UTF-8") + "/handoff";
         JSONObject res = requestApi(path, "POST", body, 45000);
+        listEtags.clear();
         Models.ConversationItem conv = Models.parseConversation(res.optJSONObject("conversation"));
         if (conv.id.isEmpty()) {
             conv.id = res.optString("conversationId", "");
@@ -1226,22 +1608,45 @@ final class ApiClient {
 
     static final class SseSubscription implements AutoCloseable {
         private volatile boolean closed = false;
-        private volatile HttpURLConnection activeConn = null;
+        private HttpURLConnection activeConn = null;
         private Thread thread;
 
-        void attach(Thread t) { this.thread = t; }
-        void setConn(HttpURLConnection c) { this.activeConn = c; }
+        synchronized void attach(Thread t) { this.thread = t; }
+
+        boolean setConn(HttpURLConnection c) {
+            synchronized (this) {
+                if (closed) {
+                    if (c != null) {
+                        try { c.disconnect(); } catch (Exception ignored) {}
+                    }
+                    return false;
+                }
+                this.activeConn = c;
+                return true;
+            }
+        }
+
         boolean isClosed() { return closed; }
 
         @Override
         public void close() {
-            closed = true;
-            HttpURLConnection c = activeConn;
-            if (c != null) {
-                try { c.disconnect(); } catch (Exception ignored) {}
+            final HttpURLConnection c;
+            final Thread t;
+            synchronized (this) {
+                closed = true;
+                c = activeConn;
+                activeConn = null;
+                t = thread;
             }
-            if (thread != null) {
-                thread.interrupt();
+            if (c != null) {
+                Thread dc = new Thread(() -> {
+                    try { c.disconnect(); } catch (Exception ignored) {}
+                }, "cybr-sse-close");
+                dc.setDaemon(true);
+                dc.start();
+            }
+            if (t != null) {
+                t.interrupt();
             }
         }
     }
@@ -1258,48 +1663,61 @@ final class ApiClient {
                 BridgeEndpointPolicy.Route[] routes = orderedRoutes(p);
                 BridgeEndpointPolicy.Route connectedRoute = null;
                 Exception lastErr = null;
-                for (BridgeEndpointPolicy.Route route : routes) {
-                    if (sub.isClosed()) break;
-                    long now = SystemClock.elapsedRealtime();
-                    BridgeEndpointPolicy.Attempt attempt = p.acquire(route, now);
-                    if (attempt == null) continue;
-                    HttpURLConnection tryConn = null;
-                    try {
-                        tryConn = (HttpURLConnection) URI.create(route.base + rel).toURL().openConnection();
-                        tryConn.setInstanceFollowRedirects(false);
-                        sub.setConn(tryConn);
-                        tryConn.setRequestMethod("GET");
-                        tryConn.setConnectTimeout(route.connectMs);
-                        tryConn.setReadTimeout(35000);
-                        tryConn.setRequestProperty("Accept", "text/event-stream");
-                        if (token != null && !token.isEmpty()) {
-                            tryConn.setRequestProperty("Authorization", "Bearer " + token);
-                        }
-                        int code = tryConn.getResponseCode();
-                        long fin = SystemClock.elapsedRealtime();
-                        if (code >= 200 && code < 300) {
-                            p.finish(attempt, true, fin);
-                            if (p.shouldPublish(route, fin)) {
-                                activeBaseUrl = route.base;
-                                activeLabel = route.label;
+                for (int pass = 0; pass < 2 && conn == null && !sub.isClosed(); pass++) {
+                    boolean attempted = false;
+                    for (BridgeEndpointPolicy.Route route : routes) {
+                        if (sub.isClosed()) break;
+                        long now = SystemClock.elapsedRealtime();
+                        BridgeEndpointPolicy.Attempt attempt = p.acquire(route, now);
+                        if (attempt == null) continue;
+                        attempted = true;
+                        HttpURLConnection tryConn = null;
+                        try {
+                            tryConn = (HttpURLConnection) URI.create(route.base + rel).toURL().openConnection();
+                            tryConn.setInstanceFollowRedirects(false);
+                            if (!sub.setConn(tryConn)) {
+                                p.finish(attempt, null, SystemClock.elapsedRealtime());
+                                break;
                             }
-                            conn = tryConn;
-                            connectedRoute = route;
-                            break;
-                        }
-                        try { tryConn.disconnect(); } catch (Exception ignored) {}
-                        p.finish(attempt, code < 500, fin);
-                        throw new HttpStatusException(code, "SSE HTTP " + code);
-                    } catch (Exception e) {
-                        if (tryConn != null) {
+                            tryConn.setRequestMethod("GET");
+                            tryConn.setConnectTimeout(route.connectMs);
+                            tryConn.setReadTimeout(35000);
+                            tryConn.setRequestProperty("Accept", "text/event-stream");
+                            if (token != null && !token.isEmpty()) {
+                                tryConn.setRequestProperty("Authorization", "Bearer " + token);
+                            }
+                            int code = tryConn.getResponseCode();
+                            long fin = SystemClock.elapsedRealtime();
+                            if (code >= 200 && code < 300) {
+                                p.finish(attempt, true, fin);
+                                if (p.shouldPublish(route, fin)) {
+                                    activeBaseUrl = route.base;
+                                    activeLabel = route.label;
+                                }
+                                conn = tryConn;
+                                connectedRoute = route;
+                                break;
+                            }
                             try { tryConn.disconnect(); } catch (Exception ignored) {}
+                            p.finish(attempt, code < 500, fin);
+                            throw new HttpStatusException(code, "SSE HTTP " + code);
+                        } catch (Exception e) {
+                            if (tryConn != null) {
+                                try { tryConn.disconnect(); } catch (Exception ignored) {}
+                            }
+                            lastErr = e;
+                            if (e instanceof HttpStatusException) {
+                                int st = ((HttpStatusException) e).status;
+                                if (st >= 300 && st < 500) {
+                                    throw e;
+                                }
+                                continue;
+                            }
+                            p.finish(attempt, sub.isClosed() ? null : Boolean.FALSE, SystemClock.elapsedRealtime());
                         }
-                        lastErr = e;
-                        if (e instanceof HttpStatusException) {
-                            throw e;
-                        }
-                        p.finish(attempt, Boolean.FALSE, SystemClock.elapsedRealtime());
                     }
+                    if (conn != null || attempted || sub.isClosed() || !p.hasInFlight(SystemClock.elapsedRealtime())) break;
+                    p.awaitInFlight(2000L);
                 }
                 if (conn == null || connectedRoute == null) {
                     throw (lastErr != null ? lastErr : new Exception("No reachable bridge route for SSE"));
@@ -1346,25 +1764,38 @@ final class ApiClient {
 
     void stopConversation(String convId) throws Exception {
         String path = "/api/conversations/" + URLEncoder.encode(convId, "UTF-8") + "/stop";
+        transcriptEtags.remove(convId);
+        listEtags.clear();
         requestApi(path, "POST", new JSONObject(), 18000);
+        transcriptEtags.remove(convId);
+        listEtags.clear();
     }
 
     Models.ConversationItem updateConversation(String convId, JSONObject annotations) throws Exception {
         String path = "/api/conversations/" + URLEncoder.encode(convId, "UTF-8");
         JSONObject res = requestApi(path, "PATCH", annotations);
+        forgetFeedRow(convId);
+        transcriptEtags.remove(convId);
+        listEtags.clear();
         JSONObject conv = res.optJSONObject("conversation");
         return Models.parseConversation(conv != null ? conv : res);
     }
 
     void deleteConversation(String convId) throws Exception {
-        String path = "/api/conversations/" + URLEncoder.encode(convId, "UTF-8");
+        String path = "/api/conversations/" + encodePathSegment(convId);
         requestApi(path, "DELETE", null);
+        forgetFeedRow(convId);
         synchronized (transcriptCache) {
             transcriptCache.evictAll();
         }
         transcriptEtags.remove(convId);
-        File df = transcriptDiskFile(convId);
-        if (df != null && df.exists()) df.delete();
+        listEtags.clear();
+        final File df = transcriptDiskFile(convId);
+        if (df != null) {
+            DISK_CACHE_EXEC.execute(() -> {
+                try { if (df.exists()) df.delete(); } catch (Throwable ignored) {}
+            });
+        }
     }
 
     static Bitmap decodeSampledBitmap(byte[] bytes, int maxDimPx) throws Exception {
@@ -1392,6 +1823,15 @@ final class ApiClient {
             throw new Exception("Failed to decode image");
         }
         return decoded;
+    }
+
+    Bitmap getCachedBitmapMemoryOnly(String urlPathOrUrl, int maxDimPx) {
+        if (urlPathOrUrl == null || urlPathOrUrl.trim().isEmpty()) return null;
+        int targetMax = Math.max(200, maxDimPx);
+        Integer epoch = bitmapEpochs.get(urlPathOrUrl);
+        String cacheKey = urlPathOrUrl + "#" + (epoch != null ? epoch : 0) + "#" + targetMax;
+        Bitmap cached = bitmapCache.get(cacheKey);
+        return (cached != null && !cached.isRecycled()) ? cached : null;
     }
 
     Bitmap fetchBitmap(String urlPathOrUrl, int maxDimPx) throws Exception {
@@ -1423,30 +1863,36 @@ final class ApiClient {
         BridgeEndpointPolicy p = this.policy;
         p.updateNetwork(currentNetworkKey());
         Exception lastErr = null;
-        for (BridgeEndpointPolicy.Route route : orderedRoutes(p)) {
-            long now = SystemClock.elapsedRealtime();
-            BridgeEndpointPolicy.Attempt attempt = p.acquire(route, now);
-            if (attempt == null) continue;
-            try {
-                byte[] bytes = rawBytes(route.base + rel, true, route.connectMs, 20000);
-                long fin = SystemClock.elapsedRealtime();
-                p.finish(attempt, true, fin);
-                if (p.shouldPublish(route, fin)) {
-                    activeBaseUrl = route.base;
-                    activeLabel = route.label;
-                }
-                return bytes;
-            } catch (Exception e) {
-                lastErr = e;
-                long fin = SystemClock.elapsedRealtime();
-                if (e instanceof HttpStatusException) {
-                    int st = ((HttpStatusException) e).status;
-                    p.finish(attempt, st < 500, fin);
-                    if (st >= 300) throw e;
-                } else {
-                    p.finish(attempt, Boolean.FALSE, fin);
+        for (int pass = 0; pass < 2; pass++) {
+            boolean attempted = false;
+            for (BridgeEndpointPolicy.Route route : orderedRoutes(p)) {
+                long now = SystemClock.elapsedRealtime();
+                BridgeEndpointPolicy.Attempt attempt = p.acquire(route, now);
+                if (attempt == null) continue;
+                attempted = true;
+                try {
+                    byte[] bytes = rawBytes(route.base + rel, true, route.connectMs, 20000);
+                    long fin = SystemClock.elapsedRealtime();
+                    p.finish(attempt, true, fin);
+                    if (p.shouldPublish(route, fin)) {
+                        activeBaseUrl = route.base;
+                        activeLabel = route.label;
+                    }
+                    return bytes;
+                } catch (Exception e) {
+                    lastErr = e;
+                    long fin = SystemClock.elapsedRealtime();
+                    if (e instanceof HttpStatusException) {
+                        int st = ((HttpStatusException) e).status;
+                        p.finish(attempt, st < 500, fin);
+                        if (st >= 300) throw e;
+                    } else {
+                        p.finish(attempt, Boolean.FALSE, fin);
+                    }
                 }
             }
+            if (attempted || !p.hasInFlight(SystemClock.elapsedRealtime())) break;
+            p.awaitInFlight(2000L);
         }
         throw (lastErr != null ? lastErr : new Exception("Bridge unreachable"));
     }
@@ -1464,30 +1910,36 @@ final class ApiClient {
         BridgeEndpointPolicy p = this.policy;
         p.updateNetwork(currentNetworkKey());
         Exception lastErr = null;
-        for (BridgeEndpointPolicy.Route route : orderedRoutes(p)) {
-            long now = SystemClock.elapsedRealtime();
-            BridgeEndpointPolicy.Attempt attempt = p.acquire(route, now);
-            if (attempt == null) continue;
-            try {
-                streamUrlToOutput(route.base + rel, true, route.connectMs, 30000, out, maxBytes);
-                long fin = SystemClock.elapsedRealtime();
-                p.finish(attempt, true, fin);
-                if (p.shouldPublish(route, fin)) {
-                    activeBaseUrl = route.base;
-                    activeLabel = route.label;
-                }
-                return;
-            } catch (Exception e) {
-                lastErr = e;
-                long fin = SystemClock.elapsedRealtime();
-                if (e instanceof HttpStatusException) {
-                    int st = ((HttpStatusException) e).status;
-                    p.finish(attempt, st < 500, fin);
-                    if (st >= 300) throw e;
-                } else {
-                    p.finish(attempt, Boolean.FALSE, fin);
+        for (int pass = 0; pass < 2; pass++) {
+            boolean attempted = false;
+            for (BridgeEndpointPolicy.Route route : orderedRoutes(p)) {
+                long now = SystemClock.elapsedRealtime();
+                BridgeEndpointPolicy.Attempt attempt = p.acquire(route, now);
+                if (attempt == null) continue;
+                attempted = true;
+                try {
+                    streamUrlToOutput(route.base + rel, true, route.connectMs, 30000, out, maxBytes);
+                    long fin = SystemClock.elapsedRealtime();
+                    p.finish(attempt, true, fin);
+                    if (p.shouldPublish(route, fin)) {
+                        activeBaseUrl = route.base;
+                        activeLabel = route.label;
+                    }
+                    return;
+                } catch (Exception e) {
+                    lastErr = e;
+                    long fin = SystemClock.elapsedRealtime();
+                    if (e instanceof HttpStatusException) {
+                        int st = ((HttpStatusException) e).status;
+                        p.finish(attempt, st < 500, fin);
+                        if (st >= 300) throw e;
+                    } else {
+                        p.finish(attempt, Boolean.FALSE, fin);
+                    }
                 }
             }
+            if (attempted || !p.hasInFlight(SystemClock.elapsedRealtime())) break;
+            p.awaitInFlight(2000L);
         }
         throw (lastErr != null ? lastErr : new Exception("Bridge unreachable"));
     }
@@ -1542,10 +1994,24 @@ final class ApiClient {
         return out;
     }
 
+    private static boolean sameOrigin(String urlA, String urlB) {
+        if (urlA == null || urlA.isEmpty() || urlB == null || urlB.isEmpty()) return false;
+        try {
+            URI a = URI.create(urlA);
+            URI b = URI.create(urlB);
+            if (a.getScheme() == null || b.getScheme() == null || !a.getScheme().equalsIgnoreCase(b.getScheme())) return false;
+            if (a.getHost() == null || b.getHost() == null || !a.getHost().equalsIgnoreCase(b.getHost())) return false;
+            int portA = a.getPort() > 0 ? a.getPort() : ("https".equalsIgnoreCase(a.getScheme()) ? 443 : 80);
+            int portB = b.getPort() > 0 ? b.getPort() : ("https".equalsIgnoreCase(b.getScheme()) ? 443 : 80);
+            return portA == portB;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     private boolean isOwnBridgeUrl(String fullUrl) {
-        if (fullUrl == null) return false;
-        if (!lanUrl.isEmpty() && fullUrl.startsWith(lanUrl)) return true;
-        return !tailscaleUrl.isEmpty() && fullUrl.startsWith(tailscaleUrl);
+        if (fullUrl == null || fullUrl.isEmpty()) return false;
+        return sameOrigin(fullUrl, lanUrl) || sameOrigin(fullUrl, tailscaleUrl);
     }
 
     private static void putAttachmentsJson(JSONObject body, List<Models.AttachmentDraft> attachments) {
@@ -1649,39 +2115,44 @@ final class ApiClient {
         BridgeEndpointPolicy.Route[] routes = orderedRoutes(p);
         boolean mutating = isMutatingMethod(method);
         Exception lastErr = null;
-        for (BridgeEndpointPolicy.Route route : routes) {
-            long now = SystemClock.elapsedRealtime();
-            BridgeEndpointPolicy.Attempt attempt = p.acquire(route, now);
-            if (attempt == null) continue;
-            long t0 = System.currentTimeMillis();
-            try {
-                RawHttpResp res = rawRequest(route.base + path, method, body, route.connectMs, readTimeoutMs, ifNoneMatch);
-                long dt = System.currentTimeMillis() - t0;
-                long fin = SystemClock.elapsedRealtime();
-                p.finish(attempt, true, fin);
-                if (p.shouldPublish(route, fin)) {
-                    activeBaseUrl = route.base;
-                    activeLabel = route.label;
-                    lastLatencyMs = dt;
-                }
-                lastLsConnected = true;
-                return res;
-            } catch (Exception e) {
-                lastErr = e;
-                long fin = SystemClock.elapsedRealtime();
-                if (e instanceof HttpStatusException) {
-                    int st = ((HttpStatusException) e).status;
-                    p.finish(attempt, st >= 300 && st < 500, fin);
-                    if (mutating || (st >= 300 && st < 500)) {
-                        throw e;
+        for (int pass = 0; pass < 2; pass++) {
+            boolean attempted = false;
+            for (BridgeEndpointPolicy.Route route : routes) {
+                long now = SystemClock.elapsedRealtime();
+                BridgeEndpointPolicy.Attempt attempt = p.acquire(route, now);
+                if (attempt == null) continue;
+                attempted = true;
+                long t0 = System.currentTimeMillis();
+                try {
+                    RawHttpResp res = rawRequest(route.base + path, method, body, route.connectMs, readTimeoutMs, ifNoneMatch);
+                    long dt = System.currentTimeMillis() - t0;
+                    long fin = SystemClock.elapsedRealtime();
+                    p.finish(attempt, true, fin);
+                    if (p.shouldPublish(route, fin)) {
+                        activeBaseUrl = route.base;
+                        activeLabel = route.label;
+                        lastLatencyMs = dt;
                     }
-                } else if (e instanceof AmbiguousDeliveryException) {
-                    p.finish(attempt, Boolean.FALSE, fin);
-                    throw e;
-                } else {
-                    p.finish(attempt, Boolean.FALSE, fin);
+                    return res;
+                } catch (Exception e) {
+                    lastErr = e;
+                    long fin = SystemClock.elapsedRealtime();
+                    if (e instanceof HttpStatusException) {
+                        int st = ((HttpStatusException) e).status;
+                        p.finish(attempt, st >= 300 && st < 500, fin);
+                        if (mutating || (st >= 300 && st < 500)) {
+                            throw e;
+                        }
+                    } else if (e instanceof AmbiguousDeliveryException) {
+                        p.finish(attempt, Boolean.FALSE, fin);
+                        throw e;
+                    } else {
+                        p.finish(attempt, Boolean.FALSE, fin);
+                    }
                 }
             }
+            if (attempted || !p.hasInFlight(SystemClock.elapsedRealtime())) break;
+            p.awaitInFlight(2000L);
         }
         long fin = SystemClock.elapsedRealtime();
         if (p.offline(fin)) {

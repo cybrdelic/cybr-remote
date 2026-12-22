@@ -1,9 +1,13 @@
 import { spawn, execFile } from "node:child_process";
 import fs from "node:fs";
+import fsp from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
+import { StringDecoder } from "node:string_decoder";
 import { normalizeApprovalMode } from "./provider-settings.mjs";
-import { buildTurnOutcomeEvent, stringifyCompact as sharedStringifyCompact } from "./shared-utils.mjs";
+import { estimateTokenCostUsd, recordTurnCost } from "./credit-ledger.mjs";
+import { buildTurnOutcomeEvent, countLines, stringifyCompact as sharedStringifyCompact } from "./shared-utils.mjs";
+import { cleanCommandPreview, detectCliAgentDelegation, extractExitCode, extractLastMeaningfulLine, extractSpawnedSessionIds } from "./agent-command-classify.mjs";
 
 function approvalToAcpMode(mode) {
   const m = normalizeApprovalMode(mode, "ask");
@@ -40,6 +44,8 @@ function mapAcpKind(rawKind, title = "") {
   const k = String(rawKind || "").toLowerCase();
   const t = String(title || "").toLowerCase();
   if (t.includes("browser") || k === "fetch") return "browser";
+  if (t.includes("subagent") || t.includes("swarm") || t.includes("send_message") || t.includes("invoke_subagent") || k === "agent" || k === "subagent") return "subagent";
+  if (t.includes("workflow")) return "workflow";
   if (k === "read") return "read";
   if (k === "edit" || k === "delete" || k === "move") return "edit";
   if (k === "search") return "search";
@@ -51,17 +57,20 @@ function mapAcpKind(rawKind, title = "") {
 function mapAcpStepStatus(rawStatus) {
   const s = String(rawStatus || "").toLowerCase();
   if (s === "completed") return "DONE";
-  if (s === "failed" || s === "cancelled" || s === "canceled") return "STOPPED";
+  if (s === "failed") return "ERROR";
+  if (s === "cancelled" || s === "canceled") return "STOPPED";
   if (s === "waiting" || s === "pending") return "WAITING";
   return "RUNNING";
 }
 
 function formatAcpStepLabel(kind, status, title) {
   if (kind === "browser") return status === "DONE" ? "Used browser" : "Using browser";
+  if (kind === "subagent") return status === "DONE" ? "Subagent" : (status === "RUNNING" ? "Running subagent" : "Subagent");
+  if (kind === "workflow") return status === "DONE" ? "Workflow" : "Running workflow";
   if (kind === "read") return "Read";
   if (kind === "edit") return "Edited";
   if (kind === "search") return "Searched";
-  if (kind === "command") return status === "RUNNING" ? "Running command" : "Ran";
+  if (kind === "command") return status === "RUNNING" ? "Running command" : (status === "ERROR" ? "Command failed" : "Ran");
   return title ? String(title).slice(0, 32) : "Step";
 }
 
@@ -69,6 +78,10 @@ const stringifyCompact = (obj, maxLen = 3500) => sharedStringifyCompact(obj, max
 
 export class AcpManager {
   #saveTimer = null;
+  #saveSeq = 0;
+  #asyncSaveChain = Promise.resolve();
+  #loadingPromises = new Map();
+  #discoverPromise = null;
 
   constructor({ onEvent = null, agyPath = "", storePath = DEFAULT_ACP_STORE_FILE } = {}) {
     this.onEvent = onEvent;
@@ -92,26 +105,55 @@ export class AcpManager {
 
   #sanitizePersistedItems(items) {
     if (!Array.isArray(items)) return [];
-    return items.slice(-120).map((it, idx) => ({
+    const clipField = (v, n) => {
+      const s = typeof v === "string" ? v : "";
+      return s.length > n ? `${s.slice(0, n)}\n…(truncated)` : s;
+    };
+    return items.slice(-120).filter((it) => {
+      if (!it || typeof it !== "object") return false;
+      // Drop empty ghost assistant bubbles created by older versions on unhandled updates.
+      if (it.kind === "assistant" && !String(it.text || "").trim()
+          && !(it.activity?.steps?.length) && !(it.activity?.thoughts?.length)
+          && !(it.filesChanged?.length) && !(it.media?.length) && !(it.artifacts?.length)) {
+        return false;
+      }
+      return true;
+    }).map((it, idx) => ({
       stepIndex: typeof it.stepIndex === "number" ? it.stepIndex : idx,
       kind: it.kind === "user" ? "user" : "assistant",
       timestamp: it.timestamp || new Date().toISOString(),
       model: String(it.model || ""),
-      text: String(it.text || ""),
+      text: clipField(it.text || "", 65536),
       isLive: false,
       wasStopped: Boolean(it.wasStopped),
+      ...(it.turnUsage ? { turnUsage: it.turnUsage } : {}),
       activity: it.activity ? {
         durationSec: Number(it.activity.durationSec || 0),
         exploredCount: Number(it.activity.exploredCount || 0),
-        thoughts: Array.isArray(it.activity.thoughts) ? [...it.activity.thoughts] : [],
-        steps: Array.isArray(it.activity.steps) ? it.activity.steps.map((s) => ({
-          ...s,
-          status: s.status === "RUNNING" || s.status === "WAITING" ? "STOPPED" : s.status,
-        })) : [],
+        thoughts: Array.isArray(it.activity.thoughts)
+          ? it.activity.thoughts.slice(-24).map((t) => clipField(t, 4096))
+          : [],
+        steps: Array.isArray(it.activity.steps)
+          ? it.activity.steps.slice(-120).map((s) => {
+              const { _fullArgs, _fullOutput, _startedMs, ...rest } = s || {};
+              return {
+                ...rest,
+                args: clipField(rest.args || "", 3072),
+                output: clipField(rest.output || "", 4096),
+                diffSnippet: clipField(rest.diffSnippet || "", 4096),
+                status: rest.status === "RUNNING" || rest.status === "WAITING" ? "STOPPED" : rest.status,
+              };
+            })
+          : [],
+        events: Array.isArray(it.activity.events)
+          ? it.activity.events.slice(-160).map((ev) => (ev?.type === "thought" && ev.text
+              ? { ...ev, text: clipField(ev.text, 4096) }
+              : ev))
+          : [],
       } : null,
-      filesChanged: Array.isArray(it.filesChanged) ? [...it.filesChanged] : [],
-      artifacts: Array.isArray(it.artifacts) ? [...it.artifacts] : [],
-      media: Array.isArray(it.media) ? [...it.media] : [],
+      filesChanged: Array.isArray(it.filesChanged) ? it.filesChanged.slice(0, 64) : [],
+      artifacts: Array.isArray(it.artifacts) ? it.artifacts.slice(0, 48) : [],
+      media: Array.isArray(it.media) ? it.media.slice(0, 48) : [],
     }));
   }
 
@@ -133,6 +175,8 @@ export class AcpManager {
           source: "acp",
           cwd: String(raw.cwd || path.join(HOME, ".gemini", "antigravity", "scratch")),
           projectId: String(raw.projectId || "outside-of-project"),
+          parentConversationId: String(raw.parentConversationId || ""),
+          spawnedBy: String(raw.spawnedBy || ""),
           title: String(raw.title || "ACP Session"),
           summary: String(raw.summary || ""),
           createTime: String(raw.createTime || new Date().toISOString()),
@@ -182,55 +226,90 @@ export class AcpManager {
     } catch {}
   }
 
+  #buildStorePayloadJson() {
+    const sessions = Array.from(this.sessions.values())
+      .sort((a, b) => String(b.updateTime || "").localeCompare(String(a.updateTime || "")))
+      .slice(0, 80)
+      .map((s) => ({
+        id: s.id,
+        rawSid: s.rawSid,
+        cwd: s.cwd,
+        projectId: s.projectId,
+        parentConversationId: s.parentConversationId || "",
+        spawnedBy: s.spawnedBy || "",
+        title: s.title,
+        summary: s.summary,
+        createTime: s.createTime,
+        updateTime: s.updateTime,
+        pinned: Boolean(s.pinned),
+        starred: Boolean(s.starred),
+        archived: Boolean(s.archived),
+        runState: s.runState,
+        activeModel: s.activeModel,
+        effort: s.effort || "",
+        approvalMode: s.approvalMode || "ask",
+        lastReplySnippet: s.lastReplySnippet,
+        stoppedMidTurn: Boolean(s.stoppedMidTurn),
+        stopReason: s.stopReason,
+        hasCompletedTurn: Boolean(s.hasCompletedTurn),
+        referencedPaths: Array.isArray(s.referencedPaths) ? s.referencedPaths.slice(0, 120) : [],
+        filesChanged: Array.isArray(s.filesChanged) ? s.filesChanged.slice(0, 120) : [],
+        items: this.#sanitizePersistedItems(s.items),
+        context: { ...s.context },
+      }));
+    return JSON.stringify({ version: 1, availableModels: this.availableModels, sessions });
+  }
+
   saveNow() {
     if (!this.storePath) return;
     if (this.#saveTimer) {
       clearTimeout(this.#saveTimer);
       this.#saveTimer = null;
     }
+    const tmp = `${this.storePath}.${process.pid}.${Date.now()}.${++this.#saveSeq}.tmp`;
     try {
-      const dir = path.dirname(this.storePath);
-      fs.mkdirSync(dir, { recursive: true });
-      const sessions = Array.from(this.sessions.values())
-        .sort((a, b) => String(b.updateTime || "").localeCompare(String(a.updateTime || "")))
-        .slice(0, 80)
-        .map((s) => ({
-          id: s.id,
-          rawSid: s.rawSid,
-          cwd: s.cwd,
-          projectId: s.projectId,
-          title: s.title,
-          summary: s.summary,
-          createTime: s.createTime,
-          updateTime: s.updateTime,
-          pinned: Boolean(s.pinned),
-          starred: Boolean(s.starred),
-          archived: Boolean(s.archived),
-          runState: s.runState,
-          activeModel: s.activeModel,
-          effort: s.effort || "",
-          approvalMode: s.approvalMode || "ask",
-          lastReplySnippet: s.lastReplySnippet,
-          stoppedMidTurn: Boolean(s.stoppedMidTurn),
-          stopReason: s.stopReason,
-          hasCompletedTurn: Boolean(s.hasCompletedTurn),
-          referencedPaths: Array.isArray(s.referencedPaths) ? s.referencedPaths.slice(0, 120) : [],
-          filesChanged: Array.isArray(s.filesChanged) ? s.filesChanged.slice(0, 120) : [],
-          items: this.#sanitizePersistedItems(s.items),
-          context: { ...s.context },
-        }));
-      const tmp = `${this.storePath}.${process.pid}.${Date.now()}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify({ version: 1, availableModels: this.availableModels, sessions }, null, 2), "utf8");
-      fs.renameSync(tmp, this.storePath);
-    } catch {}
+      fs.mkdirSync(path.dirname(this.storePath), { recursive: true });
+      const body = this.#buildStorePayloadJson();
+      fs.writeFileSync(tmp, body, "utf8");
+      try {
+        fs.renameSync(tmp, this.storePath);
+      } catch {
+        // Windows AV/indexer fallback + guaranteed tmp cleanup
+        fs.writeFileSync(this.storePath, body, "utf8");
+        try { fs.unlinkSync(tmp); } catch {}
+      }
+    } catch {
+      try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
+    }
   }
 
-  #scheduleSave(delayMs = 150) {
+  #saveAsync() {
+    if (!this.storePath) return;
+    const body = this.#buildStorePayloadJson();
+    const storePath = this.storePath;
+    const tmp = `${storePath}.${process.pid}.${Date.now()}.${++this.#saveSeq}.tmp`;
+    this.#asyncSaveChain = this.#asyncSaveChain.then(async () => {
+      try {
+        await fsp.mkdir(path.dirname(storePath), { recursive: true });
+        await fsp.writeFile(tmp, body, "utf8");
+        try {
+          await fsp.rename(tmp, storePath);
+        } catch {
+          await fsp.writeFile(storePath, body, "utf8");
+          await fsp.unlink(tmp).catch(() => {});
+        }
+      } catch {
+        await fsp.unlink(tmp).catch(() => {});
+      }
+    });
+  }
+
+  #scheduleSave(delayMs = 350) {
     if (!this.storePath) return;
     if (this.#saveTimer) return;
     this.#saveTimer = setTimeout(() => {
       this.#saveTimer = null;
-      this.saveNow();
+      this.#saveAsync();
     }, delayMs);
     if (typeof this.#saveTimer.unref === "function") this.#saveTimer.unref();
   }
@@ -239,32 +318,39 @@ export class AcpManager {
     if (!sess) return;
     await this.ensureInitialized();
     if (sess.loadedInChild) return;
-    const hadItems = Array.isArray(sess.items) && sess.items.length > 0;
-    sess._suppressReplayUpdates = hadItems;
-    try {
-      const loadRes = await this.sendRequest("session/load", {
-        sessionId: sess.rawSid,
-        cwd: sess.cwd && fs.existsSync(sess.cwd) ? sess.cwd : path.join(HOME, ".gemini", "antigravity", "scratch"),
-        mcpServers: [],
-      }, 15000);
-      sess.loadedInChild = true;
-      const avail = loadRes?.models && Array.isArray(loadRes.models.availableModels) ? loadRes.models.availableModels : [];
-      if (avail.length > 0) {
-        this.availableModels = avail;
-        this.modelsFetchedAt = Date.now();
+    const existing = this.#loadingPromises.get(sess.id);
+    if (existing) return existing;
+    const loadPromise = (async () => {
+      const hadItems = Array.isArray(sess.items) && sess.items.length > 0;
+      sess._suppressReplayUpdates = hadItems;
+      try {
+        const loadRes = await this.sendRequest("session/load", {
+          sessionId: sess.rawSid,
+          cwd: sess.cwd && fs.existsSync(sess.cwd) ? sess.cwd : path.join(HOME, ".gemini", "antigravity", "scratch"),
+          mcpServers: [],
+        }, 15000);
+        sess.loadedInChild = true;
+        const avail = loadRes?.models && Array.isArray(loadRes.models.availableModels) ? loadRes.models.availableModels : [];
+        if (avail.length > 0) {
+          this.availableModels = avail;
+          this.modelsFetchedAt = Date.now();
+        }
+        const wantModel = String(sess.activeModel || "").trim();
+        const loadedModel = String(loadRes?.models?.currentModelId || "").trim();
+        if (wantModel && wantModel !== "agy-acp" && wantModel.toLowerCase() !== loadedModel.toLowerCase()) {
+          await this.sendRequest("session/set_model", { sessionId: sess.rawSid, modelId: wantModel }, 8000).catch(() => {});
+        }
+        await this.#applySessionRuntimeConfig(sess, {
+          effort: sess.effort || "",
+          approvalMode: sess.approvalMode && sess.approvalMode !== "ask" ? sess.approvalMode : "",
+        });
+      } finally {
+        sess._suppressReplayUpdates = false;
+        this.#loadingPromises.delete(sess.id);
       }
-      const wantModel = String(sess.activeModel || "").trim();
-      const loadedModel = String(loadRes?.models?.currentModelId || "").trim();
-      if (wantModel && wantModel !== "agy-acp" && wantModel.toLowerCase() !== loadedModel.toLowerCase()) {
-        await this.sendRequest("session/set_model", { sessionId: sess.rawSid, modelId: wantModel }, 8000).catch(() => {});
-      }
-      await this.#applySessionRuntimeConfig(sess, {
-        effort: sess.effort || "",
-        approvalMode: sess.approvalMode && sess.approvalMode !== "ask" ? sess.approvalMode : "",
-      });
-    } finally {
-      sess._suppressReplayUpdates = false;
-    }
+    })();
+    this.#loadingPromises.set(sess.id, loadPromise);
+    return loadPromise;
   }
 
   async #applySessionRuntimeConfig(sess, { effort = "", approvalMode = "" } = {}) {
@@ -397,18 +483,23 @@ export class AcpManager {
     if (!forceRefresh && this.availableModels.length > 0 && (Date.now() - this.modelsFetchedAt) < 300_000) {
       return this.availableModels;
     }
-    try {
-      await this.ensureInitialized();
-      const scratchDir = path.join(HOME, ".gemini", "antigravity", "scratch");
-      const cwd = fs.existsSync(scratchDir) ? scratchDir : HOME;
-      const res = await this.sendRequest("session/new", { cwd, mcpServers: [] }, 10000);
-      const list = Array.isArray(res?.models?.availableModels) ? res.models.availableModels : [];
-      if (list.length > 0) {
-        this.availableModels = list;
-        this.modelsFetchedAt = Date.now();
-      }
-    } catch {}
-    return this.availableModels;
+    if (this.#discoverPromise) return this.#discoverPromise;
+    this.#discoverPromise = (async () => {
+      try {
+        await this.ensureInitialized();
+        const scratchDir = path.join(HOME, ".gemini", "antigravity", "scratch");
+        const cwd = fs.existsSync(scratchDir) ? scratchDir : HOME;
+        const res = await this.sendRequest("session/new", { cwd, mcpServers: [] }, 10000);
+        const list = Array.isArray(res?.models?.availableModels) ? res.models.availableModels : [];
+        if (list.length > 0) {
+          this.availableModels = list;
+          this.modelsFetchedAt = Date.now();
+          this.#scheduleSave(500);
+        }
+      } catch {}
+      return this.availableModels;
+    })().finally(() => { this.#discoverPromise = null; });
+    return this.#discoverPromise;
   }
 
   isInstalled() {
@@ -460,7 +551,9 @@ export class AcpManager {
   spawnChild() {
     if (this.child && !this.child.killed) return Promise.resolve();
     return new Promise((resolve, reject) => {
+      let settled = false;
       this.buffer = "";
+      const decoder = new StringDecoder("utf8");
       const p = spawn(this.agyPath, ["acp", "--stdio"], {
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
@@ -468,7 +561,12 @@ export class AcpManager {
       this.child = p;
 
       p.stdout.on("data", (chunk) => {
-        this.buffer += chunk.toString("utf8");
+        const piece = typeof chunk === "string" ? chunk : decoder.write(chunk);
+        if (this.buffer.length + piece.length > 32 * 1024 * 1024) {
+          this.buffer = "";
+          return;
+        }
+        this.buffer += piece;
         let nl;
         while ((nl = this.buffer.indexOf("\n")) !== -1) {
           const line = this.buffer.slice(0, nl).trim();
@@ -488,6 +586,32 @@ export class AcpManager {
         }
       });
 
+      const resetOnDeadChild = (reason) => {
+        let anyStopped = false;
+        for (const sess of this.sessions.values()) {
+          sess.loadedInChild = false;
+          const hadPerms = sess.pendingPermissions.size > 0;
+          if (hadPerms) sess.pendingPermissions.clear();
+          if (sess.runState === "RUN_STATE_RUNNING" || sess.runState === "RUN_STATE_CANCELLING" || hadPerms) {
+            sess.runState = "RUN_STATE_IDLE";
+            sess.currentFocus = "";
+            sess.stoppedMidTurn = true;
+            sess.stopReason = reason;
+            anyStopped = true;
+            const last = sess.items[sess.items.length - 1];
+            if (last && last.kind === "assistant" && last.isLive) {
+              last.isLive = false;
+              last.wasStopped = true;
+              for (const st of last.activity?.steps || []) {
+                if (st.status === "RUNNING" || st.status === "WAITING") st.status = "STOPPED";
+              }
+            }
+            this.#emitProgress(sess, true);
+          }
+        }
+        if (anyStopped) this.#scheduleSave(50);
+      };
+
       p.on("error", (err) => {
         this.initialized = false;
         this.child = null;
@@ -497,7 +621,8 @@ export class AcpManager {
           pnd.reject(err);
         }
         this.pendingRpc.clear();
-        reject(err);
+        resetOnDeadChild(`ACP spawn failed: ${err.message || err}`);
+        if (!settled) { settled = true; reject(err); }
       });
 
       p.on("exit", (code) => {
@@ -509,25 +634,13 @@ export class AcpManager {
           pnd.reject(exitErr);
         }
         this.pendingRpc.clear();
-        let anyStopped = false;
-        for (const sess of this.sessions.values()) {
-          sess.loadedInChild = false;
-          if (sess.runState === "RUN_STATE_RUNNING" || sess.runState === "RUN_STATE_CANCELLING") {
-            sess.runState = "RUN_STATE_IDLE";
-            sess.stoppedMidTurn = true;
-            sess.stopReason = `ACP process exited (${code})`;
-            anyStopped = true;
-            const last = sess.items[sess.items.length - 1];
-            if (last && last.kind === "assistant" && last.isLive) {
-              last.isLive = false;
-              last.wasStopped = true;
-            }
-          }
-        }
-        if (anyStopped) this.#scheduleSave(50);
+        resetOnDeadChild(`ACP process exited (${code})`);
+        if (!settled) { settled = true; reject(exitErr); }
       });
 
-      resolve();
+      p.once("spawn", () => {
+        if (!settled) { settled = true; resolve(); }
+      });
     });
   }
 
@@ -731,6 +844,7 @@ export class AcpManager {
         exploredCount: 0,
         thoughts: [],
         steps: [],
+        events: [],
       },
       _startMs: Date.now(),
       _stepsById: new Map(),
@@ -779,6 +893,11 @@ export class AcpManager {
       return;
     }
 
+    // Only create/touch a live assistant turn for actual assistant content/tool updates (no ghost bubbles).
+    if (kind !== "agent_message_chunk" && kind !== "agent_thought_chunk" && kind !== "tool_call" && kind !== "tool_call_update") {
+      return;
+    }
+
     const turn = this.ensureLiveAssistantTurn(sess);
     turn.activity.durationSec = Math.max(1, Math.round((Date.now() - turn._startMs) / 1000));
 
@@ -789,8 +908,16 @@ export class AcpManager {
       if (text) {
         turn.text += text;
         sess.lastReplySnippet = turn.text.replace(/\s+/g, " ").trim().slice(0, 180);
+        this.onEvent?.({
+          type: "transcript_delta",
+          convId: sess.id,
+          stepIndex: turn.stepIndex,
+          kind: "text",
+          delta: text,
+          totalLen: turn.text.length,
+        });
         this.#emitProgress(sess, false);
-        this.#scheduleSave(600);
+        this.#scheduleSave(2500);
       }
       return;
     }
@@ -800,8 +927,23 @@ export class AcpManager {
         ? upd.content.text
         : (typeof upd.text === "string" ? upd.text : "");
       if (text) {
-        if (!turn.activity.thoughts.length) turn.activity.thoughts.push("");
-        turn.activity.thoughts[0] += text;
+        if (!Array.isArray(turn.activity.events)) turn.activity.events = [];
+        const lastEv = turn.activity.events[turn.activity.events.length - 1];
+        if (!turn.activity.thoughts.length || (lastEv && lastEv.type !== "thought")) {
+          turn.activity.thoughts.push(text);
+          turn.activity.events.push({ type: "thought", text, ts: sess.updateTime });
+        } else {
+          turn.activity.thoughts[turn.activity.thoughts.length - 1] += text;
+          if (lastEv && lastEv.type === "thought") lastEv.text += text;
+          else turn.activity.events.push({ type: "thought", text: turn.activity.thoughts[turn.activity.thoughts.length - 1], ts: sess.updateTime });
+        }
+        this.onEvent?.({
+          type: "transcript_delta",
+          convId: sess.id,
+          stepIndex: turn.stepIndex,
+          kind: "thought",
+          delta: text,
+        });
         this.#emitProgress(sess, false);
       }
       return;
@@ -810,17 +952,28 @@ export class AcpManager {
     if (kind === "tool_call" || kind === "tool_call_update") {
       const tcId = String(upd.toolCallId || `tc_${turn.activity.steps.length}`);
       let st = turn._stepsById.get(tcId);
-      const mappedKind = upd.kind ? mapAcpKind(upd.kind, upd.title) : (st ? st.kind : "tool");
+      let mappedKind = upd.kind ? mapAcpKind(upd.kind, upd.title) : (st ? st.kind : "tool");
       const mappedStatus = upd.status ? mapAcpStepStatus(upd.status) : (st ? st.status : "RUNNING");
       const title = upd.title ? String(upd.title) : (st ? st.summary : "Step");
-      const label = formatAcpStepLabel(mappedKind, mappedStatus, title);
+      const rawCmd = upd.rawInput && typeof upd.rawInput === "object"
+        ? String(upd.rawInput.command || upd.rawInput.CommandLine || upd.rawInput.cmd || "")
+        : "";
+      const cliAgent = mappedKind === "command" ? detectCliAgentDelegation(rawCmd, title) : null;
+      if (cliAgent) mappedKind = "subagent";
+      const label = cliAgent
+        ? (mappedStatus === "RUNNING" ? cliAgent.labelRunning : cliAgent.labelDone)
+        : formatAcpStepLabel(mappedKind, mappedStatus, title);
 
       if (!st) {
+        const rawIn = upd.rawInput !== undefined ? sharedStringifyCompact(upd.rawInput, 200_000) : "";
+        const rawOut = upd.rawOutput !== undefined ? sharedStringifyCompact(upd.rawOutput, 200_000) : "";
+        const exitCode = extractExitCode(rawOut);
         st = {
           name: tcId,
+          stepId: tcId,
           kind: mappedKind,
           label,
-          summary: title,
+          summary: cliAgent ? cliAgent.agentRole : title,
           filePath: "",
           fileName: "",
           isReadOnly: mappedKind === "read" || mappedKind === "search",
@@ -828,32 +981,80 @@ export class AcpManager {
           addedLines: 0,
           removedLines: 0,
           diffSnippet: "",
-          args: stringifyCompact(upd.rawInput),
-          output: stringifyCompact(upd.rawOutput),
+          args: stringifyCompact(upd.rawInput, 8192),
+          output: stringifyCompact(upd.rawOutput, 12288),
+          argsTruncated: rawIn.length > 8192,
+          outputTruncated: rawOut.length > 12288,
+          totalOutputLines: countLines(rawOut),
+          durationSec: 0,
+          startedMs: Date.now(),
+          _startedMs: Date.now(),
+          _fullArgs: rawIn,
+          _fullOutput: rawOut,
           status: mappedStatus,
+          commandLine: rawCmd ? cleanCommandPreview(rawCmd, 160) : "",
+          ...(exitCode !== null ? { exitCode } : {}),
+          lastOutputLine: extractLastMeaningfulLine(rawOut, 140),
+          ...(cliAgent ? {
+            agentAction: cliAgent.agentAction,
+            agentRole: cliAgent.agentRole,
+            agentType: cliAgent.agentType,
+            agentModel: cliAgent.agentModel,
+            agentPrompt: cliAgent.agentPrompt,
+          } : (mappedKind === "subagent" ? {
+            agentAction: "spawn",
+            agentRole: title.slice(0, 88),
+            agentType: "acp",
+          } : {})),
           subagentConvId: "",
           questions: [],
           media: [],
         };
         turn._stepsById.set(tcId, st);
+        const stepIndexInTurn = turn.activity.steps.length;
         turn.activity.steps.push(st);
+        if (!Array.isArray(turn.activity.events)) turn.activity.events = [];
+        turn.activity.events.push({ type: "step", stepIndex: stepIndexInTurn, ts: sess.updateTime });
         if (st.isReadOnly) turn.activity.exploredCount++;
       } else {
-        if (upd.kind) st.kind = mappedKind;
+        if (upd.kind || cliAgent) st.kind = mappedKind;
         if (upd.status) st.status = mappedStatus;
-        if (upd.title) st.summary = title;
-        st.label = formatAcpStepLabel(st.kind, st.status, st.summary);
-        if (upd.rawInput !== undefined) st.args = stringifyCompact(upd.rawInput);
-        if (upd.rawOutput !== undefined) st.output = stringifyCompact(upd.rawOutput);
+        if (upd.title) st.summary = cliAgent ? cliAgent.agentRole : title;
+        st.label = cliAgent
+          ? (st.status === "RUNNING" ? cliAgent.labelRunning : cliAgent.labelDone)
+          : formatAcpStepLabel(st.kind, st.status, st.summary);
+        if (rawCmd && !st.commandLine) st.commandLine = cleanCommandPreview(rawCmd, 160);
+        if (upd.rawInput !== undefined) {
+          const rawIn = sharedStringifyCompact(upd.rawInput, 200_000);
+          st._fullArgs = rawIn;
+          st.args = stringifyCompact(upd.rawInput, 8192);
+          st.argsTruncated = rawIn.length > 8192;
+        }
+        if (upd.rawOutput !== undefined) {
+          const rawOut = sharedStringifyCompact(upd.rawOutput, 200_000);
+          st._fullOutput = rawOut;
+          st.output = stringifyCompact(upd.rawOutput, 12288);
+          st.outputTruncated = rawOut.length > 12288;
+          st.totalOutputLines = countLines(rawOut);
+          const ec = extractExitCode(rawOut);
+          if (ec !== null) st.exitCode = ec;
+          const lastLn = extractLastMeaningfulLine(rawOut, 140);
+          if (lastLn) st.lastOutputLine = lastLn;
+        }
+        if (st._startedMs && (mappedStatus === "DONE" || mappedStatus === "STOPPED" || mappedStatus === "ERROR")) {
+          st.durationSec = Math.max(1, Math.round((Date.now() - st._startedMs) / 1000));
+        }
       }
 
       this.#recordStepFilesAndDiffs(sess, turn, st, upd);
       sess.currentFocus = `${st.label}${st.summary && st.summary !== st.label ? " · " + st.summary : ""}`;
+      this.#emitProgress(sess, kind === "tool_call");
+      this.#scheduleSave(2500);
+      return;
     }
-    this.#emitProgress(sess, kind === "session_info_update");
   }
 
-  async createSession({ cwd, title, prompt, model, effort = "", approvalMode = "" }) {
+  async createSession({ cwd, title, prompt, model, effort = "", approvalMode = "", parentConversationId = "", spawnedBy = "" }) {
     await this.ensureInitialized();
     const resolvedCwd = cwd && fs.existsSync(cwd) ? cwd : path.join(HOME, ".gemini", "antigravity", "scratch");
     const created = await this.sendRequest("session/new", {
@@ -888,6 +1089,8 @@ export class AcpManager {
       source: "acp",
       cwd: resolvedCwd,
       projectId: path.basename(resolvedCwd) || "outside-of-project",
+      parentConversationId: String(parentConversationId || "").trim(),
+      spawnedBy: String(spawnedBy || "").trim(),
       title: (title && String(title).trim()) || String(prompt || "ACP Session").replace(/\s+/g, " ").slice(0, 56),
       summary: String(prompt || "").slice(0, 140),
       createTime: now,
@@ -934,11 +1137,10 @@ export class AcpManager {
       effort: normEff,
       approvalMode: normAppr !== "ask" ? normAppr : "",
     });
-    this.saveNow();
-
     if (prompt && String(prompt).trim()) {
       this.startPromptTurn(sess, String(prompt).trim());
     }
+    this.#scheduleSave(200);
 
     return {
       conversation: this.serializeConversationItem(sess),
@@ -980,29 +1182,46 @@ export class AcpManager {
     return available[0].modelId;
   }
 
-  startPromptTurn(sess, promptText) {
-    const userItem = {
-      stepIndex: sess.items.length,
-      kind: "user",
-      timestamp: new Date().toISOString(),
-      model: "",
-      text: promptText,
-      isLive: false,
-      wasStopped: false,
-      activity: null,
-      filesChanged: [],
-      artifacts: [],
-      media: [],
-    };
-    sess.items.push(userItem);
-    sess.runState = "RUN_STATE_RUNNING";
-    sess.stoppedMidTurn = false;
-    sess.stopReason = "";
-    sess.currentFocus = "Thinking…";
-    sess.updateTime = new Date().toISOString();
-    sess.context.turnCount++;
+  startPromptTurn(sess, promptText, existingOptimistic = null) {
+    if (!existingOptimistic) {
+      const userItem = {
+        stepIndex: sess.items.length,
+        kind: "user",
+        timestamp: new Date().toISOString(),
+        model: "",
+        text: promptText,
+        isLive: false,
+        wasStopped: false,
+        activity: null,
+        filesChanged: [],
+        artifacts: [],
+        media: [],
+      };
+      sess.items.push(userItem);
+      sess.runState = "RUN_STATE_RUNNING";
+      sess.stoppedMidTurn = false;
+      sess.stopReason = "";
+      sess.currentFocus = "Thinking…";
+      sess.updateTime = new Date().toISOString();
+      sess.context.turnCount++;
+    }
 
+    const turnToken = ++this.#saveSeq;
+    sess._activeTurnToken = turnToken;
     const assistantTurn = this.ensureLiveAssistantTurn(sess);
+    this.#emitProgress(sess, true);
+    this.#scheduleSave(400);
+
+    const finalizeSteps = (endStatus) => {
+      for (const st of assistantTurn.activity?.steps || []) {
+        if (st.status === "RUNNING" || st.status === "WAITING") {
+          st.status = endStatus;
+          if (st._startedMs && !st.durationSec) {
+            st.durationSec = Math.max(1, Math.round((Date.now() - st._startedMs) / 1000));
+          }
+        }
+      }
+    };
 
     this.sendRequest("session/prompt", {
       sessionId: sess.rawSid,
@@ -1013,6 +1232,7 @@ export class AcpManager {
         assistantTurn.isLive = false;
         assistantTurn.activity.durationSec = Math.max(1, Math.round((Date.now() - assistantTurn._startMs) / 1000));
         sess.context.totalDurationSec += assistantTurn.activity.durationSec;
+        finalizeSteps(stopReason === "cancelled" ? "STOPPED" : "DONE");
 
         if (res && res.usage) {
           const inTok = Number(res.usage.inputTokens || 0);
@@ -1040,12 +1260,37 @@ export class AcpManager {
             cacheReadTokens: cacheTok,
             totalTokens: totTok,
           });
+          const costInfo = estimateTokenCostUsd({
+            model: sess.activeModel || "agy-acp",
+            inputTokens: inTok,
+            outputTokens: outTok,
+            cacheReadTokens: cacheTok,
+          });
+          assistantTurn.turnUsage = {
+            inputTokens: inTok,
+            outputTokens: outTok,
+            cacheReadTokens: cacheTok,
+            estCostUsd: costInfo.estCostUsd,
+          };
+          recordTurnCost({
+            provider: "gemini",
+            convId: sess.id,
+            title: sess.title || "ACP Session",
+            model: sess.activeModel || "agy-acp",
+            inputTokens: inTok,
+            outputTokens: outTok,
+            cacheReadTokens: cacheTok,
+            costUsd: costInfo.estCostUsd,
+            exact: false,
+          });
         }
 
-        sess.pendingPermissions.clear();
-        sess.runState = "RUN_STATE_IDLE";
-        sess.updateTime = new Date().toISOString();
-        sess.currentFocus = "";
+        if (sess._activeTurnToken === turnToken) {
+          sess.pendingPermissions.clear();
+          sess.runState = "RUN_STATE_IDLE";
+          sess.updateTime = new Date().toISOString();
+          sess.currentFocus = "";
+        }
         if (stopReason === "cancelled") {
           assistantTurn.wasStopped = true;
           sess.stoppedMidTurn = true;
@@ -1055,61 +1300,140 @@ export class AcpManager {
         }
         this.onEvent?.(this.#buildTurnOutcome(sess, stopReason === "cancelled" ? "stopped" : "completed"));
         this.#emitProgress(sess, true);
-        this.saveNow();
+        this.#scheduleSave(200);
       })
       .catch((err) => {
         assistantTurn.isLive = false;
         assistantTurn.wasStopped = true;
-        sess.pendingPermissions.clear();
-        sess.runState = "RUN_STATE_IDLE";
+        finalizeSteps("STOPPED");
+        if (sess._activeTurnToken === turnToken) {
+          sess.pendingPermissions.clear();
+          sess.runState = "RUN_STATE_IDLE";
+          sess.currentFocus = "";
+        }
         sess.stoppedMidTurn = true;
         sess.stopReason = err && err.message ? err.message : "ACP turn failed";
         sess.updateTime = new Date().toISOString();
         this.onEvent?.(this.#buildTurnOutcome(sess, "stopped"));
         this.#emitProgress(sess, true);
-        this.saveNow();
+        this.#scheduleSave(200);
       });
   }
 
   async sendPrompt(convId, promptText, { model = "", effort = "", reasoningEffort = "", approvalMode = "" } = {}) {
     const sess = this.sessions.get(convId);
     if (!sess) throw new Error("ACP session not found");
-    await this.ensureSessionLoaded(sess);
-    const wantModel = String(model || "").trim();
-    if (wantModel && wantModel.toLowerCase() !== String(sess.activeModel || "").toLowerCase()) {
-      const chosen = this.availableModels.length ? this.pickModelId(wantModel, this.availableModels) : wantModel;
-      if (chosen) {
-        try {
-          await this.sendRequest("session/set_model", { sessionId: sess.rawSid, modelId: chosen }, 8000);
-          sess.activeModel = chosen;
-          if (sess.context) sess.context.activeModel = chosen;
-        } catch {}
+    if (sess.runState === "RUN_STATE_RUNNING" || sess.runState === "RUN_STATE_CANCELLING") {
+      throw Object.assign(new Error("ACP session is currently busy"), { statusCode: 409 });
+    }
+    // Insert optimistic user message and transition to RUNNING immediately so UI reacts on frame 0.
+    const prevRunState = sess.runState;
+    const prevFocus = sess.currentFocus;
+    const prevStopped = sess.stoppedMidTurn;
+    const prevStopReason = sess.stopReason;
+    const prevUpdateTime = sess.updateTime;
+    const userItem = {
+      stepIndex: sess.items.length,
+      kind: "user",
+      timestamp: new Date().toISOString(),
+      model: "",
+      text: promptText,
+      isLive: false,
+      wasStopped: false,
+      activity: null,
+      filesChanged: [],
+      artifacts: [],
+      media: [],
+    };
+    sess.items.push(userItem);
+    sess.runState = "RUN_STATE_RUNNING";
+    sess.stoppedMidTurn = false;
+    sess.stopReason = "";
+    sess.currentFocus = sess.loadedInChild ? "Thinking…" : "Resuming ACP session…";
+    sess.updateTime = userItem.timestamp;
+    sess.context.turnCount++;
+    this.#emitProgress(sess, true);
+
+    try {
+      await this.ensureSessionLoaded(sess);
+      const wantModel = String(model || "").trim();
+      if (wantModel && wantModel.toLowerCase() !== String(sess.activeModel || "").toLowerCase()) {
+        const chosen = this.availableModels.length ? this.pickModelId(wantModel, this.availableModels) : wantModel;
+        if (chosen) {
+          try {
+            await this.sendRequest("session/set_model", { sessionId: sess.rawSid, modelId: chosen }, 8000);
+            sess.activeModel = chosen;
+            if (sess.context) sess.context.activeModel = chosen;
+          } catch {}
+        }
       }
+      const wantEff = normalizeAcpEffort(effort || reasoningEffort);
+      const wantAppr = normalizeApprovalMode(approvalMode);
+      const cfgChanged = (wantEff && wantEff !== sess.effort) || (wantAppr && wantAppr !== sess.approvalMode);
+      if (wantEff) sess.effort = wantEff;
+      if (wantAppr) sess.approvalMode = wantAppr;
+      if (cfgChanged) {
+        await this.#applySessionRuntimeConfig(sess, { effort: wantEff, approvalMode: wantAppr });
+      }
+      sess.currentFocus = "Thinking…";
+      this.startPromptTurn(sess, promptText, userItem);
+      return { ok: true, conversationId: convId };
+    } catch (err) {
+      const idx = sess.items.lastIndexOf(userItem);
+      if (idx >= 0) sess.items.splice(idx, 1);
+      sess.context.turnCount = Math.max(0, sess.context.turnCount - 1);
+      sess.runState = prevRunState;
+      sess.currentFocus = prevFocus;
+      sess.stoppedMidTurn = prevStopped;
+      sess.stopReason = prevStopReason;
+      sess.updateTime = prevUpdateTime;
+      this.#emitProgress(sess, true);
+      throw err;
     }
-    const wantEff = normalizeAcpEffort(effort || reasoningEffort);
-    const wantAppr = normalizeApprovalMode(approvalMode);
-    if (wantEff) sess.effort = wantEff;
-    if (wantAppr) sess.approvalMode = wantAppr;
-    if (wantEff || wantAppr) {
-      await this.#applySessionRuntimeConfig(sess, { effort: wantEff, approvalMode: wantAppr });
-      this.saveNow();
-    }
-    this.startPromptTurn(sess, promptText);
-    return { ok: true, conversationId: convId };
   }
 
   async cancelSession(convId) {
     const sess = this.sessions.get(convId);
     if (!sess) throw new Error("ACP session not found");
+    // Deny any pending permission requests so a blocked session/prompt can unwind cleanly.
+    for (const [reqId] of Array.from(sess.pendingPermissions.entries())) {
+      try { this.resolvePermission(convId, reqId, { cancelled: true }); } catch {}
+    }
+    sess.pendingPermissions.clear();
+    if (sess.runState === "RUN_STATE_IDLE" || !sess.loadedInChild) {
+      sess.runState = "RUN_STATE_IDLE";
+      sess.currentFocus = "";
+      sess.updateTime = new Date().toISOString();
+      this.#emitProgress(sess, true);
+      this.#scheduleSave(200);
+      return { ok: true, conversationId: convId, mode: "acp_cancel" };
+    }
     sess.runState = "RUN_STATE_CANCELLING";
     sess.updateTime = new Date().toISOString();
+    this.#emitProgress(sess, true);
     try {
-      if (sess.loadedInChild) {
-        await this.sendRequest("session/cancel", { sessionId: sess.rawSid }, 5000);
-      }
+      await this.sendRequest("session/cancel", { sessionId: sess.rawSid }, 5000);
     } catch {
       // session/cancel can return no result or close quickly; resolve cleanly
     }
+    // Safety fallback: if the session is still stuck in CANCELLING after 2.5s, force IDLE so it never hangs.
+    const cancelToken = sess._activeTurnToken;
+    const t = setTimeout(() => {
+      if (sess.runState === "RUN_STATE_CANCELLING" && sess._activeTurnToken === cancelToken) {
+        sess.runState = "RUN_STATE_IDLE";
+        sess.currentFocus = "";
+        sess.stoppedMidTurn = true;
+        sess.stopReason = "Stopped by user";
+        const last = sess.items[sess.items.length - 1];
+        if (last && last.kind === "assistant" && last.isLive) {
+          last.isLive = false;
+          last.wasStopped = true;
+        }
+        this.#emitProgress(sess, true);
+        this.#scheduleSave(200);
+      }
+    }, 2500);
+    if (typeof t.unref === "function") t.unref();
     return { ok: true, conversationId: convId, mode: "acp_cancel" };
   }
 
@@ -1137,14 +1461,15 @@ export class AcpManager {
     if (hasModelChange || nextEff || nextAppr) {
       sess.updateTime = new Date().toISOString();
       this.#emitProgress(sess, true);
-      this.saveNow();
+      this.#scheduleSave(200);
       await this.ensureSessionLoaded(sess).catch(() => {});
       if (hasModelChange && sess.activeModel) {
         await this.sendRequest("session/set_model", { sessionId: sess.rawSid, modelId: sess.activeModel }, 8000).catch(() => {});
       }
       await this.#applySessionRuntimeConfig(sess, { effort: nextEff, approvalMode: nextAppr });
     } else {
-      this.saveNow();
+      this.#emitProgress(sess, true);
+      this.#scheduleSave(200);
     }
     return { conversation: this.serializeConversationItem(sess) };
   }
@@ -1157,7 +1482,7 @@ export class AcpManager {
     }
     this.byRawSid.delete(sess.rawSid);
     this.sessions.delete(convId);
-    this.saveNow();
+    this.#scheduleSave(150);
     return { ok: true };
   }
 
@@ -1168,6 +1493,7 @@ export class AcpManager {
         derivedState: "waiting_input",
         statusLabel: "Approval Needed",
         statusDetail: first ? first.title : "Approve action to continue",
+        isWorking: false,
       };
     }
     if (sess.runState === "RUN_STATE_CANCELLING") {
@@ -1175,6 +1501,7 @@ export class AcpManager {
         derivedState: "stopping",
         statusLabel: "Stopping",
         statusDetail: "Cancelling current turn…",
+        isWorking: false,
       };
     }
     if (sess.runState === "RUN_STATE_RUNNING") {
@@ -1182,6 +1509,7 @@ export class AcpManager {
         derivedState: "running",
         statusLabel: "Running",
         statusDetail: sess.currentFocus || "ACP agent active",
+        isWorking: true,
       };
     }
     if (sess.stoppedMidTurn) {
@@ -1189,6 +1517,7 @@ export class AcpManager {
         derivedState: "stopped",
         statusLabel: "Stopped",
         statusDetail: sess.stopReason || "Stopped before completing",
+        isWorking: false,
       };
     }
     if (sess.hasCompletedTurn) {
@@ -1196,32 +1525,87 @@ export class AcpManager {
         derivedState: "completed",
         statusLabel: "Completed",
         statusDetail: sess.context.totalDurationSec ? `Completed in ${sess.context.totalDurationSec}s` : "Turn completed",
+        isWorking: false,
       };
     }
-    return { derivedState: "idle", statusLabel: "Idle", statusDetail: "" };
+    return { derivedState: "idle", statusLabel: "Idle", statusDetail: "", isWorking: false };
   }
 
   serializeConversationItem(sess) {
     const st = this.deriveSessionStatus(sess);
+    const effectiveRunState = st.derivedState === "waiting_input" ? "RUN_STATE_IDLE" : sess.runState;
+    const subMap = new Map();
+    const spawnedSet = new Set();
+    let handoffSourceTitle = "";
+    const firstUserText = String(sess.items?.find?.((it) => it?.kind === "user")?.text || "");
+    if (/^Continuing work handed off from /i.test(firstUserText)) {
+      const hm = firstUserText.match(/^Continuing work handed off from [^:]+:\s*"([^"]{3,160})"/i);
+      if (hm && hm[1]) handoffSourceTitle = hm[1].trim();
+    }
+    for (const item of Array.isArray(sess.items) ? sess.items : []) {
+      for (const step of Array.isArray(item?.activity?.steps) ? item.activity.steps : []) {
+        if (!step) continue;
+        const isAg = step.kind === "subagent" || step.kind === "browser" || step.kind === "workflow" || Boolean(step.agentAction);
+        const stepCmd = String(step.commandLine || step.args || "");
+        const stepOut = String(step.output || "");
+        if (isAg || detectCliAgentDelegation(stepCmd, step.summary || "")) {
+          const sids = extractSpawnedSessionIds(`${stepCmd}\n${step.summary || ""}\n${stepOut}`);
+          for (const sid of sids) spawnedSet.add(sid);
+        }
+        if (!isAg) continue;
+        const subId = step.subagentConvId || step.stepId || `acp-step:${subMap.size}`;
+        const isRun = step.status === "RUNNING";
+        const rawRole = String(step.agentRole || step.summary || "").trim();
+        const isNoisyRaw = !rawRole || rawRole.startsWith("@'") || rawRole.startsWith('@"') || rawRole.includes("\n") || rawRole.length > 140;
+        const cleanRole = isNoisyRaw
+          ? (step.agentModel ? `${step.agentType || "Agent"} (${step.agentModel})` : (step.label || "Delegated Agent")).slice(0, 80)
+          : rawRole.replace(/\s+/g, " ").slice(0, 80);
+        const cleanFocus = String(step.lastOutputLine || (isNoisyRaw ? step.label : step.summary) || "").replace(/\s+/g, " ").trim().slice(0, 140);
+        subMap.set(subId, {
+          id: subId,
+          role: cleanRole,
+          typeName: step.agentType || step.kind || "agent",
+          model: step.agentModel || "",
+          provider: step.agentType && ["codex", "claude", "acp", "gemini"].includes(step.agentType) ? step.agentType : "gemini",
+          promptPreview: String(step.agentPrompt || "").replace(/\s+/g, " ").trim().slice(0, 140),
+          replySnippet: String(step.lastOutputLine || "").replace(/\s+/g, " ").trim().slice(0, 140),
+          activeTool: isRun ? cleanFocus : "",
+          startedMs: Number(step.startedMs || 0),
+          durationSec: Number(step.durationSec || 0),
+          status: isRun ? "Working" : (step.status === "ERROR" ? "Error" : "Completed"),
+          derivedState: isRun ? "running" : (step.status === "ERROR" ? "error" : "idle"),
+          focus: cleanFocus,
+          stepCount: 0,
+          updateTime: sess.updateTime || "",
+        });
+      }
+    }
+    const subagents = Array.from(subMap.values()).slice(-12);
+    const liveSubagentCount = subagents.filter((x) => x.derivedState === "running").length;
+    const spawnedSessionIds = Array.from(spawnedSet).slice(-16);
     return {
       id: sess.id,
       source: "acp",
       metadata: {
         createTime: sess.createTime,
         projectId: sess.projectId,
-        rootConversationId: sess.id,
+        rootConversationId: sess.parentConversationId || sess.id,
+        ...(sess.parentConversationId ? { parentConversationId: sess.parentConversationId } : {}),
+        ...(sess.spawnedBy ? { spawnedBy: sess.spawnedBy } : {}),
+        ...(handoffSourceTitle ? { handoffSourceTitle } : {}),
       },
       annotations: {
         title: sess.title,
         pinned: Boolean(sess.pinned),
         starred: Boolean(sess.starred),
         archived: Boolean(sess.archived),
+        ...(sess.activeModel ? { model: sess.activeModel } : {}),
         ...(sess.effort ? { effort: sess.effort } : {}),
         approvalMode: sess.approvalMode || "ask",
       },
       state: {
         summary: sess.summary,
-        runState: sess.runState,
+        runState: effectiveRunState,
         updateTime: sess.updateTime,
       },
       telemetry: {
@@ -1237,6 +1621,8 @@ export class AcpManager {
         contextLimitTokens: sess.context.contextLimitTokens,
         contextPct: sess.context.contextPct,
         activeModel: sess.activeModel,
+        ...(subagents.length ? { subagents, subagentCount: subagents.length, liveSubagentCount } : {}),
+        ...(spawnedSessionIds.length ? { spawnedSessionIds } : {}),
         ...st,
       },
     };
@@ -1276,11 +1662,22 @@ export class AcpManager {
     return hits;
   }
 
-  getTranscriptPayload(convId) {
+  getTranscriptPayload(convId, { limit = 0, cursor = "" } = {}) {
     const sess = this.sessions.get(convId);
     if (!sess) throw new Error("ACP session not found");
     const st = this.deriveSessionStatus(sess);
-    const cleanItems = sess.items.map((it) => ({
+    let slicedRaw = sess.items;
+    let nextCursor = "";
+    let hasMoreOlder = false;
+    if (limit || cursor) {
+      const pageLimit = Math.max(8, Math.min(Number(limit) || 24, 150));
+      const endIdx = cursor && /^\d+$/.test(cursor) ? Math.min(sess.items.length, Number(cursor)) : sess.items.length;
+      const startIdx = Math.max(0, endIdx - pageLimit);
+      slicedRaw = sess.items.slice(startIdx, endIdx);
+      nextCursor = startIdx > 0 ? String(startIdx) : "";
+      hasMoreOlder = startIdx > 0;
+    }
+    const cleanItems = slicedRaw.map((it) => ({
       stepIndex: it.stepIndex,
       kind: it.kind,
       timestamp: it.timestamp,
@@ -1292,8 +1689,13 @@ export class AcpManager {
         durationSec: it.activity.durationSec,
         exploredCount: it.activity.exploredCount,
         thoughts: [...it.activity.thoughts],
-        steps: it.activity.steps.map((s) => ({ ...s })),
+        steps: it.activity.steps.map(({ _startedMs, _fullArgs, _fullOutput, ...rest }) => ({
+          ...rest,
+          ...(_startedMs && !rest.startedMs ? { startedMs: _startedMs } : {}),
+        })),
+        events: Array.isArray(it.activity.events) ? [...it.activity.events] : [],
       } : null,
+      ...(it.turnUsage ? { turnUsage: it.turnUsage } : {}),
       filesChanged: it.filesChanged,
       artifacts: it.artifacts,
       media: it.media,
@@ -1310,6 +1712,8 @@ export class AcpManager {
     return {
       conversation: this.serializeConversationItem(sess),
       items: cleanItems,
+      nextCursor,
+      hasMoreOlder,
       latestFocus: sess.currentFocus,
       activeSteps: sess.activeSteps,
       artifacts: [],
@@ -1322,7 +1726,7 @@ export class AcpManager {
       pendingPermissions,
       context: { ...sess.context },
       ...st,
-      totalSteps: cleanItems.length,
+      totalSteps: sess.items.length,
     };
   }
 
@@ -1388,6 +1792,27 @@ export class AcpManager {
         }
       );
     });
+  }
+
+  getFullStepDetail(convId, stepId) {
+    const sess = this.sessions.get(convId);
+    if (!sess) return null;
+    const target = String(stepId || "").trim();
+    for (const it of sess.items || []) {
+      for (const st of it.activity?.steps || []) {
+        if (st.stepId === target || st.name === target) {
+          return {
+            stepId: target,
+            name: st.name || "",
+            args: st._fullArgs || st.args || "",
+            output: st._fullOutput || st.output || "",
+            diffSnippet: st.diffSnippet || "",
+            thoughts: Array.isArray(it.activity?.thoughts) ? it.activity.thoughts.join("\n\n") : "",
+          };
+        }
+      }
+    }
+    return null;
   }
 
   getCliUsageEvents() {

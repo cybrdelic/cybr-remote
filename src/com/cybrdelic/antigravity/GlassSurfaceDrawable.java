@@ -73,37 +73,34 @@ final class GlassSurfaceDrawable extends Drawable {
         "                         clamp(uv.y, 0.0, 1.0));\n" +
         "    float bodyAlpha = clamp(uFill.a + uPressed * 0.09, 0.0, 0.98);\n" +
         "\n" +
-        "    // 2. 3D Fresnel + Overhead studio softbox reflection arc + meniscus reflection\n" +
-        "    float fresnel = 0.03 + 0.97 * pow(1.0 - clamp(N.z, 0.0, 1.0), 3.0);\n" +
+        "    // 2. Refined architectural Fresnel & overhead softbox specular sheen\n" +
+        "    float fresnel = 0.03 + 0.97 * pow(1.0 - clamp(N.z, 0.0, 1.0), 3.2);\n" +
         "    float3 R = reflect(float3(0.0, 0.0, -1.0), N);\n" +
-        "    float studioBand = exp(-pow((R.y + 0.36) * 3.5, 2.0)) * clamp(0.72 - abs(R.x) * 0.45, 0.0, 1.0);\n" +
-        "    float meniscus = exp(-rimDepth / max(2.0 * uDensity, 1.0))\n" +
-        "                   * exp(-pow(uv.y / 0.26, 2.0))\n" +
+        "    float studioBand = exp(-pow((R.y + 0.36) * 3.8, 2.0)) * clamp(0.68 - abs(R.x) * 0.45, 0.0, 1.0);\n" +
+        "    float meniscus = exp(-rimDepth / max(2.2 * uDensity, 1.0))\n" +
+        "                   * exp(-pow(uv.y / 0.22, 2.0))\n" +
         "                   * (0.45 + 0.55 * sin(clamp(uv.x, 0.0, 1.0) * 3.14159));\n" +
-        "    float sheen = clamp(1.0 - (uv.x * 0.55 + uv.y * 0.92), 0.0, 1.0);\n" +
-        "    sheen = pow(sheen, 2.2) * (uLightMode > 0.5 ? 0.16 : 0.06);\n" +
+        "    float sheen = clamp(1.0 - (uv.x * 0.48 + uv.y * 0.95), 0.0, 1.0);\n" +
+        "    sheen = pow(sheen, 2.4) * (uLightMode > 0.5 ? 0.14 : 0.05);\n" +
         "\n" +
-        "    // 3. Thin-film spectral diffraction & chromatic inner bevel\n" +
-        "    float phase = dot(grad, float2(1.3, 0.9)) * 4.2 + edgeFactor * 6.0 + (uv.x * 2.2 - uv.y * 1.4);\n" +
-        "    float3 spectral = 0.5 + 0.5 * cos(phase + float3(0.0, 2.094, 4.188));\n" +
-        "    float bevelBand = exp(-pow((rimDepth - 3.2 * uDensity) / max(3.0 * uDensity, 1.0), 2.0));\n" +
-        "    float topLeftDir = clamp(0.68 - uv.x * 0.42 - uv.y * 0.54, 0.0, 1.0);\n" +
-        "    float botRightDir = clamp(uv.x * 0.52 + uv.y * 0.48 - 0.36, 0.0, 1.0);\n" +
-        "    float3 innerCaustic = (uHighlight.rgb + spectral * 0.12) * bevelBand * topLeftDir * (uLightMode > 0.5 ? 0.28 : 0.16)\n" +
-        "                        + (uBounce.rgb + spectral * 0.10) * bevelBand * botRightDir * 0.16;\n" +
+        "    // 3. Clean neutral inner bevel (zero rainbow/chromatic slop)\n" +
+        "    float bevelBand = exp(-pow((rimDepth - 2.6 * uDensity) / max(2.6 * uDensity, 1.0), 2.0));\n" +
+        "    float topLeftDir = clamp(0.66 - uv.x * 0.38 - uv.y * 0.56, 0.0, 1.0);\n" +
+        "    float botRightDir = clamp(uv.x * 0.46 + uv.y * 0.50 - 0.40, 0.0, 1.0);\n" +
+        "    float3 innerBevel = uHighlight.rgb * bevelBand * topLeftDir * (uLightMode > 0.5 ? 0.22 : 0.11)\n" +
+        "                      + uBounce.rgb * bevelBand * botRightDir * 0.09;\n" +
         "\n" +
-        "    // 4. Refined Fresnel outer rim + soft specular diffraction\n" +
-        "    float rimMask = smoothstep(uStrokePx * 0.82 + 0.6, 0.0, rimDepth);\n" +
-        "    float rimDir = clamp(1.0 - (uv.x * 0.46 + uv.y * 0.62), 0.12, 1.0);\n" +
-        "    float bounceRimDir = clamp((uv.x * 0.58 + uv.y * 0.68) - 0.58, 0.0, 1.0);\n" +
-        "    float3 rimRgb = mix(uRimBot.rgb, uRimTop.rgb, rimDir) + uBounce.rgb * (bounceRimDir * 0.18) + spectral * (fresnel * 0.14);\n" +
-        "    float rimAlpha = clamp(mix(uRimBot.a, uRimTop.a, rimDir) + bounceRimDir * 0.08, 0.0, 0.55);\n" +
+        "    // 4. Crisp 1px Fresnel rim\n" +
+        "    float rimMask = smoothstep(uStrokePx * 0.80 + 0.5, 0.0, rimDepth);\n" +
+        "    float rimDir = clamp(1.0 - (uv.x * 0.40 + uv.y * 0.65), 0.14, 1.0);\n" +
+        "    float bounceRimDir = clamp((uv.x * 0.54 + uv.y * 0.66) - 0.60, 0.0, 1.0);\n" +
+        "    float3 rimRgb = mix(uRimBot.rgb, uRimTop.rgb, rimDir) + uBounce.rgb * (bounceRimDir * 0.10);\n" +
+        "    float rimAlpha = clamp(mix(uRimBot.a, uRimTop.a, rimDir) + bounceRimDir * 0.05, 0.0, uLightMode > 0.5 ? 0.72 : 0.54);\n" +
         "\n" +
         "    float3 glassCol = bodyCol\n" +
-        "                    + uHighlight.rgb * (sheen + fresnel * (0.12 + 0.28 * studioBand) + meniscus * uHighlight.a * (0.65 + uPressed * 0.30))\n" +
-        "                    + innerCaustic\n" +
-        "                    + spectral * (pow(edgeFactor, 1.8) * fresnel * 0.14)\n" +
-        "                    + uBounce.rgb * (pow(clamp(uv.x * 0.45 + uv.y * 0.55, 0.0, 1.0), 2.2) * uBounce.a * 0.32);\n" +
+        "                    + uHighlight.rgb * (sheen + fresnel * (0.09 + 0.20 * studioBand) + meniscus * uHighlight.a * (0.50 + uPressed * 0.26))\n" +
+        "                    + innerBevel\n" +
+        "                    + uBounce.rgb * (pow(clamp(uv.x * 0.45 + uv.y * 0.55, 0.0, 1.0), 2.4) * uBounce.a * 0.18);\n" +
         "    glassCol = mix(glassCol, rimRgb, rimMask * rimAlpha);\n" +
         "    float finalA = clamp(max(bodyAlpha, rimMask * rimAlpha) * aa, 0.0, 1.0);\n" +
         "    glassCol = clamp(glassCol, 0.0, 1.0);\n" +
@@ -186,7 +183,7 @@ final class GlassSurfaceDrawable extends Drawable {
 
     static GlassSurfaceDrawable pill(Context ctx, Theme th, float radiusDp, boolean accentHalo) {
         float r = Theme.dp(ctx, radiusDp);
-        int topRim = accentHalo ? Theme.blendColor(th.GLASS_RIM_TOP, th.BLUE, 0.30f) : th.GLASS_RIM_TOP;
+        int topRim = accentHalo ? Theme.blendRgb(th.GLASS_RIM_TOP, th.BLUE, 0.30f) : th.GLASS_RIM_TOP;
         int bounce = accentHalo ? Theme.withAlpha(th.GI_BOUNCE, th.lightMode ? 36 : 56)
                                 : Theme.withAlpha(th.GI_BOUNCE, th.lightMode ? 18 : 28);
         return new GlassSurfaceDrawable(
@@ -201,7 +198,7 @@ final class GlassSurfaceDrawable extends Drawable {
     static GlassSurfaceDrawable capsule(Context ctx, Theme th, boolean accentHalo) {
         float r = Theme.dp(ctx, 99);
         int fill = Theme.withAlpha(th.GLASS_FILL, th.lightMode ? 184 : 138);
-        int topRim = accentHalo ? Theme.blendColor(th.GLASS_RIM_TOP, th.BLUE, 0.34f) : th.GLASS_RIM_TOP;
+        int topRim = accentHalo ? Theme.blendRgb(th.GLASS_RIM_TOP, th.BLUE, 0.34f) : th.GLASS_RIM_TOP;
         int bounce = Theme.withAlpha(accentHalo ? th.GI_KEY : th.GI_BOUNCE, th.lightMode ? 32 : 52);
         return new GlassSurfaceDrawable(
             ctx, th, fill, th.GLASS_HIGHLIGHT, bounce, topRim, th.GLASS_RIM_BOT, 1.25f,
@@ -215,7 +212,7 @@ final class GlassSurfaceDrawable extends Drawable {
     static GlassSurfaceDrawable floatingComposer(Context ctx, Theme th, float radiusDp, boolean accentHalo) {
         float r = Theme.dp(ctx, radiusDp);
         int fill = Theme.withAlpha(th.GLASS_SHEET, th.lightMode ? 214 : 176);
-        int topRim = accentHalo ? Theme.blendColor(th.GLASS_RIM_TOP, th.BLUE, 0.32f) : th.GLASS_RIM_TOP;
+        int topRim = accentHalo ? Theme.blendRgb(th.GLASS_RIM_TOP, th.BLUE, 0.32f) : th.GLASS_RIM_TOP;
         int bounce = accentHalo ? Theme.withAlpha(th.GI_BOUNCE, th.lightMode ? 34 : 54)
                                 : Theme.withAlpha(th.GI_BOUNCE, th.lightMode ? 20 : 30);
         return new GlassSurfaceDrawable(
@@ -227,7 +224,7 @@ final class GlassSurfaceDrawable extends Drawable {
     static GlassSurfaceDrawable card(Context ctx, Theme th, float radiusDp, int accentBorderOrZero) {
         float r = Theme.dp(ctx, radiusDp);
         int topRim = accentBorderOrZero != 0
-            ? Theme.blendColor(th.GLASS_RIM_TOP, accentBorderOrZero, 0.48f)
+            ? Theme.blendRgb(th.GLASS_RIM_TOP, accentBorderOrZero, 0.48f)
             : th.GLASS_RIM_TOP;
         int botRim = accentBorderOrZero != 0
             ? Theme.withAlpha(accentBorderOrZero, th.lightMode ? 105 : 120)
@@ -272,8 +269,8 @@ final class GlassSurfaceDrawable extends Drawable {
                 if (b.width() <= 0 || b.height() <= 0) return;
                 if (prevH != b.height()) {
                     prevH = b.height();
-                    int cSolid = Theme.withAlpha(th.GLASS_BAR, th.lightMode ? 240 : 232);
-                    int cMid = Theme.withAlpha(th.GLASS_BAR, th.lightMode ? 204 : 194);
+                    int cSolid = Theme.withAlpha(th.GLASS_BAR, topFade ? (th.lightMode ? 240 : 232) : (th.lightMode ? 216 : 196));
+                    int cMid = Theme.withAlpha(th.GLASS_BAR, topFade ? (th.lightMode ? 204 : 194) : (th.lightMode ? 172 : 154));
                     int cEdge = Theme.withAlpha(th.GLASS_BAR, 0);
                     if (topFade) {
                         p.setShader(new LinearGradient(
@@ -340,9 +337,12 @@ final class GlassSurfaceDrawable extends Drawable {
         }
     }
 
-    private void rebuildShaders(int w, int h) {
-        lastW = w;
-        lastH = h;
+    private int fallbackBuiltW = -1;
+    private int fallbackBuiltH = -1;
+
+    private void rebuildFallbackShaders(int w, int h) {
+        fallbackBuiltW = w;
+        fallbackBuiltH = h;
         boundsF.set(0f, 0f, w, h);
         clipPath.reset();
         clipPath.addRoundRect(boundsF, cornerRadii, Path.Direction.CW);
@@ -353,20 +353,6 @@ final class GlassSurfaceDrawable extends Drawable {
         rimPath.addRoundRect(rimBoundsF, cornerRadii, Path.Direction.CW);
         float mInset = strokeWidthPx + 0.6f * density;
         meniscusF.set(mInset, mInset, w - mInset, h - mInset);
-
-        if (useAgsl && runtimeShader != null && Build.VERSION.SDK_INT >= 33) {
-            runtimeShader.setFloatUniform("uSize", (float) w, (float) h);
-            // uRadii: [tl, tr, br, bl] -> matches sdRoundBox corner selection (p.x>0 -> y/z=tr/br, p.x<=0 -> x/w=tl/bl)
-            runtimeShader.setFloatUniform("uRadii", cornerRadii[0], cornerRadii[2], cornerRadii[4], cornerRadii[6]);
-            setRgba(runtimeShader, "uFill", fillColor);
-            setRgba(runtimeShader, "uHighlight", highlightColor);
-            setRgba(runtimeShader, "uBounce", bounceTintColor);
-            setRgba(runtimeShader, "uRimTop", rimTopColor);
-            setRgba(runtimeShader, "uRimBot", rimBotColor);
-            runtimeShader.setFloatUniform("uDensity", density);
-            runtimeShader.setFloatUniform("uStrokePx", strokeWidthPx);
-            runtimeShader.setFloatUniform("uLightMode", lightMode ? 1f : 0f);
-        }
 
         sheenPaint.setShader(new LinearGradient(
             0f, 0f, w * 0.85f, h,
@@ -383,6 +369,25 @@ final class GlassSurfaceDrawable extends Drawable {
             w * 0.06f, 0f, w * 0.94f, 0f,
             new int[]{Color.TRANSPARENT, meniscusPeak, Color.TRANSPARENT},
             new float[]{0f, 0.35f, 1f}, Shader.TileMode.CLAMP));
+    }
+
+    private void rebuildShaders(int w, int h) {
+        lastW = w;
+        lastH = h;
+        if (useAgsl && runtimeShader != null && Build.VERSION.SDK_INT >= 33) {
+            runtimeShader.setFloatUniform("uSize", (float) w, (float) h);
+            runtimeShader.setFloatUniform("uRadii", cornerRadii[0], cornerRadii[2], cornerRadii[4], cornerRadii[6]);
+            setRgba(runtimeShader, "uFill", fillColor);
+            setRgba(runtimeShader, "uHighlight", highlightColor);
+            setRgba(runtimeShader, "uBounce", bounceTintColor);
+            setRgba(runtimeShader, "uRimTop", rimTopColor);
+            setRgba(runtimeShader, "uRimBot", rimBotColor);
+            runtimeShader.setFloatUniform("uDensity", density);
+            runtimeShader.setFloatUniform("uStrokePx", strokeWidthPx);
+            runtimeShader.setFloatUniform("uLightMode", lightMode ? 1f : 0f);
+            return;
+        }
+        rebuildFallbackShaders(w, h);
     }
 
     @Override
@@ -430,24 +435,28 @@ final class GlassSurfaceDrawable extends Drawable {
             }
         }
 
+        if (fallbackBuiltW != w || fallbackBuiltH != h) {
+            rebuildFallbackShaders(w, h);
+        }
+
         int save = canvas.save();
         canvas.translate(b.left, b.top);
         canvas.clipPath(clipPath);
 
         fillPaint.setColor(fillColor);
+        fillPaint.setAlpha(Math.round(Color.alpha(fillColor) * (currentAlpha / 255f)));
         canvas.drawPath(clipPath, fillPaint);
 
-        if (pressed) {
-            sheenPaint.setAlpha(255);
-            canvas.drawRect(boundsF, sheenPaint);
-        } else {
-            sheenPaint.setAlpha(215);
-            canvas.drawRect(boundsF, sheenPaint);
-        }
+        int sheenBase = pressed ? 255 : 215;
+        sheenPaint.setAlpha(Math.round(sheenBase * (currentAlpha / 255f)));
+        canvas.drawRect(boundsF, sheenPaint);
 
         float rTop = Math.max(0f, cornerRadii[0] - strokeWidthPx);
         if (w > rTop * 2.2f) {
+            int mSave = canvas.save();
+            canvas.clipRect(0f, 0f, w, h * 0.35f);
             canvas.drawRoundRect(meniscusF, rTop, rTop, meniscusPaint);
+            canvas.restoreToCount(mSave);
         }
 
         canvas.restoreToCount(save);
@@ -459,12 +468,14 @@ final class GlassSurfaceDrawable extends Drawable {
     }
 
     @Override public void setAlpha(int alpha) {
+        if (currentAlpha == alpha) return;
         currentAlpha = alpha;
         agslPaint.setAlpha(alpha);
         fillPaint.setAlpha(alpha);
         sheenPaint.setAlpha(alpha);
         rimPaint.setAlpha(alpha);
         meniscusPaint.setAlpha(alpha);
+        invalidateSelf();
     }
     @Override public void setColorFilter(ColorFilter cf) {
         hasColorFilter = (cf != null);
@@ -472,6 +483,8 @@ final class GlassSurfaceDrawable extends Drawable {
         fillPaint.setColorFilter(cf);
         sheenPaint.setColorFilter(cf);
         rimPaint.setColorFilter(cf);
+        meniscusPaint.setColorFilter(cf);
+        invalidateSelf();
     }
     @SuppressWarnings("deprecation")
     @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }

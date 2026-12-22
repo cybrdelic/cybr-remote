@@ -84,6 +84,25 @@ export function claudeModels(rows) {
   return dedupe(accepted);
 }
 
+// The manager already has a connected app-server. Avoid a second Windows cold start.
+export async function managedCodexModels(manager) {
+  const rows = [], seen = new Set();
+  let cursor;
+  for (let page = 0; page < 4; page++) {
+    const result = await manager.sendRequest("model/list", {
+      limit: 32, includeHidden: false, ...(cursor ? {cursor} : {}),
+    });
+    if (!Array.isArray(result?.data) || result.data.length > 32) throw Error("Invalid Codex model page");
+    rows.push(...result.data);
+    cursor = result.nextCursor;
+    if (cursor == null) break;
+    if (typeof cursor !== "string" || !cursor || cursor.length > 256 || seen.has(cursor)) throw Error("Invalid model cursor");
+    seen.add(cursor);
+  }
+  const models = codexModels(rows);
+  return output("codex", models.length ? (cursor ? "partial" : "ok") : "unavailable", models);
+}
+
 /** No sessions, no inputs and no prompts. Only initialize and model/list. */
 export function readCodexModels({ spawnProcess = spawn, exe = process.env.CYBR_CODEX_EXE ||
   (process.platform==='win32'?'codex.exe':'codex'), timeoutMs = 2400 } = {}) {
@@ -149,7 +168,7 @@ export async function readClaudeModels(query, {timeoutMs=2400}={}) {
   if(typeof query?.supportedModels!=='function') return output('claude-code','needs-managed-session');
   let timer;
   try{
-    const timeout=new Promise((_,reject)=>{timer=setTimeout(reject,Math.max(50,Math.min(timeoutMs,8000)));});
+    const timeout=new Promise((_,reject)=>{timer=setTimeout(reject,Math.max(50,Math.min(timeoutMs,24000)));});
     const models=claudeModels(await Promise.race([Promise.resolve().then(()=>query.supportedModels()),timeout]));
     return output('claude-code',models.length?'ok':'unavailable',models);
   }catch{return output('claude-code','unavailable');}

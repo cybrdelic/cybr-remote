@@ -14,7 +14,11 @@ import android.view.View;
  */
 final class Haptics {
     private final Vibrator vibrator;
-    private final boolean hasPrimitives;
+    private final boolean hasClick;
+    private final boolean hasTick;
+    private final boolean hasLowTick;
+    private final boolean hasQuickRise;
+    private final boolean hasQuickFall;
 
     Haptics(Context ctx) {
         Vibrator v = null;
@@ -25,71 +29,113 @@ final class Haptics {
             v = resolveLegacyVibrator(ctx);
         }
         vibrator = (v != null && v.hasVibrator()) ? v : null;
-        boolean prims = false;
+        boolean click = false, tick = false, lowTick = false, qRise = false, qFall = false;
         if (vibrator != null && Build.VERSION.SDK_INT >= 30) {
             try {
-                boolean[] sup = vibrator.arePrimitivesSupported(
-                    VibrationEffect.Composition.PRIMITIVE_CLICK,
-                    VibrationEffect.Composition.PRIMITIVE_TICK);
-                prims = sup != null && sup.length >= 2 && (sup[0] || sup[1]);
+                if (Build.VERSION.SDK_INT >= 31) {
+                    boolean[] sup = vibrator.arePrimitivesSupported(
+                        VibrationEffect.Composition.PRIMITIVE_CLICK,
+                        VibrationEffect.Composition.PRIMITIVE_TICK,
+                        VibrationEffect.Composition.PRIMITIVE_LOW_TICK,
+                        VibrationEffect.Composition.PRIMITIVE_QUICK_RISE,
+                        VibrationEffect.Composition.PRIMITIVE_QUICK_FALL);
+                    if (sup != null && sup.length >= 5) {
+                        click = sup[0]; tick = sup[1]; lowTick = sup[2]; qRise = sup[3]; qFall = sup[4];
+                    }
+                } else {
+                    boolean[] sup = vibrator.arePrimitivesSupported(
+                        VibrationEffect.Composition.PRIMITIVE_CLICK,
+                        VibrationEffect.Composition.PRIMITIVE_TICK,
+                        VibrationEffect.Composition.PRIMITIVE_QUICK_RISE,
+                        VibrationEffect.Composition.PRIMITIVE_QUICK_FALL);
+                    if (sup != null && sup.length >= 4) {
+                        click = sup[0]; tick = sup[1]; qRise = sup[2]; qFall = sup[3];
+                    }
+                }
             } catch (Exception ignored) {}
         }
-        hasPrimitives = prims;
+        hasClick = click;
+        hasTick = tick;
+        hasLowTick = lowTick;
+        hasQuickRise = qRise;
+        hasQuickFall = qFall;
     }
 
     void touchDown(View v) {
-        if (!playPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.34f)) {
+        int prim = hasLowTick ? VibrationEffect.Composition.PRIMITIVE_LOW_TICK
+            : (hasTick ? VibrationEffect.Composition.PRIMITIVE_TICK : -1);
+        if (prim < 0 || !playPrimitive(prim, hasLowTick ? 0.34f : 0.25f)) {
             fallback(v, HapticFeedbackConstants.CLOCK_TICK);
         }
     }
 
     void tick(View v) {
-        if (!playPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.56f)) {
+        int prim = hasTick ? VibrationEffect.Composition.PRIMITIVE_TICK
+            : (hasClick ? VibrationEffect.Composition.PRIMITIVE_CLICK : -1);
+        if (prim < 0 || !playPrimitive(prim, hasTick ? 0.56f : 0.35f)) {
             fallback(v, HapticFeedbackConstants.VIRTUAL_KEY);
         }
     }
 
     void confirm(View v) {
-        if (vibrator != null && hasPrimitives && Build.VERSION.SDK_INT >= 30) {
-            try {
-                VibrationEffect.Composition c = VibrationEffect.startComposition();
-                c.addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.45f, 0);
-                c.addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, 0.65f, 18);
-                vibrate(c.compose());
-                return;
-            } catch (Exception ignored) {}
+        if (vibrator != null && Build.VERSION.SDK_INT >= 30) {
+            int p1 = hasLowTick ? VibrationEffect.Composition.PRIMITIVE_LOW_TICK
+                : (hasTick ? VibrationEffect.Composition.PRIMITIVE_TICK : -1);
+            int p2 = hasQuickRise ? VibrationEffect.Composition.PRIMITIVE_QUICK_RISE
+                : (hasClick ? VibrationEffect.Composition.PRIMITIVE_CLICK : -1);
+            if (p1 >= 0 && p2 >= 0) {
+                try {
+                    VibrationEffect.Composition c = VibrationEffect.startComposition();
+                    c.addPrimitive(p1, 0.45f, 0);
+                    c.addPrimitive(p2, 0.65f, 18);
+                    vibrate(c.compose());
+                    return;
+                } catch (Exception ignored) {}
+            }
         }
         fallback(v, HapticFeedbackConstants.CONFIRM);
     }
 
     void dismiss(View v) {
-        if (vibrator != null && hasPrimitives && Build.VERSION.SDK_INT >= 30) {
-            try {
-                VibrationEffect.Composition c = VibrationEffect.startComposition();
-                c.addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_FALL, 0.52f, 0);
-                c.addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.36f, 14);
-                vibrate(c.compose());
-                return;
-            } catch (Exception ignored) {}
+        if (vibrator != null && Build.VERSION.SDK_INT >= 30) {
+            int p1 = hasQuickFall ? VibrationEffect.Composition.PRIMITIVE_QUICK_FALL
+                : (hasTick ? VibrationEffect.Composition.PRIMITIVE_TICK : -1);
+            int p2 = hasLowTick ? VibrationEffect.Composition.PRIMITIVE_LOW_TICK
+                : (hasTick ? VibrationEffect.Composition.PRIMITIVE_TICK : -1);
+            if (p1 >= 0 && p2 >= 0) {
+                try {
+                    VibrationEffect.Composition c = VibrationEffect.startComposition();
+                    c.addPrimitive(p1, 0.52f, 0);
+                    c.addPrimitive(p2, 0.36f, 14);
+                    vibrate(c.compose());
+                    return;
+                } catch (Exception ignored) {}
+            }
         }
         fallback(v, HapticFeedbackConstants.VIRTUAL_KEY);
     }
 
     void connected(View v) {
-        if (vibrator != null && hasPrimitives && Build.VERSION.SDK_INT >= 30) {
-            try {
-                VibrationEffect.Composition c = VibrationEffect.startComposition();
-                c.addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.35f, 0);
-                c.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.62f, 24);
-                vibrate(c.compose());
-                return;
-            } catch (Exception ignored) {}
+        if (vibrator != null && Build.VERSION.SDK_INT >= 30) {
+            int p1 = hasLowTick ? VibrationEffect.Composition.PRIMITIVE_LOW_TICK
+                : (hasTick ? VibrationEffect.Composition.PRIMITIVE_TICK : -1);
+            int p2 = hasTick ? VibrationEffect.Composition.PRIMITIVE_TICK
+                : (hasClick ? VibrationEffect.Composition.PRIMITIVE_CLICK : -1);
+            if (p1 >= 0 && p2 >= 0) {
+                try {
+                    VibrationEffect.Composition c = VibrationEffect.startComposition();
+                    c.addPrimitive(p1, 0.35f, 0);
+                    c.addPrimitive(p2, 0.62f, 24);
+                    vibrate(c.compose());
+                    return;
+                } catch (Exception ignored) {}
+            }
         }
         fallback(v, HapticFeedbackConstants.CONFIRM);
     }
 
     void launch(View v) {
-        if (vibrator != null && hasPrimitives && Build.VERSION.SDK_INT >= 30) {
+        if (vibrator != null && hasTick && hasClick && Build.VERSION.SDK_INT >= 30) {
             try {
                 VibrationEffect.Composition c = VibrationEffect.startComposition();
                 c.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.48f, 0);
@@ -102,7 +148,7 @@ final class Haptics {
     }
 
     private boolean playPrimitive(int primitive, float scale) {
-        if (vibrator == null || !hasPrimitives || Build.VERSION.SDK_INT < 30) return false;
+        if (vibrator == null || Build.VERSION.SDK_INT < 30) return false;
         try {
             VibrationEffect fx = VibrationEffect.startComposition()
                 .addPrimitive(primitive, Math.max(0.1f, Math.min(1f, scale)), 0)

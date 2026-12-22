@@ -27,11 +27,23 @@ export class ProviderAnnotations {
     return this.#data;
   }
 
+  #saveSeq = 0;
+
   #save() {
+    const tmp = `${this.#filePath}.${process.pid}.${Date.now()}.${++this.#saveSeq}.tmp`;
     try {
       fs.mkdirSync(path.dirname(this.#filePath), { recursive: true });
-      fs.writeFileSync(this.#filePath, JSON.stringify(this.#data || {}, null, 2), "utf8");
-    } catch {}
+      const body = JSON.stringify(this.#data || {}, null, 2);
+      fs.writeFileSync(tmp, body, "utf8");
+      try {
+        fs.renameSync(tmp, this.#filePath);
+      } catch {
+        fs.writeFileSync(this.#filePath, body, "utf8");
+        try { fs.unlinkSync(tmp); } catch {}
+      }
+    } catch {
+      try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
+    }
   }
 
   get(id) {
@@ -53,9 +65,31 @@ export class ProviderAnnotations {
     if (typeof patch.pinned === "boolean") next.pinned = patch.pinned;
     if (typeof patch.starred === "boolean") next.starred = patch.starred;
     if (typeof patch.archived === "boolean") next.archived = patch.archived;
-    if (typeof patch.model === "string" && patch.model.trim()) next.model = patch.model.trim();
-    if (typeof patch.effort === "string" && patch.effort.trim()) next.effort = patch.effort.trim();
-    if (typeof patch.approvalMode === "string" && patch.approvalMode.trim()) next.approvalMode = patch.approvalMode.trim();
+    if (typeof patch.model === "string") {
+      const m = patch.model.trim();
+      if (m) next.model = m;
+      else delete next.model;
+    }
+    if (typeof patch.effort === "string") {
+      const e = patch.effort.trim();
+      if (e) next.effort = e;
+      else delete next.effort;
+    }
+    if (typeof patch.approvalMode === "string") {
+      const a = patch.approvalMode.trim();
+      if (a) next.approvalMode = a;
+      else delete next.approvalMode;
+    }
+    if (typeof patch.parentConversationId === "string") {
+      const p = patch.parentConversationId.trim();
+      if (p && p !== id) next.parentConversationId = p.slice(0, 160);
+      else delete next.parentConversationId;
+    }
+    if (typeof patch.spawnedBy === "string") {
+      const sb = patch.spawnedBy.trim();
+      if (sb) next.spawnedBy = sb.slice(0, 40);
+      else delete next.spawnedBy;
+    }
     next.updatedAt = new Date().toISOString();
     store[id] = next;
     this.#save();

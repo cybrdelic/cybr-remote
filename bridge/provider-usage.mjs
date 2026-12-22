@@ -44,13 +44,38 @@ function windowOf({id,label,scope,used,remaining,resetAt,windowMinutes}) {
     remainingPercent:r ?? Math.round((100-u)*10)/10,resetAt:iso(resetAt),windowMinutes:mins(windowMinutes)};
 }
 
+function formatCodexPlanType(rawPlan) {
+  const s = typeof rawPlan === 'string' ? rawPlan.trim().toLowerCase() : '';
+  if (!s) return '';
+  if (s === 'pro') return 'ChatGPT Pro';
+  if (s === 'plus') return 'ChatGPT Plus';
+  if (s === 'team') return 'ChatGPT Team';
+  if (s === 'enterprise') return 'ChatGPT Enterprise';
+  if (s === 'edu') return 'ChatGPT Edu';
+  if (s === 'free') return 'ChatGPT Free';
+  return `ChatGPT ${s.charAt(0).toUpperCase()}${s.slice(1)}`;
+}
+
+function parseFiniteNum(v) {
+  if (typeof v === 'number' && Number.isFinite(v)) return v;
+  if (typeof v === 'string' && v.trim() !== '') {
+    const n = Number(v.trim());
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
+}
+
 export function codexUsage(data, now=Date.now()) {
   const map = data?.rateLimitsByLimitId;
   const rows = Object.entries(map ?? {}).slice(0,32);
   // The legacy snapshot duplicates the selected entry when the map is present.
   if (!rows.length && data?.rateLimits) rows.push([data.rateLimits.limitId ?? 'subscription',data.rateLimits]);
   const windows=[];
+  let rawPlanType = data?.rateLimits?.planType || '';
+  let rawCredits = data?.rateLimits?.credits || null;
   for (const [bucket,row] of rows) {
+    if (!rawPlanType && typeof row?.planType === 'string') rawPlanType = row.planType;
+    if (!rawCredits && row?.credits && typeof row.credits === 'object') rawCredits = row.credits;
     if (!safeId(bucket) || bucket.length > 60) continue;
     for (const slot of ['primary','secondary']) {
       const w = row?.[slot];
@@ -62,7 +87,24 @@ export function codexUsage(data, now=Date.now()) {
       if (result) windows.push(result);
     }
   }
-  return snap('codex',windows,now);
+  const res = snap('codex',windows,now);
+  const planName = formatCodexPlanType(rawPlanType);
+  if (planName) res.plan = planName;
+  if (rawCredits && typeof rawCredits === 'object') {
+    const bal = parseFiniteNum(rawCredits.balance);
+    const unlimited = Boolean(rawCredits.unlimited);
+    const hasCredits = Boolean(rawCredits.hasCredits) || unlimited || (bal !== null && bal > 0);
+    res.credits = {
+      available: true,
+      primaryBalance: bal ?? 0,
+      primaryLabel: unlimited ? 'Unlimited Credits' : 'Codex Credits',
+      primaryUnit: 'credits',
+      hasCredits,
+      unlimited,
+      rawBalance: rawCredits.balance != null ? String(rawCredits.balance) : '0',
+    };
+  }
+  return res;
 }
 function normalizeSdkRateLimitEntry(byId, rawType, info, preferred = false) {
   if (!info || typeof info !== 'object') return false;
@@ -105,8 +147,18 @@ export function claudeUsage(data, now=Date.now()) {
       ? Object.values(data.sdk_rate_limits)
       : [];
   let usedSdk = false;
+  let overageStatus = '';
+  let overageDisabledReason = '';
+  let isUsingOverage = false;
+  let overageResetsAt = null;
   for (const info of sdkList.slice(0, 16)) {
     const hasRateLimits = Boolean(data?.rate_limits);
+    if (typeof info?.overageStatus === 'string' && info.overageStatus) overageStatus = info.overageStatus;
+    if (typeof info?.overageDisabledReason === 'string' && info.overageDisabledReason) overageDisabledReason = info.overageDisabledReason;
+    if (info?.isUsingOverage === true) isUsingOverage = true;
+    if (typeof info?.overageResetsAt === 'number' && Number.isFinite(info.overageResetsAt)) {
+      overageResetsAt = iso(info.overageResetsAt * 1000);
+    }
     if (info?.unifiedWindows && typeof info.unifiedWindows === 'object') {
       for (const [winKey, winInfo] of Object.entries(info.unifiedWindows).slice(0, 12)) {
         if (normalizeSdkRateLimitEntry(byId, winKey, winInfo, !hasRateLimits)) {
@@ -123,7 +175,28 @@ export function claudeUsage(data, now=Date.now()) {
   }
   const windows = [...byId.values()];
   const hasPrimary = byId.has('five_hour') && (byId.has('seven_day') || byId.has('seven_day_sonnet') || byId.has('seven_day_opus'));
-  return snap('claude-code', windows, now, !hasPrimary, usedSdk && !data?.rate_limits ? 'claude-agent-sdk' : null);
+  const res = snap('claude-code', windows, now, !hasPrimary, usedSdk && !data?.rate_limits ? 'claude-agent-sdk' : null);
+  const extra = data?.extra_usage && typeof data.extra_usage === 'object' ? data.extra_usage : null;
+  if (overageStatus || extra) {
+    const usedCr = parseFiniteNum(extra?.used_credits);
+    const limCr = parseFiniteNum(extra?.monthly_limit);
+    const remainingCr = (usedCr !== null && limCr !== null) ? Math.max(0, Math.round((limCr - usedCr) * 100) / 100) : null;
+    const allowed = overageStatus === 'allowed' || overageStatus === 'allowed_warning' || Boolean(extra?.is_enabled);
+    res.credits = {
+      available: true,
+      primaryBalance: remainingCr,
+      primaryLabel: 'Extra Usage',
+      primaryUnit: typeof extra?.currency === 'string' && extra.currency ? extra.currency : 'USD',
+      overageStatus: overageStatus || (allowed ? 'allowed' : 'rejected'),
+      overageAllowed: allowed,
+      isUsingOverage,
+      overageDisabledReason,
+      ...(overageResetsAt ? { overageResetsAt } : {}),
+      ...(usedCr !== null ? { usedCredits: usedCr } : {}),
+      ...(limCr !== null ? { monthlyLimit: limCr } : {}),
+    };
+  }
+  return res;
 }
 
 export async function writeUsageCapture(id, data, dir = usageDir) {
@@ -203,8 +276,30 @@ export function antigravityUsage(payload, now=Date.now(), quotaSummary=null) {
     ? userStatus.cascadeModelConfigData.clientModelConfigs
     : [];
   const planName = formatAntigravityPlanName(userStatus?.userTier?.name, userStatus?.planStatus?.planInfo?.planName);
-  const promptCredits = userStatus?.planStatus?.availablePromptCredits;
-  const flowCredits = userStatus?.planStatus?.availableFlowCredits;
+  const promptCredits = parseFiniteNum(userStatus?.planStatus?.availablePromptCredits);
+  const flowCredits = parseFiniteNum(userStatus?.planStatus?.availableFlowCredits);
+  const monthlyPromptCredits = parseFiniteNum(userStatus?.planStatus?.planInfo?.monthlyPromptCredits);
+  const monthlyFlowCredits = parseFiniteNum(userStatus?.planStatus?.planInfo?.monthlyFlowCredits);
+  const canBuyMore = Boolean(userStatus?.planStatus?.planInfo?.canBuyMoreCredits);
+  const rawTierCredits = Array.isArray(userStatus?.userTier?.availableCredits)
+    ? userStatus.userTier.availableCredits
+    : [];
+  const tierCreditItems = [];
+  for (const c of rawTierCredits.slice(0, 8)) {
+    if (!c || typeof c !== 'object') continue;
+    const amt = parseFiniteNum(c.creditAmount);
+    if (amt === null) continue;
+    const type = String(c.creditType || 'CREDITS');
+    const minUse = parseFiniteNum(c.minimumCreditAmountForUsage);
+    const label = type === 'GOOGLE_ONE_AI' ? 'Google AI Credits'
+      : type.replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, (ch) => ch.toUpperCase());
+    tierCreditItems.push({
+      type,
+      label,
+      amount: amt,
+      ...(minUse !== null ? { minimumForUsage: minUse } : {}),
+    });
+  }
 
   const byId = new Map();
 
@@ -273,10 +368,27 @@ export function antigravityUsage(payload, now=Date.now(), quotaSummary=null) {
   if (!windows.length) return empty('gemini', 'unavailable');
   const res = snap('gemini', windows, now, false, 'antigravity-ls');
   if (planName) res.plan = planName;
+  const googleOneAi = tierCreditItems.find((x) => x.type === 'GOOGLE_ONE_AI') || tierCreditItems[0] || null;
+  if (googleOneAi || promptCredits !== null || flowCredits !== null) {
+    res.credits = {
+      available: true,
+      primaryBalance: googleOneAi ? googleOneAi.amount : (promptCredits ?? flowCredits ?? 0),
+      primaryLabel: googleOneAi ? googleOneAi.label : 'Prompt Credits',
+      primaryUnit: 'credits',
+      ...(googleOneAi?.minimumForUsage !== undefined ? { minimumForUsage: googleOneAi.minimumForUsage } : {}),
+      ...(promptCredits !== null ? { promptCredits } : {}),
+      ...(monthlyPromptCredits !== null ? { monthlyPromptCredits } : {}),
+      ...(flowCredits !== null ? { flowCredits } : {}),
+      ...(monthlyFlowCredits !== null ? { monthlyFlowCredits } : {}),
+      canBuyMore,
+      items: tierCreditItems,
+    };
+  }
   const creditParts = [];
-  if (typeof promptCredits === 'number' && Number.isFinite(promptCredits)) creditParts.push(`${promptCredits} prompt`);
-  if (typeof flowCredits === 'number' && Number.isFinite(flowCredits)) creditParts.push(`${flowCredits} flow credits`);
-  if (creditParts.length) res.note = `Live Antigravity limits \u00b7 ${creditParts.join(' / ')}`;
+  if (googleOneAi) creditParts.push(`${Math.round(googleOneAi.amount).toLocaleString('en-US')} AI credits`);
+  if (promptCredits !== null) creditParts.push(`${promptCredits} prompt`);
+  if (flowCredits !== null) creditParts.push(`${flowCredits} flow`);
+  if (creditParts.length) res.note = `Live Antigravity limits \u00b7 ${creditParts.join(' \u00b7 ')}`;
 
   // Extract official Antigravity banked quota resets if present on RetrieveUserQuotaSummaryResponse
   const summarySrc = quotaSummary?.response || quotaSummary;
@@ -407,6 +519,16 @@ async function readCapture(id,normalize,dir) {
     if (!iso(capturedAt)) throw new Error('bad capture');
     return normalize(data,capturedAt);
   } finally {await f.close();}
+}
+
+export function resolveWorkingCodexExecutable(configuredExe = '', env=process.env, platform=process.platform, arch=process.arch, execPath=process.execPath) {
+  if (env.CYBR_CODEX_EXE && existsSync(env.CYBR_CODEX_EXE)) return env.CYBR_CODEX_EXE;
+  const raw = typeof configuredExe === 'string' ? configuredExe.trim() : '';
+  if (raw) {
+    const looksLikePath = /[\\/:]/.test(raw);
+    if (!looksLikePath || existsSync(raw)) return raw;
+  }
+  return resolveCodexExecutable(env, platform, arch, execPath);
 }
 
 export function resolveCodexExecutable(env=process.env, platform=process.platform, arch=process.arch, execPath=process.execPath) {

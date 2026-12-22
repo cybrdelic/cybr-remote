@@ -17,8 +17,12 @@ const withTextBlocks = (content, allowed) => typeof content === "string" ? conte
 export function parseProviderTranscript(provider, bytes) {
   const result = { items: [], projectPaths: [], sessionIds: [], createTime: "", updateTime: "" };
   const push = (kind, body, timestamp, model) => {
-    if (!body?.trim() || /^<(local-command|command-(name|message|args)|system-reminder)/i.test(body)) return;
-    result.items.push({stepIndex: result.items.length, kind, text: text(body, 4096), timestamp: time(timestamp), model: text(model, 100)});
+    if (!body?.trim()) return;
+    const cleaned = String(body)
+      .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, "")
+      .trim();
+    if (!cleaned || /^<(local-command|command-(name|message|args))/i.test(cleaned)) return;
+    result.items.push({stepIndex: result.items.length, kind, text: text(cleaned, 4096), timestamp: time(timestamp), model: text(model, 100)});
   };
   if (provider === "gemini") {
     const data = JSON.parse(bytes);
@@ -35,7 +39,8 @@ export function parseProviderTranscript(provider, bytes) {
   } else {
     for (const line of bytes.split(/\r?\n/)) {
       if (!line.trim()) continue;
-      const row = JSON.parse(line);
+      let row;
+      try { row = JSON.parse(line); } catch { continue; }
       if (provider === "codex") {
         if (row.type === "session_meta") {
           if (row.payload?.cwd) result.projectPaths.push(row.payload.cwd);

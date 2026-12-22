@@ -47,6 +47,7 @@ final class BridgeEndpointPolicy {
             ++networkEpoch;
             reset(lan);
             reset(tailscale);
+            notifyAll();
         }
         networkKnown = true;
         network = current;
@@ -61,7 +62,7 @@ final class BridgeEndpointPolicy {
 
     synchronized Attempt acquire(Route route, long now) {
         if (route.base.isEmpty() || now < route.retryAt ||
-                route.inFlight >= (route.failures > 0 || route.latestCompletion == 0 ? 1 : 4)) return null;
+                route.inFlight >= (route.failures > 0 || route.latestCompletion == 0 ? 1 : 12)) return null;
         route.inFlight++;
         return new Attempt(route, networkEpoch, ++sequence);
     }
@@ -70,8 +71,11 @@ final class BridgeEndpointPolicy {
     synchronized boolean finish(Attempt attempt, Boolean reachable, long now) {
         if (attempt.networkEpoch != networkEpoch) return false;
         Route route = attempt.route;
-        route.inFlight--;
-        if (reachable == null || attempt.sequence < route.latestCompletion) return false;
+        route.inFlight = Math.max(0, route.inFlight - 1);
+        if (reachable == null || attempt.sequence < route.latestCompletion) {
+            notifyAll();
+            return false;
+        }
         route.latestCompletion = attempt.sequence;
         if (reachable) {
             route.failures = 0;
@@ -80,7 +84,22 @@ final class BridgeEndpointPolicy {
             route.failures = Math.min(5, route.failures + 1);
             route.retryAt = now + Math.min(30_000L, 2_000L << (route.failures - 1));
         }
+        notifyAll();
         return true;
+    }
+
+    synchronized boolean hasInFlight(long now) {
+        return (!lan.base.isEmpty() && now >= lan.retryAt && lan.inFlight > 0)
+            || (!tailscale.base.isEmpty() && now >= tailscale.retryAt && tailscale.inFlight > 0);
+    }
+
+    synchronized void awaitInFlight(long timeoutMs) {
+        if (timeoutMs <= 0L) return;
+        try {
+            wait(timeoutMs);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     synchronized boolean offline(long now) {
@@ -90,6 +109,6 @@ final class BridgeEndpointPolicy {
 
     synchronized boolean shouldPublish(Route route, long now) {
         // A Tailscale response from an overlapping poll must not replace an established LAN.
-        return route == lan || lan.base.isEmpty() || now < lan.retryAt || lan.latestCompletion == 0;
+        return route == lan || lan.base.isEmpty() || now < lan.retryAt || lan.failures > 0 || lan.latestCompletion == 0;
     }
 }

@@ -700,6 +700,73 @@ final class AgIcons extends Drawable {
                 c.drawPath(fp, p);
                 break;
             }
+            case "eye": {
+                Path e = new Path();
+                e.moveTo(s * 0.14f, s * 0.50f);
+                e.quadTo(s * 0.50f, s * 0.16f, s * 0.86f, s * 0.50f);
+                e.quadTo(s * 0.50f, s * 0.84f, s * 0.14f, s * 0.50f);
+                c.drawPath(e, p);
+                c.drawCircle(s * 0.50f, s * 0.50f, s * 0.13f, p);
+                break;
+            }
+            case "eye_off": {
+                Path e = new Path();
+                e.moveTo(s * 0.14f, s * 0.50f);
+                e.quadTo(s * 0.50f, s * 0.18f, s * 0.86f, s * 0.50f);
+                e.quadTo(s * 0.50f, s * 0.82f, s * 0.14f, s * 0.50f);
+                c.drawPath(e, p);
+                c.drawCircle(s * 0.50f, s * 0.50f, s * 0.12f, p);
+                c.drawLine(s * 0.20f, s * 0.20f, s * 0.80f, s * 0.80f, p);
+                break;
+            }
+            case "sliders": {
+                c.drawLine(s * 0.16f, s * 0.30f, s * 0.34f, s * 0.30f, p);
+                c.drawCircle(s * 0.42f, s * 0.30f, s * 0.08f, p);
+                c.drawLine(s * 0.50f, s * 0.30f, s * 0.84f, s * 0.30f, p);
+                c.drawLine(s * 0.16f, s * 0.50f, s * 0.54f, s * 0.50f, p);
+                c.drawCircle(s * 0.62f, s * 0.50f, s * 0.08f, p);
+                c.drawLine(s * 0.70f, s * 0.50f, s * 0.84f, s * 0.50f, p);
+                c.drawLine(s * 0.16f, s * 0.70f, s * 0.30f, s * 0.70f, p);
+                c.drawCircle(s * 0.38f, s * 0.70f, s * 0.08f, p);
+                c.drawLine(s * 0.46f, s * 0.70f, s * 0.84f, s * 0.70f, p);
+                break;
+            }
+            case "bolt": {
+                Path bolt = new Path();
+                bolt.moveTo(s * 0.56f, s * 0.14f);
+                bolt.lineTo(s * 0.24f, s * 0.54f);
+                bolt.lineTo(s * 0.48f, s * 0.54f);
+                bolt.lineTo(s * 0.44f, s * 0.86f);
+                bolt.lineTo(s * 0.76f, s * 0.46f);
+                bolt.lineTo(s * 0.52f, s * 0.46f);
+                bolt.close();
+                c.drawPath(bolt, p);
+                break;
+            }
+            case "list": {
+                c.drawCircle(s * 0.20f, s * 0.28f, Math.max(1.4f, s * 0.045f), fillP);
+                c.drawLine(s * 0.34f, s * 0.28f, s * 0.82f, s * 0.28f, p);
+                c.drawCircle(s * 0.20f, s * 0.50f, Math.max(1.4f, s * 0.045f), fillP);
+                c.drawLine(s * 0.34f, s * 0.50f, s * 0.82f, s * 0.50f, p);
+                c.drawCircle(s * 0.20f, s * 0.72f, Math.max(1.4f, s * 0.045f), fillP);
+                c.drawLine(s * 0.34f, s * 0.72f, s * 0.68f, s * 0.72f, p);
+                break;
+            }
+            case "switch_arrows": {
+                c.drawLine(s * 0.20f, s * 0.35f, s * 0.80f, s * 0.35f, p);
+                Path ar1 = new Path();
+                ar1.moveTo(s * 0.64f, s * 0.21f);
+                ar1.lineTo(s * 0.80f, s * 0.35f);
+                ar1.lineTo(s * 0.64f, s * 0.49f);
+                c.drawPath(ar1, p);
+                c.drawLine(s * 0.80f, s * 0.65f, s * 0.20f, s * 0.65f, p);
+                Path ar2 = new Path();
+                ar2.moveTo(s * 0.36f, s * 0.51f);
+                ar2.lineTo(s * 0.20f, s * 0.65f);
+                ar2.lineTo(s * 0.36f, s * 0.79f);
+                c.drawPath(ar2, p);
+                break;
+            }
             default: {
                 c.drawCircle(s * 0.50f, s * 0.50f, s * 0.22f, p);
                 break;

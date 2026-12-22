@@ -3,10 +3,18 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { readLogFileTail } from "./conversation-tools.mjs";
+import { estimateTokenCostUsd } from "./credit-ledger.mjs";
+import {
+  cleanCommandPreview,
+  detectCliAgentDelegation,
+  extractExitCode,
+  extractLastMeaningfulLine,
+} from "./agent-command-classify.mjs";
 import {
   buildEditDiffSnippet,
   clip,
   collectLocalMediaRefsFromText,
+  countLines,
   resolveLocalMediaFileEntry,
   stringifyCompact,
 } from "./shared-utils.mjs";
@@ -142,7 +150,7 @@ function buildEditDiff(oldStr, newStr) {
   return {
     addedLines: Math.max(added, newLines.length && !oldLines.length ? newLines.length : 0),
     removedLines: Math.max(removed, oldLines.length && !newLines.length ? oldLines.length : 0),
-    diffSnippet: clip(snippet, 2500),
+    diffSnippet: clip(snippet, 16384),
   };
 }
 
@@ -154,6 +162,7 @@ export function mapClaudeToolUse(block, ctx = null) {
 
   const base = {
     name: block.id || name,
+    stepId: String(block.id || ""),
     kind: "tool",
     label: name,
     summary: "Tool call",
@@ -166,34 +175,66 @@ export function mapClaudeToolUse(block, ctx = null) {
     diffSnippet: "",
     args: "",
     output: "",
+    argsTruncated: false,
+    outputTruncated: false,
+    totalOutputLines: 0,
+    durationSec: 0,
+    startedMs: 0,
+    logMtimeMs: 0,
+    taskId: "",
+    commandLine: "",
+    exitCode: null,
+    lastOutputLine: "",
+    agentAction: "",
+    agentRole: "",
+    agentType: "",
+    agentModel: "",
+    agentPrompt: "",
     status: "DONE",
     subagentConvId: "",
+    subagentConvIds: [],
     questions: [],
     media: [],
   };
 
   if (lower === "bash" || lower === "bash_command" || lower === "powershell" || lower === "pwsh") {
-    base.kind = "command";
+    const rawCmd = String(input.command || "");
     const isBg = Boolean(input.run_in_background);
+    base.commandLine = cleanCommandPreview(rawCmd, 240);
+    base.args = [input.command, input.description].filter(Boolean).join("\n");
+    const cliAgent = detectCliAgentDelegation(rawCmd);
+    if (cliAgent) {
+      base.kind = "subagent";
+      base.label = cliAgent.label;
+      base.agentAction = "cli_exec";
+      base.agentRole = cliAgent.role;
+      base.agentType = cliAgent.provider;
+      base.agentModel = cliAgent.model;
+      base.agentPrompt = cliAgent.promptPreview || clip(String(input.description || ""), 220);
+      base.summary = clip(String(input.description || cliAgent.promptPreview || cliAgent.role).replace(/\s+/g, " "), 110);
+      return base;
+    }
+    base.kind = "command";
     base.label = isBg
       ? "Background command"
       : (lower === "powershell" || lower === "pwsh" ? "PowerShell" : "Ran command");
-    base.summary = clip(String(input.description || input.command || "Shell command").replace(/\s+/g, " "), 110);
-    base.args = [input.command, input.description].filter(Boolean).join("\n");
+    base.summary = clip(String(input.description || base.commandLine || "Shell command").replace(/\s+/g, " "), 110);
     return base;
   }
 
   if (lower === "monitor") {
     base.kind = "command";
     base.isDaemon = Boolean(input.persistent);
+    base.commandLine = cleanCommandPreview(String(input.command || ""), 240);
     base.label = "Monitor";
-    base.summary = clip(String(input.description || input.command || "Background monitor").replace(/\s+/g, " "), 110);
+    base.summary = clip(String(input.description || base.commandLine || "Background monitor").replace(/\s+/g, " "), 110);
     base.args = [input.command, input.description].filter(Boolean).join("\n");
     return base;
   }
 
   if (lower === "taskstop" || lower === "taskoutput") {
     base.kind = "command";
+    base.taskId = String(input.task_id || "").trim();
     base.label = lower === "taskstop" ? "Stopped task" : "Task output";
     base.summary = clip(String(input.task_id || rawName), 100);
     base.args = stringifyCompact(input, 1000);
@@ -249,17 +290,17 @@ export function mapClaudeToolUse(block, ctx = null) {
       const contentStr = typeof input.content === "string" ? input.content : "";
       const lines = contentStr ? contentStr.split(/\r?\n/) : [];
       addedLines = lines.length;
-      diffSnippet = clip(lines.slice(0, 35).map((l) => `+${l}`).join("\n"), 2500);
+      diffSnippet = clip(lines.slice(0, 120).map((l) => `+${l}`).join("\n"), 16384);
     } else if (Array.isArray(input.edits)) {
       base.label = "Edited";
       const chunks = [];
-      for (const ed of input.edits.slice(0, 12)) {
+      for (const ed of input.edits.slice(0, 20)) {
         const d = buildEditDiff(ed?.old_string, ed?.new_string);
         addedLines += d.addedLines;
         removedLines += d.removedLines;
         chunks.push(d.diffSnippet);
       }
-      diffSnippet = clip(chunks.join("\n---\n"), 2500);
+      diffSnippet = clip(chunks.join("\n---\n"), 16384);
     } else {
       base.label = "Edited";
       const d = buildEditDiff(input.old_string, input.new_string);
@@ -318,7 +359,9 @@ export function mapClaudeToolUse(block, ctx = null) {
     base.label = lower === "enterplanmode" ? "Entered plan mode" : "Proposed plan";
     const planText = typeof input.plan === "string" ? input.plan : "";
     base.summary = planText ? clip(planText.split(/\r?\n/)[0] || "Plan", 100) : base.label;
-    base.output = clip(planText, 4000);
+    base.output = clip(planText, 12288);
+    base.outputTruncated = planText.length > 12288;
+    base.totalOutputLines = countLines(planText);
     if (planText && Array.isArray(ctx?.artifacts)) {
       const art = {
         name: "Claude Implementation Plan",
@@ -353,9 +396,37 @@ export function mapClaudeToolUse(block, ctx = null) {
   if (lower === "agent" || lower === "task") {
     base.kind = "subagent";
     base.isReadOnly = true;
-    base.label = input.subagent_type ? `Subagent (${input.subagent_type})` : "Subagent";
-    base.summary = clip(String(input.description || input.prompt || "Delegated task"), 100);
-    base.args = clip(String(input.prompt || ""), 1600);
+    const subType = String(input.subagent_type || "").trim();
+    const roleName = String(input.description || input.name || (subType ? `${subType} agent` : "Subagent")).trim();
+    const rawPrompt = String(input.prompt || "");
+    base.agentAction = "spawn";
+    base.agentType = subType || "claude";
+    base.agentRole = clip(roleName, 96);
+    base.agentModel = String(input.model || "").trim();
+    base.agentPrompt = clip(rawPrompt, 240);
+    base.label = subType ? `Subagent (${subType})` : "Subagent";
+    base.summary = clip(String(input.description || input.prompt || "Delegated task"), 110);
+    base.args = clip(rawPrompt, 8192);
+    base.argsTruncated = rawPrompt.length > 8192;
+    return base;
+  }
+
+  if (lower === "sendmessage" || lower === "send_message" || lower === "teamcreate" || lower === "teamdelete" || lower === "swarm") {
+    base.kind = "subagent";
+    base.isReadOnly = false;
+    const recipient = String(input.recipient || input.to || input.team_name || input.name || "Agent").trim();
+    const msgText = String(input.content || input.message || input.summary || input.description || "").trim();
+    base.agentAction = lower.includes("delete") ? "stop" : (lower.includes("create") || lower === "swarm" ? "swarm" : "message");
+    base.agentType = "claude";
+    base.agentRole = clip(recipient, 96);
+    base.agentPrompt = clip(msgText, 240);
+    base.label = lower.includes("create")
+      ? "Created agent team"
+      : (lower.includes("delete") ? "Closed agent team" : (lower === "swarm" ? "Agent swarm" : "Messaged agent"));
+    base.summary = clip(msgText ? `${recipient}: ${msgText}` : recipient, 110);
+    const rawArgs = stringifyCompact(input, 8192);
+    base.args = clip(rawArgs, 8192);
+    base.argsTruncated = rawArgs.length > 8192;
     return base;
   }
 
@@ -364,11 +435,15 @@ export function mapClaudeToolUse(block, ctx = null) {
     base.kind = "tool";
     base.label = parts.length >= 2 ? `MCP · ${parts[1]}` : "MCP tool";
     base.summary = parts.slice(2).join(".") || rawName;
-    base.args = stringifyCompact(input, 1200);
+    const rawArgs = stringifyCompact(input, 10000);
+    base.args = clip(rawArgs, 8192);
+    base.argsTruncated = rawArgs.length > 8192;
     return base;
   }
 
-  base.args = stringifyCompact(input, 1200);
+  const rawArgs = stringifyCompact(input, 10000);
+  base.args = clip(rawArgs, 8192);
+  base.argsTruncated = rawArgs.length > 8192;
   base.summary = clip(stringifyCompact(input, 90), 90) || rawName;
   return base;
 }
@@ -635,10 +710,15 @@ export function inspectClaudeTailState(entries, { includeSidechain = false } = {
       lastMainEntry = entry;
       lastMainAssistant = entry;
       endedByInterrupt = false;
+      let sawToolUse = false;
       for (const b of blocks) {
         if (b?.type === "tool_use" && b.id) {
+          sawToolUse = true;
           openTools.set(String(b.id), { id: String(b.id), name: String(b.name || "tool"), startedMs: entryMs });
         }
+      }
+      if (!sawToolUse && (m?.stop_reason === "end_turn" || m?.stop_reason === "stop_sequence")) {
+        openTools.clear();
       }
     } else if (entry.type === "user") {
       const classified = classifyClaudeUserEntry(entry);
@@ -646,9 +726,14 @@ export function inspectClaudeTailState(entries, { includeSidechain = false } = {
         if (b?.tool_use_id) openTools.delete(String(b.tool_use_id));
       }
       if (classified.kind === "interrupted") {
+        openTools.clear();
         lastMainEntry = entry;
         endedByInterrupt = true;
       } else if (classified.kind === "human" && (classified.cleanTexts.length || classified.imageBlocks.length || classified.toolResultBlocks.length)) {
+        if (!classified.toolResultBlocks.length) {
+          // A fresh human message starts a new turn; any unmatched prior tool calls are no longer open.
+          openTools.clear();
+        }
         lastMainEntry = entry;
         endedByInterrupt = false;
       } else if (classified.toolResultBlocks.length) {
@@ -817,12 +902,27 @@ export function claudeRichItems(entries, conversationId, pool, { includeSidechai
         artifacts: openTurn.artifacts,
         media: openTurn.media,
       };
-      if (openTurn.thoughts.length || openTurn.steps.length || durationSec > 0) {
+      if (openTurn.thoughts.length || openTurn.steps.length || openTurn.events.length || durationSec > 0) {
         out.activity = {
           durationSec,
           exploredCount,
           thoughts: openTurn.thoughts,
           steps: openTurn.steps,
+          events: openTurn.events,
+        };
+      }
+      if (openTurn.turnInputTokens > 0 || openTurn.turnOutputTokens > 0 || openTurn.turnCacheReadTokens > 0) {
+        out.turnUsage = {
+          inputTokens: openTurn.turnInputTokens,
+          outputTokens: openTurn.turnOutputTokens,
+          cacheReadTokens: openTurn.turnCacheReadTokens,
+          estCostUsd: estimateTokenCostUsd({
+            model: openTurn.model || activeModel,
+            inputTokens: openTurn.turnInputTokens,
+            outputTokens: openTurn.turnOutputTokens,
+            cacheReadTokens: openTurn.turnCacheReadTokens,
+            cacheCreationTokens: openTurn.turnCacheCreateTokens,
+          }).estCostUsd,
         };
       }
       items.push(out);
@@ -841,10 +941,15 @@ export function claudeRichItems(entries, conversationId, pool, { includeSidechai
         textParts: [],
         thoughts: [],
         steps: [],
+        events: [],
         filesChanged: [],
         artifacts: [],
         media: [],
         wasStopped: false,
+        turnInputTokens: 0,
+        turnOutputTokens: 0,
+        turnCacheReadTokens: 0,
+        turnCacheCreateTokens: 0,
       };
     } else {
       if (entryTs) openTurn.timestamp = entryTs;
@@ -943,11 +1048,20 @@ export function claudeRichItems(entries, conversationId, pool, { includeSidechai
       }
 
       const turn = ensureOpenTurn(entryTs, usableModel);
+      if (m?.usage && typeof m.usage === "object") {
+        turn.turnInputTokens += Number(m.usage.input_tokens || 0);
+        turn.turnOutputTokens += Number(m.usage.output_tokens || 0);
+        turn.turnCacheReadTokens += Number(m.usage.cache_read_input_tokens || 0);
+        turn.turnCacheCreateTokens += Number(m.usage.cache_creation_input_tokens || 0);
+      }
       for (const block of blocks.slice(0, 96)) {
         if (!block || typeof block !== "object") continue;
         if (block.type === "thinking") {
-          const think = safeMarkdown(block.thinking || block.text || "", 12000);
-          if (think) turn.thoughts.push(think);
+          const think = safeMarkdown(block.thinking || block.text || "", 24000);
+          if (think) {
+            turn.thoughts.push(think);
+            turn.events.push({ type: "thought", text: think, ts: entryTs });
+          }
         } else if (block.type === "text") {
           const s = safeMarkdown(block.text, 32768);
           if (s) {
@@ -967,13 +1081,17 @@ export function claudeRichItems(entries, conversationId, pool, { includeSidechai
         } else if (block.type === "tool_use") {
           const beforeArtLen = artifacts.length;
           const step = mapClaudeToolUse(block, ctx);
+          step.startedMs = entryMs || 0;
+          const stepIdxInTurn = turn.steps.length;
           turn.steps.push(step);
+          turn.events.push({ type: "step", stepIndex: stepIdxInTurn, ts: entryTs });
           if (block.id) {
             stepsByToolUseId.set(block.id, step);
             const rawLower = String(block.name || "").toLowerCase();
             toolUseMetaById.set(block.id, {
               lower: rawLower,
               isBg: Boolean(block.input?.run_in_background) || rawLower === "monitor",
+              startedMs: entryMs || 0,
               input: block.input && typeof block.input === "object" ? block.input : {},
             });
           }
@@ -1000,23 +1118,43 @@ export function claudeRichItems(entries, conversationId, pool, { includeSidechai
           ? block.content.slice(0, 24)
           : [];
       const output = [];
+      const rawOutput = [];
       const stepMedia = [];
       for (const child of children) {
         if (child?.type === "text") {
           const cleaned = String(child.text || "").replace(/<\/?system-reminder>/gi, "").trim();
-          const content = safeMarkdown(cleaned, 3072);
+          if (cleaned) rawOutput.push(cleaned);
+          const content = safeMarkdown(cleaned, 12288);
           if (content) output.push(content);
         } else if (child?.type === "image") {
           const img = capture(child);
           if (img) stepMedia.push(img);
         }
       }
-      const joinedOut = output.join("\n\n").slice(0, 4096);
+      const rawJoined = rawOutput.join("\n\n");
+      const joinedOut = output.join("\n\n").slice(0, 12288);
+      const outTrunc = rawJoined.length > 12288;
+      const outLines = rawJoined ? countLines(rawJoined) : 0;
       const targetStep = block.tool_use_id ? stepsByToolUseId.get(block.tool_use_id) : null;
       const meta = block.tool_use_id ? toolUseMetaById.get(block.tool_use_id) : null;
 
       if (targetStep) {
         if (joinedOut) targetStep.output = targetStep.output ? `${targetStep.output}\n${joinedOut}` : joinedOut;
+        if (outTrunc) targetStep.outputTruncated = true;
+        if (outLines > 0) targetStep.totalOutputLines = Math.max(targetStep.totalOutputLines || 0, outLines);
+        const lastOut = extractLastMeaningfulLine(rawJoined || joinedOut);
+        if (lastOut) targetStep.lastOutputLine = lastOut;
+        const parsedExit = extractExitCode(rawJoined || joinedOut);
+        if (parsedExit !== null) targetStep.exitCode = parsedExit;
+        if (meta?.startedMs && entryMs >= meta.startedMs) {
+          targetStep.durationSec = Math.max(1, Math.round((entryMs - meta.startedMs) / 1000));
+        }
+        if (targetStep.kind === "subagent" && !targetStep.subagentConvId) {
+          const tr = entry.toolUseResult && typeof entry.toolUseResult === "object" ? entry.toolUseResult : null;
+          const subId = String(tr?.agentId || tr?.agent_id || "").trim()
+            || (rawJoined.match(/\bagentId["'\s:=]+([a-zA-Z0-9_-]{4,})/i)?.[1] || "");
+          if (subId) targetStep.subagentConvId = subId;
+        }
         if (stepMedia.length) targetStep.media.push(...stepMedia);
         const bgMeta = extractBgTaskMeta(joinedOut, classified.toolResultBlocks.length === 1 ? entry.toolUseResult : null);
         if ((meta?.isBg || bgMeta.taskId) && !block.is_error) {
@@ -1024,11 +1162,16 @@ export function claudeRichItems(entries, conversationId, pool, { includeSidechai
           if (bgMeta.isPersistent) targetStep.isDaemon = true;
           const bgKey = bgMeta.taskId || block.tool_use_id;
           if (bgKey) {
+            targetStep.taskId = bgKey;
             const existingBg = backgroundTasksMap.get(bgKey) || {};
             backgroundTasksMap.set(bgKey, {
               taskId: bgKey,
               toolUseId: block.tool_use_id || existingBg.toolUseId || "",
               summary: targetStep.summary || existingBg.summary || "Background task",
+              commandLine: targetStep.commandLine || existingBg.commandLine || "",
+              startedMs: targetStep.startedMs || existingBg.startedMs || entryMs || 0,
+              exitCode: targetStep.exitCode ?? existingBg.exitCode ?? null,
+              lastOutputLine: targetStep.lastOutputLine || existingBg.lastOutputLine || "",
               status: existingBg.status && existingBg.status !== "RUNNING" ? existingBg.status : "RUNNING",
               isDaemon: Boolean(targetStep.isDaemon || existingBg.isDaemon),
               output: existingBg.output || joinedOut.slice(0, 1800),
@@ -1040,7 +1183,7 @@ export function claudeRichItems(entries, conversationId, pool, { includeSidechai
             }
           }
         } else {
-          targetStep.status = block.is_error ? "ERROR" : "DONE";
+          targetStep.status = (block.is_error || (targetStep.kind === "command" && parsedExit !== null && parsedExit !== 0)) ? "ERROR" : "DONE";
         }
         if (meta?.lower === "taskstop" && !block.is_error) {
           const stoppedId = String(entry.toolUseResult?.task_id || meta.input?.task_id || "").trim();
@@ -1190,32 +1333,44 @@ export function claudeRichItems(entries, conversationId, pool, { includeSidechai
   const backgroundTasks = [];
   for (const bg of Array.from(backgroundTasksMap.values()).slice(-30)) {
     let tailRunning = false;
+    let logMtimeMs = 0;
     if (bg.outputFile && (bg.status === "RUNNING" || !bg.output)) {
       const logTail = readLogFileTail(bg.outputFile, {
         taskId: bg.taskId,
-        maxBytes: 2048,
+        maxBytes: 12288,
         isRunning: bg.status === "RUNNING" && isRunning,
       });
       if (logTail.exists) {
         tailRunning = Boolean(logTail.running);
+        logMtimeMs = Number(logTail.mtimeMs || 0);
         if (logTail.content && (!bg.output || bg.status === "RUNNING")) {
-          bg.output = logTail.content.slice(-1800);
+          bg.output = logTail.content.slice(-8192);
           if (bg.step && !bg.step.output) bg.step.output = bg.output;
         }
       }
     }
+    const lastLine = extractLastMeaningfulLine(bg.output || "") || bg.lastOutputLine || "";
+    const parsedExit = bg.exitCode ?? extractExitCode(bg.output || "");
     if (bg.status === "RUNNING" && !isRunning && !tailRunning) {
       bg.status = bg.isDaemon ? "DAEMON" : (tail.endedMidTurn ? "STOPPED" : "DONE");
     }
-    if (bg.step && bg.step.status === "RUNNING") {
-      bg.step.status = bg.status;
+    if (bg.step) {
+      if (bg.step.status === "RUNNING") bg.step.status = bg.status;
+      if (logMtimeMs) bg.step.logMtimeMs = logMtimeMs;
+      if (lastLine && !bg.step.lastOutputLine) bg.step.lastOutputLine = lastLine;
+      if (!bg.step.taskId && bg.taskId) bg.step.taskId = bg.taskId;
     }
     backgroundTasks.push({
       taskId: bg.taskId,
       summary: bg.summary,
+      commandLine: bg.commandLine || bg.step?.commandLine || "",
+      lastOutputLine: lastLine,
+      startedMs: bg.startedMs || bg.step?.startedMs || 0,
+      logMtimeMs,
+      exitCode: parsedExit,
       status: bg.status,
       isDaemon: Boolean(bg.isDaemon),
-      output: String(bg.output || "").slice(0, 1800),
+      output: String(bg.output || "").slice(0, 8192),
       outputFile: bg.outputFile || "",
     });
   }
@@ -1246,5 +1401,63 @@ export function claudeRichItems(entries, conversationId, pool, { includeSidechai
       cumulativeOutputTokens,
       cumulativeCacheTokens,
     },
+  };
+}
+
+export function extractClaudeFullStepDetail(entries, stepId) {
+  const target = String(stepId || "").trim();
+  if (!target || !Array.isArray(entries)) return null;
+  let foundBlock = null;
+  let foundThoughts = "";
+  let foundOutput = [];
+  for (const entry of entries) {
+    const blocks = typeof entry?.message?.content === "string"
+      ? [{ type: "text", text: entry.message.content }]
+      : (Array.isArray(entry?.message?.content) ? entry.message.content : []);
+    if (entry?.type === "assistant") {
+      let thinkBuf = "";
+      for (const b of blocks) {
+        if (b?.type === "thinking") thinkBuf += (thinkBuf ? "\n\n" : "") + String(b.thinking || b.text || "");
+        if (b?.type === "tool_use" && String(b.id || "") === target) {
+          foundBlock = b;
+          foundThoughts = thinkBuf;
+        }
+      }
+    } else if (entry?.type === "user") {
+      for (const b of blocks) {
+        if (b?.type === "tool_result" && String(b.tool_use_id || "") === target) {
+          const children = typeof b.content === "string"
+            ? [{ type: "text", text: b.content }]
+            : (Array.isArray(b.content) ? b.content : []);
+          for (const ch of children) {
+            if (ch?.type === "text" && ch.text) {
+              foundOutput.push(String(ch.text).replace(/<\/?system-reminder>/gi, "").trim());
+            }
+          }
+        }
+      }
+    }
+  }
+  if (!foundBlock && !foundOutput.length) return null;
+  let args = "";
+  let diffSnippet = "";
+  if (foundBlock?.input) {
+    try { args = JSON.stringify(foundBlock.input, null, 2); } catch { args = String(foundBlock.input); }
+    const lower = String(foundBlock.name || "").toLowerCase();
+    if (lower === "edit" || lower === "multiedit" || lower === "write") {
+      if (typeof foundBlock.input.content === "string") {
+        diffSnippet = foundBlock.input.content.split(/\r?\n/).map((l) => `+${l}`).join("\n");
+      } else if (foundBlock.input.old_string || foundBlock.input.new_string) {
+        diffSnippet = buildEditDiffSnippet(foundBlock.input.old_string, foundBlock.input.new_string, { maxOldLines: 250, maxNewLines: 250 }).snippet;
+      }
+    }
+  }
+  return {
+    stepId: target,
+    name: foundBlock?.name || "",
+    args: safeMarkdown(args, 200_000),
+    output: safeMarkdown(foundOutput.join("\n\n"), 200_000),
+    diffSnippet: diffSnippet.slice(0, 200_000),
+    thoughts: safeMarkdown(foundThoughts, 100_000),
   };
 }

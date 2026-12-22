@@ -2,10 +2,12 @@ package com.cybrdelic.antigravity;
 
 import android.animation.ValueAnimator;
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -23,7 +25,10 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.speech.RecognizerIntent;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
 import android.text.TextUtils;
+import android.text.style.ForegroundColorSpan;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.GestureDetector;
@@ -45,6 +50,7 @@ import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -94,9 +100,10 @@ public class MainActivity extends Activity implements SheetsController.Host {
     private boolean keepAwake = true;
     private boolean showThinking = true;
     private boolean showTools = true;
+    private boolean fullProgressMode = true;
     private boolean notifyOnComplete = true;
     private boolean groupByProject = false;
-    private boolean homeSortByRecent = false;
+    private boolean homeSortByRecent = true;
     private String selectedProvider = "gemini"; // gemini | codex | claude
     private String selectedModelId = "orchestrator";
     private String selectedModelLabel = "Orchestrator";
@@ -115,6 +122,8 @@ public class MainActivity extends Activity implements SheetsController.Host {
     private final List<Models.ConversationItem> remoteSearchResults = new ArrayList<>();
     private String remoteSearchQuery = "";
     private final Set<String> collapsedProjects = new LinkedHashSet<>();
+    private final Set<String> expandedHomeAccordions = new LinkedHashSet<>();
+    private final Set<String> collapsedHomeAccordions = new LinkedHashSet<>();
     private String listFilter = "all"; // all, attention, gemini, codex, claude, running, stopped, pinned, starred, archived
     private String searchQuery = "";
     private boolean searchVisible = false;
@@ -127,6 +136,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
     private final Set<String> selectedHomeIds = new LinkedHashSet<>();
     private LinearLayout homeSelectBar;
     private TextView homeSelectCountTv;
+    private TextView homeSelectArchiveBtn;
     private final List<Models.SlashCommand> cachedConvCommands = new ArrayList<>();
     private String cachedCommandsConvId = "";
     private volatile ApiClient.SseSubscription activeSse;
@@ -146,6 +156,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
     private String openConvId = null;
     private long openConvGen = 0L;
     private Models.TranscriptPayload activeTranscript = null;
+    private Models.TranscriptPayload lastServerTranscriptRef = null;
     private String lastRenderedSig = "";
     private String lastHomeListSig = "";
     private String lastFilterStripSig = "";
@@ -160,47 +171,69 @@ public class MainActivity extends Activity implements SheetsController.Host {
     private View stoppedBannerView = null;
     private View takeoverBannerView = null;
     private View loadEarlierView = null;
+    private View localOlderBannerView = null;
+    private boolean hydratingLocalOlder = false;
     private final List<Models.TimelineItem> olderPrefixItems = new ArrayList<>();
     private String olderNextCursor = "";
+    private boolean olderPagesExhausted = false;
     private boolean loadingOlderTurns = false;
+    private final Set<String> resolvedPermIds = new HashSet<>();
+    private boolean chatAutoFollowBottom = true;
     private final List<String> renderedTurnSigs = new ArrayList<>();
+    private final List<String> renderedTurnKeys = new ArrayList<>();
     private final List<View> renderedTurnViews = new ArrayList<>();
     private int oldestUnmountedIdx = -1;
     private long chunkScheduledGen = -1L;
     private final Map<String, HomeRowHolder> homeRowHolders = new HashMap<>();
     private final List<String> renderedHomeIds = new ArrayList<>();
+    private final List<String> renderedHomeFlatKeys = new ArrayList<>();
+    private final List<String> renderedHomeGroupKeys = new ArrayList<>();
     private boolean lastHomeGrouped = false;
+    private boolean homeScrollTouching = false;
+    private boolean pendingHomeStructuralRender = false;
+    private long lastConvOpenedAtMs = 0L;
     private boolean checklistExpanded = false;
     private final Set<Integer> expandedActivitySteps = new LinkedHashSet<>();
     private final Set<String> expandedExploreGroups = new LinkedHashSet<>();
+    private final Set<String> expandedInlineBlocks = new LinkedHashSet<>();
     private final Map<String, String> draftTexts = new LinkedHashMap<>();
+    private final Map<String, List<Models.AttachmentDraft>> draftAttachmentsByConv = new HashMap<>();
     private final List<Models.AttachmentDraft> draftAttachments = new ArrayList<>();
     private final Map<String, Bitmap> attachThumbs = new HashMap<>();
     private final AtomicBoolean listFetchInFlight = new AtomicBoolean(false);
     private volatile boolean listFetchQueued = false;
     private final AtomicBoolean transcriptFetchInFlight = new AtomicBoolean(false);
+    private volatile String transcriptFetchInFlightConvId = null;
     private volatile String transcriptFetchQueuedId = null;
     private volatile boolean transcriptScrollQueued = false;
     private volatile boolean sseConnected = false;
     private long createdAtMs = 0L;
     private boolean startupMetaLoaded = false;
     private ConnectivityManager.NetworkCallback connectivityCallback;
+    private boolean connectivityCallbackPrimed = false;
     private final Runnable networkRecoveryDebounce = this::onNetworkRecoveryTriggered;
     private String pendingUploadConvId = null;
     private String pendingUploadWorkspace = "";
     private Runnable pendingUploadCallback = null;
     private Runnable pendingAutoSend = null;
+    private String pendingAutoSendConvKey = "";
     private final Map<String, Models.ConversationItem> recentLocalConvs = new LinkedHashMap<>();
     private final Map<String, Long> recentLocalConvExpiry = new HashMap<>();
     private String optimisticTurnConvId = "";
-    private int optimisticTurnMinItems = 0;
+    private Models.TimelineItem optimisticUserItem = null;
+    private int optimisticPrevTotalSteps = 0;
+    private int optimisticPrevLastStepIndex = -1;
+    private int optimisticPrevItemCount = 0;
     private long optimisticTurnUntilMs = 0L;
     private List<Models.FileEntry> cachedWorkspaceFiles = new ArrayList<>();
     private String cachedFilesConvId = "";
+    private String inFlightFilesConvId = "";
     private long lastFilesFetchMs = 0L;
+    private boolean forkOrHandoffInFlight = false;
 
     // Insets
     private int insetTop, insetBottom, insetLeft, insetRight, imeBottom;
+    private int lastImeBottom = 0;
     private boolean imeVisible;
 
     // Root & Home views
@@ -208,6 +241,35 @@ public class MainActivity extends Activity implements SheetsController.Host {
 
     private void buildPendingIntentCheck(Intent intent) {
         if (intent == null) return;
+        String widgetAction = intent.getStringExtra(CybrWidgetProvider.EXTRA_WIDGET_ACTION);
+        if (widgetAction != null && !widgetAction.isEmpty()) {
+            intent.removeExtra(CybrWidgetProvider.EXTRA_WIDGET_ACTION);
+            if (CybrWidgetProvider.ACTION_NEW_CHAT.equals(widgetAction)) {
+                openNewChatCanvas();
+                return;
+            }
+            if (CybrWidgetProvider.ACTION_VOICE_CHAT.equals(widgetAction)) {
+                openNewChatCanvas();
+                main.postDelayed(() -> { if (!destroyed) launchVoiceDictation(); }, 260L);
+                return;
+            }
+        }
+        ShareIntentHelper.SharePayload share = ShareIntentHelper.extractSharePayload(intent);
+        if (!share.isEmpty()) {
+            intent.setAction(Intent.ACTION_MAIN);
+            if (!inChatScreen) openNewChatCanvas();
+            if (share.text != null && !share.text.isEmpty() && chatInput != null) {
+                String cur = chatInput.getText().toString();
+                String next = cur.isEmpty() ? share.text : (cur + "\n" + share.text);
+                chatInput.setText(next);
+                chatInput.setSelection(next.length());
+                chatInput.requestFocus();
+            }
+            for (Uri u : share.uris) {
+                handlePickedAttachmentUri(u);
+            }
+            return;
+        }
         String targetConv = intent.getStringExtra(BridgeMonitorService.EXTRA_OPEN_CONV_ID);
         if (targetConv == null || targetConv.isEmpty()) return;
         intent.removeExtra(BridgeMonitorService.EXTRA_OPEN_CONV_ID);
@@ -238,35 +300,40 @@ public class MainActivity extends Activity implements SheetsController.Host {
     private final float[] edgeSwipeState = new float[4];
     private final VelocityTracker[] edgeVt = new VelocityTracker[1];
     private final float[] chatBodySwipeState = new float[3];
+    private final VelocityTracker[] chatBodyVt = new VelocityTracker[1];
     private FrameLayout homeScreen;
     private ScrollView homeScroll;
     private LiveBlurBackdropView homeTopBlur;
-    private LiveBlurBackdropView homeBottomBlur;
     private LiquidGlassLensView homeQuickLens;
     private LiquidGlassLensView homeRefreshLens;
     private LinearLayout homeTopChrome;
-    private LinearLayout homeBottomChrome;
+    private LinearLayout homeBottomDock;
+    private View homeDockActiveDot;
+    private FrameLayout homeFabWrap;
+    private ImageView homeFabProviderIcon;
     private FrameLayout homeRefreshOrb;
     private View homeConnDot;
     private TextView homeConnLabel;
+    private TextView homeCreditBadgeTv;
+    private String lastCreditBadgeText = "";
+    private List<ProviderLimits.Account> badgeAccounts;
+    private int lastCreditBadgeColor = 0;
+    private long lastCreditBadgeFetchMs = 0L;
     private LinearLayout searchBarContainer;
     private EditText searchInput;
     private View searchClearBtn;
+    private HorizontalScrollView filterScroll;
     private LinearLayout filterRow;
     private View filterIndicator;
     private final Map<String, TextView> filterTabViews = new LinkedHashMap<>();
-    private ImageView groupToggleIcon;
+    private LinearLayout homeFilterMoreBtn;
+    private TextView homeFilterMoreLabel;
+    private ImageView homeFilterMoreIcon;
     private LinearLayout homeListCol;
-    private LinearLayout homeQuickMetaRow;
-    private ImageView homeModelChipIcon;
-    private TextView homeModelChipLabel;
-    private TextView homeModeChipTv;
-    private TextView homeWorkspaceLabel;
-    private HorizontalScrollView homeAttachStripScroll;
-    private LinearLayout homeAttachStripCol;
-    private EditText homeInput;
-    private FrameLayout homeSendBtn;
-    private ImageView homeSendIcon;
+    private LinearLayout homeUndoBanner;
+    private TextView homeUndoMsgTv;
+    private TextView homeUndoActionBtn;
+    private Runnable homeUndoHideRunnable;
 
     // Chat views
     private FrameLayout chatScreen;
@@ -280,15 +347,12 @@ public class MainActivity extends Activity implements SheetsController.Host {
     private View chatStatusDot;
     private TextView chatTitleTv;
     private TextView chatSubtitleTv;
-    private FrameLayout chatFindBtn;
     private LinearLayout chatFindBar;
     private EditText chatFindInput;
     private TextView chatFindCountTv;
     private final List<Integer> chatFindMatchIndices = new ArrayList<>();
     private int chatFindCursor = 0;
     private String chatFindQuery = "";
-    private FrameLayout chatStopBtn;
-    private FrameLayout chatMoreBtn;
     private FrameLayout chatOverviewBtn;
     private View chatOverviewDot;
     private FrameLayout chatCtxBarHost;
@@ -297,19 +361,22 @@ public class MainActivity extends Activity implements SheetsController.Host {
     private ScrollView chatScroll;
     private LinearLayout chatStreamCol;
     private FrameLayout scrollDownBtn;
-    private LinearLayout checklistHost;
-    private LinearLayout liveStatusBanner;
-    private View liveStatusDot;
-    private TextView liveStatusTextTv;
-    private TextView liveStatusSubTv;
-    private TextView liveStatusStopBtn;
-    private LinearLayout queueDockCol;
-    private String lastQueueDockSig = "";
+    private LinearLayout chatLiveDock;
+    private View chatLiveDockDot;
+    private TextView chatLiveDockTitle;
+    private TextView chatLiveDockTime;
+    private HorizontalScrollView chatSwarmStripScroll;
+    private LinearLayout chatSwarmStripCol;
+    private String lastSwarmStripSig = "";
+    private LinearLayout bottomPeekStrip;
+    private String lastBottomPeekSig = "";
     private boolean wasOpenConvRunning = false;
+    private boolean chatDotShouldPulse = false;
     private long lastManualModelChangeAtMs = 0L;
     private String lastManualModelConvId = "";
     private String manualModelConvId = "";
     private LinearLayout autocompleteBox;
+    private LinearLayout autocompleteList;
     private LinearLayout projectBarRow;
     private TextView projectBarLabel;
     private HorizontalScrollView attachStripScroll;
@@ -318,14 +385,24 @@ public class MainActivity extends Activity implements SheetsController.Host {
     private LinearLayout composerToolbar;
     private EditText chatInput;
     private TextView composerTargetChip;
+    private LinearLayout composerModelPill;
+    private ImageView composerModelIcon;
     private TextView composerModelLabel;
-    private TextView composerModeChipTv;
+    private FrameLayout composerStopBtn;
     private FrameLayout composerSendBtn;
     private ImageView composerSendIcon;
-    private boolean sendingPrompt = false;
-    private boolean stoppingTurn = false;
+    private FrameLayout composerMicBtn;
+    private boolean voiceAutoSend = false;
+    private final List<Models.PromptMacroItem> cachedPromptMacros = new ArrayList<>();
+    private TextView liveDeltaTextView = null;
+    private String liveDeltaConvId = "";
+    private int liveDeltaStepIndex = -1;
+    private long lastTranscriptDeltaMs = 0L;
+    private final Set<String> sendingConvIds = new HashSet<>();
+    private final Set<String> stoppingConvIds = new HashSet<>();
+    private String lastComposerTargetSig = "";
+    private String lastComposerSendSig = "";
     private int screenTransGen = 0;
-    private boolean lastHomeSendActive = false;
     private boolean lastComposerSendActive = false;
 
     private ValueAnimator pulseAnim;
@@ -360,7 +437,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
         @Override
         public void run() {
             if (destroyed || !resumed) return;
-            if (inChatScreen && openConvId != null) {
+            if (inChatScreen && openConvId != null && !openConvId.startsWith("_pending_")) {
                 fetchTranscript(openConvId, false);
                 if (activeTranscript != null && activeTranscript.conversation != null) {
                     refreshLiveStatusUi(activeTranscript.conversation, activeTranscript);
@@ -370,11 +447,13 @@ public class MainActivity extends Activity implements SheetsController.Host {
                     || (activeTranscript.conversation != null && activeTranscript.conversation.isRunning())));
                 long delay = sseConnected ? (running ? 8000L : 15000L) : (running ? 1400L : 4200L);
                 main.postDelayed(this, delay);
-            } else {
+            } else if (!inChatScreen) {
                 fetchConversations(false);
                 boolean active = anyHomeConversationActive();
                 long delay = sseConnected ? (active ? 9000L : 16000L) : (active ? 1800L : 3500L);
                 main.postDelayed(this, delay);
+            } else {
+                main.postDelayed(this, 1500L);
             }
         }
     };
@@ -403,9 +482,19 @@ public class MainActivity extends Activity implements SheetsController.Host {
         keepAwake = prefs.getBoolean("keepAwake", true);
         showThinking = prefs.getBoolean("showThinking", true);
         showTools = prefs.getBoolean("showToolCalls", true);
+        fullProgressMode = prefs.getBoolean("fullProgressMode", true);
         notifyOnComplete = prefs.getBoolean("notifyOnComplete", true);
         groupByProject = prefs.getBoolean("groupByProject", false);
-        homeSortByRecent = prefs.getBoolean("homeSortByRecent", false);
+        voiceAutoSend = prefs.getBoolean("voiceAutoSend", false);
+        if (!prefs.getBoolean("homeSortV39Migrated", false)) {
+            homeSortByRecent = true;
+            prefs.edit()
+                .putBoolean("homeSortByRecent", true)
+                .putBoolean("homeSortV39Migrated", true)
+                .apply();
+        } else {
+            homeSortByRecent = prefs.getBoolean("homeSortByRecent", true);
+        }
         selectedProvider = Models.normalizeProviderKey(prefs.getString("selectedProvider", "gemini"));
         String prefMdl = prefs.getString("preferredModel_" + selectedProvider, "");
         selectedModelId = !prefMdl.isEmpty() ? prefMdl : prefs.getString("modelId", Models.defaultModelIdForProvider(selectedProvider));
@@ -450,15 +539,20 @@ public class MainActivity extends Activity implements SheetsController.Host {
         try {
             ConnectivityManager cm = getSystemService(ConnectivityManager.class);
             if (cm == null) return;
+            connectivityCallbackPrimed = false;
             connectivityCallback = new ConnectivityManager.NetworkCallback() {
                 @Override
                 public void onAvailable(Network network) {
+                    if (!connectivityCallbackPrimed) {
+                        connectivityCallbackPrimed = true;
+                        return;
+                    }
                     scheduleConnectivityRecovery();
                 }
 
                 @Override
                 public void onLost(Network network) {
-                    scheduleConnectivityRecovery();
+                    api.onConnectivityChanged();
                 }
 
                 @Override
@@ -505,11 +599,13 @@ public class MainActivity extends Activity implements SheetsController.Host {
                 if (destroyed) return;
                 if (info.ok) {
                     listError = "";
-                    stopSseStream();
-                    startSseStream();
-                    fetchConversations(false);
-                    if (inChatScreen && openConvId != null) {
-                        fetchTranscript(openConvId, false);
+                    if (resumed) {
+                        stopSseStream();
+                        startSseStream();
+                        fetchConversations(false);
+                        if (inChatScreen && openConvId != null) {
+                            fetchTranscript(openConvId, false);
+                        }
                     }
                     if (showToast) {
                         haptics.connected(rootFrame);
@@ -553,8 +649,13 @@ public class MainActivity extends Activity implements SheetsController.Host {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        BridgeMonitorService.appForeground = true;
+        BridgeMonitorService.foregroundConvId = (inChatScreen && openConvId != null) ? openConvId : "";
         api.onConnectivityChanged();
+        if (mediaViewer != null) mediaViewer.onHostResume();
         if (giBackdrop != null) giBackdrop.setPaused(false);
+        if (chatHeaderProgressLine != null) chatHeaderProgressLine.setPaused(false);
+        if (pulseAnim != null && pulseAnim.isPaused()) pulseAnim.resume();
         boolean coldBooting = !hasCompletedAnyFetch
             && (android.os.SystemClock.elapsedRealtime() - createdAtMs) < 1200L;
         if (!coldBooting) {
@@ -568,6 +669,8 @@ public class MainActivity extends Activity implements SheetsController.Host {
                 fetchConversations(false);
                 if (inChatScreen && openConvId != null) {
                     fetchTranscript(openConvId, false);
+                } else {
+                    refreshHomeCreditBadge(false);
                 }
             }
         }
@@ -578,11 +681,27 @@ public class MainActivity extends Activity implements SheetsController.Host {
     protected void onPause() {
         super.onPause();
         resumed = false;
+        BridgeMonitorService.appForeground = false;
         if (mediaViewer != null) mediaViewer.onHostPause();
         if (giBackdrop != null) giBackdrop.setPaused(true);
+        if (chatHeaderProgressLine != null) chatHeaderProgressLine.setPaused(true);
+        if (pulseAnim != null && pulseAnim.isRunning()) pulseAnim.pause();
         stopSseStream();
         saveCurrentDraft();
         main.removeCallbacks(pollRunnable);
+        main.removeCallbacks(remoteSearchRunnable);
+        main.removeCallbacks(networkRecoveryDebounce);
+        main.removeCallbacks(sseReconnectRunnable);
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        lastFilterStripSig = "";
+        if (rootFrame != null) rootFrame.requestApplyInsets();
+        updateFilterStrip();
+        refreshHomeBlurs();
+        refreshChatBlurs();
     }
 
     @Override
@@ -617,13 +736,17 @@ public class MainActivity extends Activity implements SheetsController.Host {
         if (requestCode == REQ_VOICE && resultCode == RESULT_OK && data != null) {
             ArrayList<String> res = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
             if (res != null && !res.isEmpty()) {
-                String spoken = res.get(0).trim();
-                EditText activeEt = (inChatScreen && chatInput != null) ? chatInput : homeInput;
-                if (activeEt != null) {
+                String first = res.get(0);
+                String spoken = ShareIntentHelper.cleanVoicePrompt(first);
+                EditText activeEt = chatInput;
+                if (!spoken.isEmpty() && activeEt != null) {
                     String cur = activeEt.getText().toString();
                     String next = cur.isEmpty() ? spoken : (cur + " " + spoken);
                     activeEt.setText(next);
                     activeEt.setSelection(next.length());
+                    if (voiceAutoSend && inChatScreen) {
+                        submitComposer();
+                    }
                 }
             }
         } else if (requestCode == REQ_ATTACH_FILE) {
@@ -703,6 +826,10 @@ public class MainActivity extends Activity implements SheetsController.Host {
     // -------------------------------------------------------------- BUILD UI ----
 
     private void buildUi() {
+        if (mediaViewer != null) {
+            mediaViewer.release();
+            mediaViewer = null;
+        }
         rootFrame = new FrameLayout(this) {
             @Override
             public boolean dispatchTouchEvent(MotionEvent ev) {
@@ -716,7 +843,24 @@ public class MainActivity extends Activity implements SheetsController.Host {
                 }
                 boolean overlayOpen = (mediaViewer != null && mediaViewer.isVisible())
                     || (sheets != null && sheets.isAnyOpen());
-                if (chatBodySwipeState[2] > 1.5f || (!overlayOpen && inChatScreen)) {
+                if (!inChatScreen && !overlayOpen) {
+                    if (act == MotionEvent.ACTION_DOWN) {
+                        homeScrollTouching = true;
+                    } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                        homeScrollTouching = false;
+                        if (pendingHomeStructuralRender) {
+                            pendingHomeStructuralRender = false;
+                            main.post(() -> {
+                                if (!destroyed && !inChatScreen && !homeScrollTouching) {
+                                    renderHomeList(false);
+                                }
+                            });
+                        }
+                    }
+                } else if (homeScrollTouching) {
+                    homeScrollTouching = false;
+                }
+                if (edgeSwipeState[2] > 0.5f || chatBodySwipeState[2] > 1.5f || (!overlayOpen && inChatScreen)) {
                     boolean prevEdgeDrag = edgeSwipeState[2] > 0.5f;
                     if (inChatScreen && GestureHelper.handleEdgeSwipeBackTouch(
                             ev, chatScreen, homeScreen, edgeSwipeState, edgeVt, haptics,
@@ -730,8 +874,10 @@ public class MainActivity extends Activity implements SheetsController.Host {
                         return true;
                     }
                     boolean prevBodyConsumed = chatBodySwipeState[2] > 1.5f;
+                    int bottomTopLocal = chatBottomChrome != null ? chatBottomChrome.getTop() : -1;
                     if (edgeSwipeState[3] < 0.5f && sheets != null && GestureHelper.handleChatBodySwipe(
-                            ev, chatScreen, chatBodySwipeState, haptics,
+                            ev, chatScreen, homeScreen, imeVisible ? imeBottom : 0, bottomTopLocal,
+                            chatBodySwipeState, chatBodyVt, haptics,
                             () -> {
                                 hideKeyboard(chatInput);
                                 closeChatToHome();
@@ -777,7 +923,6 @@ public class MainActivity extends Activity implements SheetsController.Host {
         rootFrame.addView(contentStage, matchFrame());
 
         screenTransGen++;
-        lastHomeSendActive = false;
         lastComposerSendActive = false;
 
         sheets = new SheetsController(this, this, rootFrame);
@@ -796,8 +941,14 @@ public class MainActivity extends Activity implements SheetsController.Host {
             } else {
                 extractLegacyWindowInsets(insets);
             }
+            int prevIme = lastImeBottom;
+            boolean nearBottomBeforeIme = inChatScreen && (chatAutoFollowBottom || chatDistanceFromBottomPx() < dp(200));
+            lastImeBottom = imeBottom;
             imeVisible = imeBottom > dp(80);
             applyInsets();
+            if (imeBottom > prevIme && imeVisible && nearBottomBeforeIme && chatScroll != null) {
+                chatScroll.post(() -> scrollChatToBottom(false));
+            }
             return insets;
         });
 
@@ -806,19 +957,53 @@ public class MainActivity extends Activity implements SheetsController.Host {
         lastHomeListSig = "";
         lastFilterStripSig = "";
         lastHeaderSig = "";
+        lastBottomPeekSig = "";
+        lastSwarmStripSig = "";
+        lastComposerTargetSig = "";
+        lastComposerSendSig = "";
+        oldestUnmountedIdx = -1;
+        chunkScheduledGen = -1L;
+        hydratingLocalOlder = false;
         renderedTurnSigs.clear();
+        renderedTurnKeys.clear();
         renderedTurnViews.clear();
         homeRowHolders.clear();
         renderedHomeIds.clear();
+        renderedHomeFlatKeys.clear();
+        renderedHomeGroupKeys.clear();
         lastHomeGrouped = false;
+        homeScrollTouching = false;
+        pendingHomeStructuralRender = false;
         cachedQuestionView = null;
         lastPermSig = "";
         cachedPermView = null;
         stoppedBannerView = null;
+        takeoverBannerView = null;
+        loadEarlierView = null;
+        localOlderBannerView = null;
+        liveWorkingStreamRow = null;
+        clearLiveDeltaTarget();
+        if (homeSelectBar != null) {
+            homeSelectBar.setVisibility(homeSelectMode ? View.VISIBLE : View.GONE);
+            updateHomeSelectBarCount();
+        }
+        if (turnSelectBar != null) {
+            turnSelectBar.setVisibility(turnSelectMode ? View.VISIBLE : View.GONE);
+            updateTurnSelectBarCount();
+        }
+        if (chatFindBar != null && !chatFindQuery.isEmpty()) {
+            chatFindBar.setVisibility(View.VISIBLE);
+            if (chatFindInput != null) chatFindInput.setText(chatFindQuery);
+        }
+        updateOfflineReplayBanner();
         updateHomeConnState();
         updateFilterStrip();
         renderHomeList();
-        renderAttachmentStrip();
+        if (inChatScreen) {
+            restoreDraftForCurrent();
+        } else {
+            renderAttachmentStrip();
+        }
         applyInsets();
 
         if (inChatScreen) {
@@ -826,8 +1011,14 @@ public class MainActivity extends Activity implements SheetsController.Host {
                 lastRenderedSig = "";
                 lastChecklistSig = "";
                 lastQuestionSig = "";
-                renderTranscriptUI(activeTranscript, false);
+                renderTranscriptUI(activeTranscript, false, false);
+            } else if (openConvId != null) {
+                if (projectBarRow != null) projectBarRow.setVisibility(View.GONE);
+                chatStreamCol.removeAllViews();
+                chatStreamCol.addView(UiWidgets.buildTranscriptSkeleton(this, theme));
+                fetchTranscript(openConvId, false);
             } else {
+                if (projectBarRow != null) projectBarRow.setVisibility(View.VISIBLE);
                 renderEmptyChatCanvas();
             }
         }
@@ -841,8 +1032,21 @@ public class MainActivity extends Activity implements SheetsController.Host {
         if (homeTopChrome != null) {
             homeTopChrome.setPadding(0, insetTop, 0, dp(2));
         }
-        if (homeBottomChrome != null) {
-            homeBottomChrome.setPadding(0, dp(6), 0, bot + dp(8));
+        if (homeBottomDock != null && homeBottomDock.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams dockLp = (FrameLayout.LayoutParams) homeBottomDock.getLayoutParams();
+            int targetBot = bot + dp(14);
+            if (dockLp.bottomMargin != targetBot) {
+                dockLp.bottomMargin = targetBot;
+                homeBottomDock.setLayoutParams(dockLp);
+            }
+        }
+        if (homeUndoBanner != null && homeUndoBanner.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams uLp = (FrameLayout.LayoutParams) homeUndoBanner.getLayoutParams();
+            int targetUndoBot = bot + dp(74);
+            if (uLp.bottomMargin != targetUndoBot) {
+                uLp.bottomMargin = targetUndoBot;
+                homeUndoBanner.setLayoutParams(uLp);
+            }
         }
         if (homeRefreshOrb != null && homeRefreshOrb.getLayoutParams() instanceof FrameLayout.LayoutParams) {
             FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) homeRefreshOrb.getLayoutParams();
@@ -865,16 +1069,23 @@ public class MainActivity extends Activity implements SheetsController.Host {
         }
         syncHomeScrollPadding();
         syncChatScrollPadding();
+        if (sheets != null) {
+            sheets.updateInsets(insetTop, insetBottom, imeVisible ? imeBottom : 0);
+        }
         if (mediaViewer != null) {
             mediaViewer.updateInsets(insetTop, insetBottom);
         }
     }
 
-    private void syncBlurHeight(final LiveBlurBackdropView blurView, final int targetH) {
+    private void syncBlurHeight(final LiveBlurBackdropView blurView, final int targetH, final int targetBottomMargin) {
         if (blurView == null || targetH <= 0) return;
         ViewGroup.LayoutParams lp = blurView.getLayoutParams();
-        if (lp != null && lp.height != targetH) {
+        boolean marginDiff = (lp instanceof FrameLayout.LayoutParams)
+            && targetBottomMargin >= 0
+            && ((FrameLayout.LayoutParams) lp).bottomMargin != targetBottomMargin;
+        if (lp != null && (lp.height != targetH || marginDiff)) {
             lp.height = targetH;
+            if (marginDiff) ((FrameLayout.LayoutParams) lp).bottomMargin = targetBottomMargin;
             blurView.post(() -> {
                 if (blurView.getParent() != null) {
                     blurView.setLayoutParams(lp);
@@ -890,31 +1101,58 @@ public class MainActivity extends Activity implements SheetsController.Host {
         if (homeScroll == null) return;
         int topH = (homeTopChrome != null && homeTopChrome.getHeight() > 0)
             ? homeTopChrome.getHeight() : (insetTop + dp(96));
-        int botH = (homeBottomChrome != null && homeBottomChrome.getHeight() > 0)
-            ? homeBottomChrome.getHeight() : ((imeVisible ? imeBottom : insetBottom) + dp(86));
-        homeScroll.setPadding(0, topH + dp(6), 0, botH + dp(10));
-        syncBlurHeight(homeTopBlur, topH + dp(24));
-        syncBlurHeight(homeBottomBlur, botH + dp(16));
+        int botH = (imeVisible ? imeBottom : insetBottom) + dp(82);
+        homeScroll.setPadding(0, topH + dp(6), 0, botH);
+        syncBlurHeight(homeTopBlur, topH + dp(24), -1);
+        if (homeRefreshOrb != null && homeRefreshOrb.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            final FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) homeRefreshOrb.getLayoutParams();
+            final int targetTop = Math.max(insetTop + dp(50), topH - dp(12));
+            if (lp.topMargin != targetTop) {
+                lp.topMargin = targetTop;
+                homeRefreshOrb.post(() -> {
+                    if (homeRefreshOrb != null && homeRefreshOrb.getParent() != null) {
+                        homeRefreshOrb.setLayoutParams(lp);
+                    }
+                });
+            }
+        }
         if (homeQuickLens != null) homeQuickLens.requestRefresh();
     }
 
     private void syncChatScrollPadding() {
         if (chatScroll == null) return;
+        int bot = imeVisible ? imeBottom : insetBottom;
         int topH = (chatTopChrome != null && chatTopChrome.getHeight() > 0)
             ? chatTopChrome.getHeight() : (insetTop + dp(68));
         int botH = (chatBottomChrome != null && chatBottomChrome.getHeight() > 0)
-            ? chatBottomChrome.getHeight() : ((imeVisible ? imeBottom : insetBottom) + dp(112));
+            ? chatBottomChrome.getHeight() : (bot + dp(112));
         chatScroll.setPadding(0, topH + dp(10), 0, botH + dp(14));
-        syncBlurHeight(chatTopBlur, topH + dp(28));
-        syncBlurHeight(chatBottomBlur, botH + dp(16));
+        syncBlurHeight(chatTopBlur, topH + dp(28), -1);
+        syncBlurHeight(chatBottomBlur, Math.max(dp(40), botH - bot) + dp(16), bot);
         if (chatComposerLens != null) chatComposerLens.requestRefresh();
         if (chatScrollOrbLens != null) chatScrollOrbLens.requestRefresh();
+        if (chatLiveDock != null && chatLiveDock.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            final FrameLayout.LayoutParams dLp = (FrameLayout.LayoutParams) chatLiveDock.getLayoutParams();
+            final int targetTop = topH + dp(8);
+            if (dLp.topMargin != targetTop) {
+                dLp.topMargin = targetTop;
+                chatLiveDock.post(() -> {
+                    if (chatLiveDock != null && chatLiveDock.getParent() != null) {
+                        chatLiveDock.setLayoutParams(dLp);
+                    }
+                });
+            }
+        }
         if (scrollDownBtn != null && scrollDownBtn.getLayoutParams() instanceof FrameLayout.LayoutParams) {
-            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) scrollDownBtn.getLayoutParams();
-            int targetBot = botH + dp(8);
+            final FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) scrollDownBtn.getLayoutParams();
+            final int targetBot = botH + dp(8);
             if (lp.bottomMargin != targetBot) {
                 lp.bottomMargin = targetBot;
-                scrollDownBtn.setLayoutParams(lp);
+                scrollDownBtn.post(() -> {
+                    if (scrollDownBtn != null && scrollDownBtn.getParent() != null) {
+                        scrollDownBtn.setLayoutParams(lp);
+                    }
+                });
             }
         }
     }
@@ -964,6 +1202,53 @@ public class MainActivity extends Activity implements SheetsController.Host {
         });
     }
 
+    private void attachGlassPressSpring(final View v, final float pressedScale, final LiquidGlassLensView lens) {
+        if (v == null) return;
+        v.setOnTouchListener((view, ev) -> {
+            int action = ev.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                Spring.springScale(view, pressedScale, 1100f, 38f);
+                if (lens != null) lens.setPressedState(true);
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                Spring.springScale(view, 1f, 880f, 32f);
+                if (lens != null) lens.setPressedState(false);
+            }
+            return false;
+        });
+    }
+
+    private LinearLayout buildLoadingStateRow(String label) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(4), dp(18), dp(4), dp(18));
+        ProgressBar pb = new ProgressBar(this);
+        pb.setIndeterminate(true);
+        pb.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(theme.BLUE));
+        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(dp(18), dp(18));
+        pLp.rightMargin = dp(10);
+        row.addView(pb, pLp);
+        row.addView(UiWidgets.text(this, label, 13.5f, theme.MUTED, false));
+        return row;
+    }
+
+    private void showHomeUndoBanner(String message, final Runnable onUndo) {
+        if (homeUndoBanner == null || homeUndoMsgTv == null || homeUndoActionBtn == null) return;
+        if (homeUndoHideRunnable != null) main.removeCallbacks(homeUndoHideRunnable);
+        homeUndoMsgTv.setText(message);
+        homeUndoActionBtn.setOnClickListener(v -> {
+            haptics.confirm(v);
+            if (homeUndoHideRunnable != null) main.removeCallbacks(homeUndoHideRunnable);
+            FlipAnimator.popHide(homeUndoBanner, dp(10));
+            if (onUndo != null) onUndo.run();
+        });
+        FlipAnimator.popShow(homeUndoBanner, dp(10));
+        homeUndoHideRunnable = () -> {
+            if (!destroyed && homeUndoBanner != null) FlipAnimator.popHide(homeUndoBanner, dp(10));
+        };
+        main.postDelayed(homeUndoHideRunnable, 4200L);
+    }
+
     // ----------------------------------------------------------- HOME SCREEN ----
 
     private FrameLayout buildHomeScreen() {
@@ -982,7 +1267,6 @@ public class MainActivity extends Activity implements SheetsController.Host {
             }
             if (!inChatScreen) {
                 if (homeTopBlur != null) homeTopBlur.notifyScrollMoved();
-                if (homeBottomBlur != null) homeBottomBlur.notifyScrollMoved();
                 if (homeQuickLens != null) homeQuickLens.notifyScrollMoved();
             }
         });
@@ -1015,45 +1299,34 @@ public class MainActivity extends Activity implements SheetsController.Host {
         screen.addView(homeTopChrome, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
 
-        // Clean borderless Top Bar (NO pills on top bar)
+        // Clean borderless Top Bar (2-line Brand + Connection status stack so "LAN · N running" never truncates)
         LinearLayout topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setPadding(dp(8), dp(4), dp(8), dp(4));
+        topBar.setPadding(dp(8), dp(4), dp(6), dp(4));
         attachHeaderDoubleTap(topBar, homeScroll);
         homeTopChrome.addView(topBar, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(50)));
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(54)));
 
         ImageView logo = new ImageView(this);
-        logo.setImageDrawable(new AgIcons("brand", theme.INK).size(dp(18)));
+        logo.setImageDrawable(new AgIcons("brand", theme.INK).size(dp(20)));
+        logo.setContentDescription("Scroll to top");
         logo.setClickable(true);
         Spring.attachPressSpring(logo, 0.88f);
         logo.setOnClickListener(v -> {
             haptics.tick(v);
             if (homeScroll != null) homeScroll.smoothScrollTo(0, 0);
         });
-        LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(dp(18), dp(18));
-        lLp.leftMargin = dp(6);
+        LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(dp(20), dp(20));
+        lLp.leftMargin = dp(8);
         topBar.addView(logo, lLp);
 
-        TextView brand = UiWidgets.text(this, "CybrRemote", 17.5f, theme.INK, true);
-        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        bLp.leftMargin = dp(10);
-        topBar.addView(brand, bLp);
-
-        homeConnDot = new View(this);
-        homeConnDot.setBackground(Theme.circle(theme.FAINT, Color.TRANSPARENT, 0));
-        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(dp(6), dp(6));
-        dLp.leftMargin = dp(9);
-        dLp.rightMargin = dp(5);
-        topBar.addView(homeConnDot, dLp);
-
-        homeConnLabel = UiWidgets.text(this, "Connecting", 11.5f, theme.FAINT, false);
-        homeConnLabel.setSingleLine(true);
-        homeConnLabel.setEllipsize(TextUtils.TruncateAt.END);
-        homeConnLabel.setClickable(true);
-        homeConnLabel.setOnClickListener(v -> {
+        LinearLayout brandStack = new LinearLayout(this);
+        brandStack.setOrientation(LinearLayout.VERTICAL);
+        brandStack.setGravity(Gravity.CENTER_VERTICAL);
+        brandStack.setPadding(dp(2), dp(2), dp(4), dp(2));
+        brandStack.setClickable(true);
+        brandStack.setOnClickListener(v -> {
             haptics.tick(v);
             if ("Offline".equals(api.getActiveLabel()) || !listError.isEmpty()) {
                 reconnectBridgeNow(true);
@@ -1071,32 +1344,77 @@ public class MainActivity extends Activity implements SheetsController.Host {
                 sheets.showSettingsSheet();
             }
         });
-        topBar.addView(homeConnLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams bsLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        bsLp.leftMargin = dp(10);
+        topBar.addView(brandStack, bsLp);
 
-        topBar.addView(UiWidgets.framelessIconBtn(this, theme, "search", theme.MUTED, 18, 36, v -> {
+        TextView brand = UiWidgets.text(this, "CybrRemote", 16.5f, theme.INK, true);
+        brand.setSingleLine(true);
+        brandStack.addView(brand);
+
+        LinearLayout connRow = new LinearLayout(this);
+        connRow.setOrientation(LinearLayout.HORIZONTAL);
+        connRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams crRowLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        crRowLp.topMargin = dp(1);
+        brandStack.addView(connRow, crRowLp);
+
+        homeConnDot = new View(this);
+        homeConnDot.setBackground(Theme.circle(theme.FAINT, Color.TRANSPARENT, 0));
+        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(dp(6), dp(6));
+        dLp.rightMargin = dp(5);
+        connRow.addView(homeConnDot, dLp);
+
+        homeConnLabel = UiWidgets.text(this, "Connecting", 11.5f, theme.FAINT, false);
+        homeConnLabel.setSingleLine(true);
+        homeConnLabel.setEllipsize(TextUtils.TruncateAt.END);
+        connRow.addView(homeConnLabel);
+
+        topBar.addView(UiWidgets.framelessIconBtn(this, theme, "search", theme.MUTED, 18, 44, "Search conversations", v -> {
             haptics.tick(v);
             toggleHomeSearch(!searchVisible);
         }));
-        topBar.addView(UiWidgets.framelessIconBtn(this, theme, "gauge", theme.MUTED, 18, 36, v -> {
+
+        // Compact borderless AI Credits + Quota readout button
+        LinearLayout quotaBtn = new LinearLayout(this);
+        quotaBtn.setOrientation(LinearLayout.HORIZONTAL);
+        quotaBtn.setGravity(Gravity.CENTER_VERTICAL);
+        quotaBtn.setMinimumHeight(dp(44));
+        quotaBtn.setPadding(dp(8), dp(8), dp(8), dp(8));
+        quotaBtn.setBackground(Theme.hoverBg(Color.TRANSPARENT, theme.SURFACE_HOVER, dp(99)));
+        quotaBtn.setContentDescription("Usage and credits");
+        quotaBtn.setClickable(true);
+        Spring.attachPressSpring(quotaBtn, 0.92f);
+        quotaBtn.setOnClickListener(v -> {
             haptics.tick(v);
             onOpenUsageSheet();
-        }));
-        topBar.addView(UiWidgets.framelessIconBtn(this, theme, "plus", theme.INK, 19, 36, v -> {
-            haptics.tick(v);
-            openNewChatCanvas();
-        }));
-        topBar.addView(UiWidgets.framelessIconBtn(this, theme, "settings", theme.MUTED, 18, 36, v -> {
+        });
+        ImageView gIc = new ImageView(this);
+        gIc.setImageDrawable(new AgIcons("gauge", theme.MUTED).size(dp(17)));
+        quotaBtn.addView(gIc, new LinearLayout.LayoutParams(dp(17), dp(17)));
+        homeCreditBadgeTv = UiWidgets.text(this, lastCreditBadgeText, 11.5f,
+            lastCreditBadgeColor != 0 ? lastCreditBadgeColor : theme.MUTED, true);
+        homeCreditBadgeTv.setFontFeatureSettings("tnum");
+        homeCreditBadgeTv.setSingleLine(true);
+        homeCreditBadgeTv.setVisibility(lastCreditBadgeText.isEmpty() ? View.GONE : View.VISIBLE);
+        LinearLayout.LayoutParams crLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        crLp.leftMargin = dp(4);
+        quotaBtn.addView(homeCreditBadgeTv, crLp);
+        topBar.addView(quotaBtn);
+
+        topBar.addView(UiWidgets.framelessIconBtn(this, theme, "settings", theme.MUTED, 18, 44, "Settings", v -> {
             haptics.tick(v);
             sheets.showSettingsSheet();
         }));
 
-        // Expandable matte search bar inside blurred top chrome
+        // Expandable borderless recessed search bar inside blurred top chrome
         searchBarContainer = new LinearLayout(this);
         searchBarContainer.setOrientation(LinearLayout.HORIZONTAL);
         searchBarContainer.setGravity(Gravity.CENTER_VERTICAL);
         searchBarContainer.setPadding(dp(12), 0, dp(6), 0);
-        searchBarContainer.setBackground(Theme.rect(theme.SURFACE, theme.BORDER,
-            Math.max(1, dp(1)), dp(12)));
+        searchBarContainer.setBackground(Theme.rect(theme.SURFACE, Color.TRANSPARENT, 0, dp(12)));
         searchBarContainer.setVisibility(searchVisible || !searchQuery.isEmpty() ? View.VISIBLE : View.GONE);
         LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
@@ -1156,7 +1474,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
         homeTopChrome.addView(stripBar, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, dp(42)));
 
-        HorizontalScrollView filterScroll = new HorizontalScrollView(this);
+        filterScroll = new HorizontalScrollView(this);
         filterScroll.setHorizontalScrollBarEnabled(false);
         filterScroll.setHorizontalFadingEdgeEnabled(true);
         filterScroll.setFadingEdgeLength(dp(22));
@@ -1183,50 +1501,53 @@ public class MainActivity extends Activity implements SheetsController.Host {
 
         filterTabViews.clear();
         String[][] tabs = {
-            {"all", "All"}, {"today", "Today"}, {"attention", "Attention"}, {"gemini", "Gemini"}, {"codex", "Codex"}, {"claude", "Claude"},
-            {"running", "Running"}, {"stopped", "Stopped"},
-            {"pinned", "Pinned"}, {"starred", "Starred"}, {"archived", "Archived"}
+            {"all", "All"}, {"active", "Active"}, {"gemini", "Gemini"}, {"codex", "Codex"}, {"claude", "Claude"}
         };
         for (final String[] t : tabs) {
             TextView tv = UiWidgets.text(this, t[1], 12.5f, theme.FAINT, true);
             tv.setGravity(Gravity.CENTER);
-            tv.setPadding(dp(12), 0, dp(12), 0);
+            tv.setPadding(dp(11), 0, dp(11), 0);
             tv.setClickable(true);
             Spring.attachPressSpring(tv, 0.94f);
             tv.setOnClickListener(v -> {
                 haptics.tick(v);
-                Spring.pop(v, 0.92f);
-                boolean loadArch = "archived".equals(t[0]) && archivedConversations.isEmpty();
                 listFilter = t[0];
+                applyCreditBadgeFromAccounts(badgeAccounts);
                 prefs.edit().putString("listFilter", listFilter).apply();
                 updateFilterStrip();
-                if (loadArch) fetchConversations(true);
-                else renderHomeList(true);
+                renderHomeList(true);
             });
             filterRow.addView(tv, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
             filterTabViews.put(t[0], tv);
         }
 
-        FrameLayout grpBtn = new FrameLayout(this);
-        grpBtn.setClickable(true);
-        grpBtn.setBackground(Theme.hoverBg(groupByProject ? theme.SURFACE_HOVER : Color.TRANSPARENT,
-            theme.SURFACE_HOVER, dp(8)));
-        Spring.attachPressSpring(grpBtn, 0.90f);
-        groupToggleIcon = new ImageView(this);
-        groupToggleIcon.setImageDrawable(new AgIcons("folder", groupByProject ? theme.BLUE_TEXT : theme.FAINT).size(dp(15)));
-        grpBtn.addView(groupToggleIcon, new FrameLayout.LayoutParams(dp(15), dp(15), Gravity.CENTER));
-        grpBtn.setOnClickListener(v -> {
+        // Secondary Filters & View button (Today, Pinned, Starred, Stopped, Archived, Group by Project)
+        homeFilterMoreBtn = new LinearLayout(this);
+        homeFilterMoreBtn.setOrientation(LinearLayout.HORIZONTAL);
+        homeFilterMoreBtn.setGravity(Gravity.CENTER_VERTICAL);
+        homeFilterMoreBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
+        homeFilterMoreBtn.setContentDescription("More filters and view options");
+        homeFilterMoreBtn.setClickable(true);
+        Spring.attachPressSpring(homeFilterMoreBtn, 0.92f);
+        homeFilterMoreIcon = new ImageView(this);
+        homeFilterMoreIcon.setImageDrawable(new AgIcons("sliders", theme.FAINT).size(dp(14)));
+        homeFilterMoreBtn.addView(homeFilterMoreIcon, new LinearLayout.LayoutParams(dp(14), dp(14)));
+        homeFilterMoreLabel = UiWidgets.text(this, "", 11.5f, theme.BLUE_TEXT, true);
+        homeFilterMoreLabel.setSingleLine(true);
+        homeFilterMoreLabel.setVisibility(View.GONE);
+        LinearLayout.LayoutParams fmlLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        fmlLp.leftMargin = dp(5);
+        homeFilterMoreBtn.addView(homeFilterMoreLabel, fmlLp);
+        homeFilterMoreBtn.setOnClickListener(v -> {
             haptics.tick(v);
-            groupByProject = !groupByProject;
-            prefs.edit().putBoolean("groupByProject", groupByProject).apply();
-            v.setBackground(Theme.hoverBg(groupByProject ? theme.SURFACE_HOVER : Color.TRANSPARENT,
-                theme.SURFACE_HOVER, dp(8)));
-            groupToggleIcon.setImageDrawable(new AgIcons("folder", groupByProject ? theme.BLUE_TEXT : theme.FAINT).size(dp(15)));
-            Spring.pop(v, 0.86f);
-            renderHomeList(true);
+            openHomeFiltersSheet();
         });
-        stripBar.addView(grpBtn, new LinearLayout.LayoutParams(dp(34), dp(32)));
+        LinearLayout.LayoutParams fmBtnLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
+        fmBtnLp.leftMargin = dp(6);
+        stripBar.addView(homeFilterMoreBtn, fmBtnLp);
 
         // Frameless Batch Multi-Select Cleanup Bar (Archive / Delete)
         homeSelectBar = new LinearLayout(this);
@@ -1236,10 +1557,11 @@ public class MainActivity extends Activity implements SheetsController.Host {
         homeSelectBar.setVisibility(View.GONE);
         homeSelectCountTv = UiWidgets.boldText(this, "0 selected", 12.5f, theme.INK);
         homeSelectBar.addView(homeSelectCountTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView hArchBtn = UiWidgets.boldText(this, "Archive", 12f, theme.BLUE_TEXT);
+        TextView hArchBtn = UiWidgets.boldText(this, "archived".equals(listFilter) ? "Unarchive" : "Archive", 12f, theme.BLUE_TEXT);
         hArchBtn.setPadding(dp(10), dp(5), dp(10), dp(5));
         hArchBtn.setBackground(Theme.hoverBg(Color.TRANSPARENT, theme.SURFACE_HOVER, dp(7)));
         hArchBtn.setOnClickListener(v -> { haptics.confirm(v); performBatchHomeArchive(); });
+        homeSelectArchiveBtn = hArchBtn;
         homeSelectBar.addView(hArchBtn);
         TextView hDelBtn = UiWidgets.boldText(this, "Delete", 12f, theme.RED);
         hDelBtn.setPadding(dp(10), dp(5), dp(10), dp(5));
@@ -1257,6 +1579,8 @@ public class MainActivity extends Activity implements SheetsController.Host {
         // Layer 3: Pull-to-Refresh Refracting Liquid Glass Orb
         homeRefreshOrb = new FrameLayout(this);
         homeRefreshOrb.setElevation(dp(12));
+        homeRefreshOrb.setOutlineProvider(Theme.roundOutline(dp(20)));
+        homeRefreshOrb.setClipToOutline(true);
         homeRefreshOrb.setVisibility(View.GONE);
         homeRefreshLens = new LiquidGlassLensView(this);
         homeRefreshLens.setSources(giBackdrop, homeScroll);
@@ -1273,195 +1597,197 @@ public class MainActivity extends Activity implements SheetsController.Host {
 
         GestureHelper.attachPullToRefresh(homeScroll, homeRefreshOrb, haptics, () -> {
             fetchConversations(true);
+            refreshHomeCreditBadge(true);
             toast("Refreshing\u2026");
         });
 
-        // Layer 4a: Live GPU Blur Strip behind Floating Home Bottom Chrome
-        homeBottomBlur = new LiveBlurBackdropView(this);
-        homeBottomBlur.setBlurRadiusPx(initBlur);
-        homeBottomBlur.setSources(giBackdrop, homeScroll, false);
-        screen.addView(homeBottomBlur, new FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, insetBottom + dp(128), Gravity.BOTTOM));
-
-        // Layer 4b: Floating Bottom Quick-Start Liquid Glass Chrome
-        homeBottomChrome = new LinearLayout(this);
-        homeBottomChrome.setOrientation(LinearLayout.VERTICAL);
-        homeBottomChrome.setBackground(GlassSurfaceDrawable.floatingBar(this, theme, false));
-        homeBottomChrome.setElevation(dp(10));
-        homeBottomChrome.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-            if ((b - t) != (ob - ot)) syncHomeScrollPadding();
-        });
-        screen.addView(homeBottomChrome, new FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
-
-        // Compact Provider/Model & Workspace Quick-Start selector row
-        homeQuickMetaRow = new LinearLayout(this);
-        homeQuickMetaRow.setOrientation(LinearLayout.HORIZONTAL);
-        homeQuickMetaRow.setGravity(Gravity.CENTER_VERTICAL);
-        homeQuickMetaRow.setPadding(dp(14), dp(2), dp(14), dp(5));
-
-        LinearLayout homeModelChip = new LinearLayout(this);
-        homeModelChip.setOrientation(LinearLayout.HORIZONTAL);
-        homeModelChip.setGravity(Gravity.CENTER_VERTICAL);
-        homeModelChip.setPadding(dp(9), dp(4), dp(9), dp(4));
-        homeModelChip.setBackground(Theme.hoverBorderedBg(theme.SURFACE, theme.SURFACE_HOVER,
-            theme.BORDER, Math.max(1, dp(0.9f)), dp(99)));
-        homeModelChip.setClickable(true);
-        Spring.attachPressSpring(homeModelChip, 0.94f);
-        homeModelChipIcon = new ImageView(this);
-        homeModelChip.addView(homeModelChipIcon, new LinearLayout.LayoutParams(dp(12), dp(12)));
-        homeModelChipLabel = UiWidgets.text(this, "", 11.5f, theme.INK, true);
-        homeModelChipLabel.setSingleLine(true);
-        homeModelChipLabel.setMaxWidth(dp(168));
-        homeModelChipLabel.setEllipsize(TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams hmLp = new LinearLayout.LayoutParams(
+        // Layer 3b: Floating In-App Undo Pill (for Swipe-to-Archive)
+        homeUndoBanner = new LinearLayout(this);
+        homeUndoBanner.setOrientation(LinearLayout.HORIZONTAL);
+        homeUndoBanner.setGravity(Gravity.CENTER_VERTICAL);
+        homeUndoBanner.setPadding(dp(16), dp(10), dp(10), dp(10));
+        homeUndoBanner.setBackground(Theme.rect(theme.SURFACE_HOVER, theme.BORDER, Math.max(1, dp(1)), dp(99)));
+        homeUndoBanner.setElevation(dp(12));
+        homeUndoBanner.setVisibility(View.GONE);
+        homeUndoMsgTv = UiWidgets.text(this, "Archived", 13f, theme.INK, false);
+        homeUndoBanner.addView(homeUndoMsgTv);
+        homeUndoActionBtn = UiWidgets.boldText(this, "Undo", 13f, theme.BLUE_TEXT);
+        homeUndoActionBtn.setPadding(dp(12), dp(4), dp(8), dp(4));
+        homeUndoActionBtn.setBackground(Theme.hoverBg(Color.TRANSPARENT, theme.BLUE_SUBTLE, dp(99)));
+        homeUndoActionBtn.setClickable(true);
+        LinearLayout.LayoutParams uaLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        hmLp.leftMargin = dp(5);
-        hmLp.rightMargin = dp(3);
-        homeModelChip.addView(homeModelChipLabel, hmLp);
-        ImageView hmChev = new ImageView(this);
-        hmChev.setImageDrawable(new AgIcons("chevron_down", theme.FAINT).size(dp(11)));
-        homeModelChip.addView(hmChev, new LinearLayout.LayoutParams(dp(11), dp(11)));
-        homeModelChip.setOnClickListener(v -> {
+        uaLp.leftMargin = dp(8);
+        homeUndoBanner.addView(homeUndoActionBtn, uaLp);
+        FrameLayout.LayoutParams undoLp = new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        undoLp.bottomMargin = insetBottom + dp(74);
+        screen.addView(homeUndoBanner, undoLp);
+
+        // Layer 4: One-Handed Bottom Quick-Action Dock ([Search] [Active/Switch] [New Chat])
+        homeBottomDock = new LinearLayout(this);
+        homeBottomDock.setOrientation(LinearLayout.HORIZONTAL);
+        homeBottomDock.setGravity(Gravity.CENTER_VERTICAL);
+        homeBottomDock.setClipChildren(false);
+
+        FrameLayout dockSearchBtn = new FrameLayout(this);
+        dockSearchBtn.setClickable(true);
+        dockSearchBtn.setContentDescription("Search conversations");
+        dockSearchBtn.setElevation(dp(8));
+        dockSearchBtn.setBackground(Theme.circle(
+            Theme.withAlpha(theme.SURFACE_HOVER, theme.lightMode ? 236 : 226),
+            theme.BORDER, Math.max(1, dp(1))));
+        Spring.attachPressSpring(dockSearchBtn, 0.90f);
+        ImageView dsIc = new ImageView(this);
+        dsIc.setImageDrawable(new AgIcons("search", theme.INK).size(dp(17)));
+        dockSearchBtn.addView(dsIc, new FrameLayout.LayoutParams(dp(17), dp(17), Gravity.CENTER));
+        dockSearchBtn.setOnClickListener(v -> {
             haptics.tick(v);
-            sheets.showModelPicker(false);
+            toggleHomeSearch(!searchVisible);
         });
-        homeQuickMetaRow.addView(homeModelChip);
+        LinearLayout.LayoutParams dsLp = new LinearLayout.LayoutParams(dp(44), dp(44));
+        dsLp.rightMargin = dp(8);
+        homeBottomDock.addView(dockSearchBtn, dsLp);
 
-        homeModeChipTv = UiWidgets.text(this, "Ask", 11f, theme.MUTED, true);
-        homeModeChipTv.setPadding(dp(8), dp(4), dp(8), dp(4));
-        homeModeChipTv.setClickable(true);
-        Spring.attachPressSpring(homeModeChipTv, 0.94f);
-        homeModeChipTv.setOnClickListener(v -> {
+        FrameLayout dockSwitchBtn = new FrameLayout(this);
+        dockSwitchBtn.setClickable(true);
+        dockSwitchBtn.setContentDescription("Jump to active or switch conversation");
+        dockSwitchBtn.setElevation(dp(8));
+        dockSwitchBtn.setBackground(Theme.circle(
+            Theme.withAlpha(theme.SURFACE_HOVER, theme.lightMode ? 236 : 226),
+            theme.BORDER, Math.max(1, dp(1))));
+        Spring.attachPressSpring(dockSwitchBtn, 0.90f);
+        ImageView swIc = new ImageView(this);
+        swIc.setImageDrawable(new AgIcons("switch_arrows", theme.INK).size(dp(16)));
+        dockSwitchBtn.addView(swIc, new FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER));
+        homeDockActiveDot = new View(this);
+        homeDockActiveDot.setBackground(Theme.circle(theme.GREEN, Color.TRANSPARENT, 0));
+        homeDockActiveDot.setVisibility(View.GONE);
+        FrameLayout.LayoutParams dadLp = new FrameLayout.LayoutParams(dp(7), dp(7), Gravity.TOP | Gravity.RIGHT);
+        dadLp.topMargin = dp(8);
+        dadLp.rightMargin = dp(8);
+        dockSwitchBtn.addView(homeDockActiveDot, dadLp);
+        dockSwitchBtn.setOnClickListener(v -> {
             haptics.tick(v);
-            sheets.showProviderSettingsSheet(selectedProvider);
+            List<Models.ConversationItem> priority = new ArrayList<>();
+            for (Models.ConversationItem c : conversations) {
+                if (!c.archived && (c.isWaiting() || c.isRunning())) priority.add(c);
+            }
+            if (priority.size() == 1) {
+                openConversation(priority.get(0));
+            } else {
+                showThreadSwitcherDialog();
+            }
         });
-        homeModeChipTv.setOnLongClickListener(v -> {
-            toggleQuickYoloForActiveProvider();
-            return true;
-        });
-        LinearLayout.LayoutParams hmcLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        hmcLp.leftMargin = dp(6);
-        homeQuickMetaRow.addView(homeModeChipTv, hmcLp);
+        LinearLayout.LayoutParams swLp = new LinearLayout.LayoutParams(dp(44), dp(44));
+        swLp.rightMargin = dp(8);
+        homeBottomDock.addView(dockSwitchBtn, swLp);
 
-        homeQuickMetaRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
-
-        LinearLayout homeWsChip = new LinearLayout(this);
-        homeWsChip.setOrientation(LinearLayout.HORIZONTAL);
-        homeWsChip.setGravity(Gravity.CENTER_VERTICAL);
-        homeWsChip.setPadding(dp(8), dp(4), dp(8), dp(4));
-        homeWsChip.setBackground(Theme.hoverBg(Color.TRANSPARENT, theme.SURFACE_HOVER, dp(99)));
-        homeWsChip.setClickable(true);
-        Spring.attachPressSpring(homeWsChip, 0.94f);
-        ImageView wsIc = new ImageView(this);
-        wsIc.setImageDrawable(new AgIcons("folder", theme.FAINT).size(dp(12)));
-        homeWsChip.addView(wsIc, new LinearLayout.LayoutParams(dp(12), dp(12)));
-        homeWorkspaceLabel = UiWidgets.text(this, "", 11.5f, theme.MUTED, false);
-        homeWorkspaceLabel.setSingleLine(true);
-        homeWorkspaceLabel.setMaxWidth(dp(125));
-        homeWorkspaceLabel.setEllipsize(TextUtils.TruncateAt.START);
-        LinearLayout.LayoutParams hwLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        hwLp.leftMargin = dp(5);
-        homeWsChip.addView(homeWorkspaceLabel, hwLp);
-        homeWsChip.setOnClickListener(v -> {
-            haptics.tick(v);
-            sheets.showWorkspacePickerSheet(false);
-        });
-        homeQuickMetaRow.addView(homeWsChip);
-        homeBottomChrome.addView(homeQuickMetaRow);
-        syncComposerLabels();
-
-        // Home attachment & quote chips above floating Quick-Start capsule
-        homeAttachStripScroll = new HorizontalScrollView(this);
-        homeAttachStripScroll.setHorizontalScrollBarEnabled(false);
-        homeAttachStripScroll.setVisibility(View.GONE);
-        homeAttachStripCol = new LinearLayout(this);
-        homeAttachStripCol.setOrientation(LinearLayout.HORIZONTAL);
-        homeAttachStripCol.setClipChildren(false);
-        homeAttachStripCol.setPadding(dp(12), dp(2), dp(12), dp(6));
-        homeAttachStripScroll.addView(homeAttachStripCol);
-        homeBottomChrome.addView(homeAttachStripScroll, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        // Floating Refracting Liquid Glass Quick-Start New Chat capsule
-        FrameLayout homeQuickWrap = new FrameLayout(this);
-        homeQuickWrap.setElevation(dp(8));
+        // Primary Floating Liquid Glass New Chat Pill (tap = New Chat, long-press = Model Picker, swipe-up = Search)
+        homeFabWrap = new FrameLayout(this);
+        homeFabWrap.setElevation(dp(10));
+        homeFabWrap.setOutlineProvider(Theme.roundOutline(dp(24)));
+        homeFabWrap.setClipToOutline(true);
+        homeFabWrap.setClickable(true);
+        homeFabWrap.setContentDescription("New chat (swipe up to search)");
 
         homeQuickLens = new LiquidGlassLensView(this);
         homeQuickLens.setSources(giBackdrop, homeScroll);
-        homeQuickLens.setOptics(18, 18, 18, 18, initLensBlur, 22f, 4.6f,
-            Theme.withAlpha(theme.GLASS_SHEET, theme.lightMode ? 190 : 142), theme.BLUE, theme.lightMode);
-        homeQuickWrap.addView(homeQuickLens, matchFrame());
+        homeQuickLens.setOptics(24, 24, 24, 24, initLensBlur, 22f, 4.6f,
+            Theme.withAlpha(theme.GLASS_SHEET, theme.lightMode ? 204 : 158), theme.BLUE, theme.lightMode);
+        homeFabWrap.addView(homeQuickLens, matchFrame());
+        GestureHelper.attachSwipeUpAction(homeFabWrap, homeQuickLens, haptics, () -> toggleHomeSearch(true));
 
-        LinearLayout quickCard = new LinearLayout(this);
-        quickCard.setOrientation(LinearLayout.HORIZONTAL);
-        quickCard.setGravity(Gravity.CENTER_VERTICAL);
-        quickCard.setPadding(dp(10), dp(7), dp(10), dp(7));
-        quickCard.setBackgroundColor(Color.TRANSPARENT);
-        homeQuickWrap.addView(quickCard, new FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout fabContent = new LinearLayout(this);
+        fabContent.setOrientation(LinearLayout.HORIZONTAL);
+        fabContent.setGravity(Gravity.CENTER_VERTICAL);
+        fabContent.setPadding(dp(15), dp(12), dp(17), dp(12));
+        homeFabProviderIcon = new ImageView(this);
+        fabContent.addView(homeFabProviderIcon, new LinearLayout.LayoutParams(dp(15), dp(15)));
 
-        View homeAttachBtn = UiWidgets.framelessIconBtn(this, theme, "attach", theme.MUTED, 17, 32, v -> {
+        TextView fabTxt = UiWidgets.boldText(this, "New Chat", 13.5f, theme.INK);
+        LinearLayout.LayoutParams ftLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ftLp.leftMargin = dp(8);
+        fabContent.addView(fabTxt, ftLp);
+        homeFabWrap.addView(fabContent, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        homeFabWrap.setOnClickListener(v -> {
             haptics.tick(v);
-            launchFilePicker();
+            openNewChatCanvas();
         });
-        homeAttachBtn.setOnLongClickListener(v -> {
+        homeFabWrap.setOnLongClickListener(v -> {
             haptics.tick(v);
-            sheets.showFilesBrowserSheet("_workspace");
+            sheets.showModelPicker(false);
             return true;
         });
-        quickCard.addView(homeAttachBtn);
 
-        homeInput = new EditText(this);
-        homeInput.setHint("Start a new chat\u2026");
-        homeInput.setHintTextColor(theme.FAINT);
-        homeInput.setTextColor(theme.INK);
-        homeInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-        homeInput.setMaxLines(3);
-        homeInput.setBackgroundColor(Color.TRANSPARENT);
-        homeInput.setPadding(dp(6), dp(5), dp(6), dp(5));
-        homeInput.addTextChangedListener(MainIoAndExport.afterTextChanged(s -> updateHomeSendVisual()));
-        quickCard.addView(homeInput, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        homeBottomDock.addView(homeFabWrap, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        homeSendBtn = new FrameLayout(this);
-        homeSendBtn.setClickable(true);
-        Spring.attachPressSpring(homeSendBtn, 0.88f);
-        homeSendIcon = new ImageView(this);
-        homeSendBtn.addView(homeSendIcon, new FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER));
-        homeSendBtn.setOnClickListener(v -> submitHomeQuickComposer());
-        quickCard.addView(homeSendBtn, new LinearLayout.LayoutParams(dp(32), dp(32)));
+        FrameLayout.LayoutParams dockLp = new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM | Gravity.RIGHT);
+        dockLp.rightMargin = dp(14);
+        dockLp.bottomMargin = insetBottom + dp(14);
+        screen.addView(homeBottomDock, dockLp);
 
-        attachComposerSwipeDownHide(quickCard, homeInput);
-
-        LinearLayout.LayoutParams qbLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        qbLp.leftMargin = dp(12);
-        qbLp.rightMargin = dp(12);
-        qbLp.topMargin = dp(2);
-        homeBottomChrome.addView(homeQuickWrap, qbLp);
-
-        updateHomeSendVisual();
+        syncComposerLabels();
         return screen;
     }
 
-    private void updateHomeSendVisual() {
-        if (homeSendBtn == null || homeSendIcon == null || homeInput == null) return;
-        boolean hasText = !homeInput.getText().toString().trim().isEmpty() || !draftAttachments.isEmpty();
-        boolean activeNow = !sendingPrompt && hasText;
-        if (sendingPrompt) {
-            homeSendBtn.setBackground(Theme.circle(theme.CHIP_BG, Color.TRANSPARENT, 0));
-            homeSendIcon.setImageDrawable(new AgIcons("clock", theme.MUTED).size(dp(15)));
-        } else if (hasText) {
-            homeSendBtn.setBackground(Theme.circle(theme.SEND_BG, Color.TRANSPARENT, 0));
-            homeSendIcon.setImageDrawable(new AgIcons("send_up", theme.SEND_FG).size(dp(16)));
-            if (!lastHomeSendActive) Spring.pop(homeSendBtn, 0.84f);
-        } else {
-            homeSendBtn.setBackground(Theme.circle(theme.CHIP_BG, Color.TRANSPARENT, 0));
-            homeSendIcon.setImageDrawable(new AgIcons("send_up", theme.FAINT).size(dp(16)));
+    private void openHomeFiltersSheet() {
+        long todayStartMs = Models.startOfLocalDayMs(System.currentTimeMillis());
+        int runningCount = 0, attentionCount = 0;
+        int todayCount = 0, stoppedCount = 0, pinnedCount = 0, starredCount = 0;
+        for (Models.ConversationItem c : conversations) {
+            if (!c.archived) {
+                if (c.isRunning()) runningCount++;
+                if (c.isNeedsAttention()) attentionCount++;
+                if (Models.isConversationToday(c, todayStartMs)) todayCount++;
+                if (c.isStopped()) stoppedCount++;
+                if (c.pinned) pinnedCount++;
+                if (c.starred) starredCount++;
+            }
         }
-        lastHomeSendActive = activeNow;
+        sheets.showHomeFiltersSheet(listFilter, runningCount, attentionCount, todayCount, stoppedCount, pinnedCount, starredCount,
+            archivedConversations.size(), groupByProject, new SheetsController.HomeFilterCallback() {
+                @Override public void onSelectFilter(String filterKey) {
+                    boolean loadArch = "archived".equals(filterKey) && archivedConversations.isEmpty();
+                    listFilter = filterKey;
+                    applyCreditBadgeFromAccounts(badgeAccounts);
+                    prefs.edit().putString("listFilter", listFilter).apply();
+                    updateHomeConnState();
+                    updateFilterStrip();
+                    updateHomeSelectBarCount();
+                    if (loadArch) fetchConversations(true);
+                    else renderHomeList(true);
+                }
+                @Override public void onToggleGroupByProject(boolean enabled) {
+                    groupByProject = enabled;
+                    prefs.edit().putBoolean("groupByProject", groupByProject).apply();
+                    updateFilterStrip();
+                    renderHomeList(true);
+                }
+            });
+    }
+
+    private void refreshHomeCreditBadge(boolean force) {
+        long now = System.currentTimeMillis();
+        if (!force && (now - lastCreditBadgeFetchMs) < 45_000L && !lastCreditBadgeText.isEmpty()) return;
+        lastCreditBadgeFetchMs = now;
+        netExec.execute(() -> {
+            try {
+                final List<ProviderLimits.Account> accs = api.getProviderLimits();
+                main.post(() -> {
+                    if (!destroyed) applyCreditBadgeFromAccounts(accs);
+                });
+            } catch (Exception e) {
+                Log.w("CybrRemote", "refreshHomeCreditBadge failed: " + e.getMessage());
+            }
+        });
     }
 
     private void toggleHomeSearch(boolean show) {
@@ -1471,8 +1797,12 @@ public class MainActivity extends Activity implements SheetsController.Host {
                 searchBarContainer, show, 0f, -dp(12), 0.96f);
         }
         if (show && searchInput != null) {
-            searchInput.requestFocus();
-            showKeyboard(searchInput);
+            searchInput.post(() -> {
+                if (searchInput != null && searchVisible) {
+                    searchInput.requestFocus();
+                    showKeyboard(searchInput);
+                }
+            });
         } else if (!show && searchInput != null) {
             searchQuery = "";
             remoteSearchQuery = "";
@@ -1484,22 +1814,17 @@ public class MainActivity extends Activity implements SheetsController.Host {
     }
 
     private void updateFilterStrip() {
-        long todayStartMs = Models.startOfLocalDayMs(System.currentTimeMillis());
         int allCount = 0;
-        int todayCount = 0;
-        int attentionCount = 0;
+        int activeCount = 0;
         int geminiCount = 0;
         int runningCount = 0;
-        int stoppedCount = 0;
         int codexCount = 0;
         int claudeCount = 0;
         for (Models.ConversationItem c : conversations) {
             if (!c.archived) {
                 allCount++;
-                if (Models.isConversationToday(c, todayStartMs)) todayCount++;
-                if (c.isNeedsAttention()) attentionCount++;
                 if (c.isRunning()) runningCount++;
-                else if (c.isStopped()) stoppedCount++;
+                if (c.isRunning() || c.isStopping() || c.isNeedsAttention()) activeCount++;
                 if (c.isCodex()) codexCount++;
                 else if (c.isClaude()) claudeCount++;
                 else geminiCount++;
@@ -1508,22 +1833,17 @@ public class MainActivity extends Activity implements SheetsController.Host {
         if (giBackdrop != null) {
             giBackdrop.setAgentActive(runningCount > 0);
         }
-        String fSig = allCount + "|" + todayCount + "|" + attentionCount + "|" + geminiCount + "|" + runningCount + "|" + stoppedCount + "|" + codexCount + "|" + claudeCount + "|" + listFilter;
+        String fSig = allCount + "|" + activeCount + "|" + geminiCount + "|" + runningCount
+            + "|" + codexCount + "|" + claudeCount + "|" + listFilter + "|" + groupByProject;
         if (fSig.equals(lastFilterStripSig)) return;
         lastFilterStripSig = fSig;
 
         TextView allTab = filterTabViews.get("all");
         if (allTab != null) allTab.setText(allCount > 0 ? ("All " + allCount) : "All");
-        TextView todayTab = filterTabViews.get("today");
-        if (todayTab != null) todayTab.setText(todayCount > 0 ? ("Today " + todayCount) : "Today");
-        TextView attTab = filterTabViews.get("attention");
-        if (attTab != null) attTab.setText(attentionCount > 0 ? ("Attention " + attentionCount) : "Attention");
+        TextView actTab = filterTabViews.get("active");
+        if (actTab != null) actTab.setText(activeCount > 0 ? ("Active " + activeCount) : "Active");
         TextView geminiTab = filterTabViews.get("gemini");
         if (geminiTab != null) geminiTab.setText(geminiCount > 0 ? ("Gemini " + geminiCount) : "Gemini");
-        TextView runTab = filterTabViews.get("running");
-        if (runTab != null) runTab.setText(runningCount > 0 ? ("Running " + runningCount) : "Running");
-        TextView stopTab = filterTabViews.get("stopped");
-        if (stopTab != null) stopTab.setText(stoppedCount > 0 ? ("Stopped " + stoppedCount) : "Stopped");
         TextView codexTab = filterTabViews.get("codex");
         if (codexTab != null) codexTab.setText(codexCount > 0 ? ("Codex " + codexCount) : "Codex");
         TextView claudeTab = filterTabViews.get("claude");
@@ -1534,31 +1854,122 @@ public class MainActivity extends Activity implements SheetsController.Host {
             e.getValue().setTextColor(sel ? theme.INK : theme.FAINT);
         }
         final TextView active = filterTabViews.get(listFilter);
-        if (filterIndicator != null && active != null && filterRow != null) {
-            filterRow.post(() -> {
-                int w = active.getWidth();
-                if (w <= 0) return;
-                Spring.springWidth(filterIndicator, w, 760f, 36f);
-                Spring.springTranslate(filterIndicator, active.getLeft(), 0f, 760f, 36f);
-            });
+        if (filterIndicator != null && filterRow != null) {
+            if (active != null) {
+                filterIndicator.setAlpha(1f);
+                final Runnable moveInd = () -> {
+                    int w = active.getWidth();
+                    if (w <= 0) return;
+                    Spring.springWidth(filterIndicator, w, 760f, 36f);
+                    Spring.springTranslate(filterIndicator, active.getLeft(), 0f, 760f, 36f);
+                    if (filterScroll != null) {
+                        filterScroll.smoothScrollTo(Math.max(0, active.getLeft() - dp(32)), 0);
+                    }
+                };
+                filterRow.requestLayout();
+                final ViewTreeObserver vto = filterRow.getViewTreeObserver();
+                if (vto.isAlive()) {
+                    vto.addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+                        @Override
+                        public boolean onPreDraw() {
+                            ViewTreeObserver cur = filterRow.getViewTreeObserver();
+                            if (cur.isAlive()) cur.removeOnPreDrawListener(this);
+                            moveInd.run();
+                            return true;
+                        }
+                    });
+                } else {
+                    filterRow.post(moveInd);
+                }
+            } else {
+                filterIndicator.setAlpha(0f);
+            }
+        }
+
+        if (homeFilterMoreBtn != null && homeFilterMoreIcon != null && homeFilterMoreLabel != null) {
+            String secLabel = "";
+            if ("today".equals(listFilter)) secLabel = "Today";
+            else if ("pinned".equals(listFilter)) secLabel = "Pinned";
+            else if ("starred".equals(listFilter)) secLabel = "Starred";
+            else if ("stopped".equals(listFilter)) secLabel = "Stopped";
+            else if ("archived".equals(listFilter)) secLabel = "Archived";
+            else if ("attention".equals(listFilter)) secLabel = "Attention";
+            else if ("running".equals(listFilter)) secLabel = "Running";
+            boolean hasSec = !secLabel.isEmpty();
+            boolean highlight = hasSec || groupByProject;
+            homeFilterMoreBtn.setBackground(Theme.hoverBg(
+                hasSec ? theme.BLUE_SUBTLE : (groupByProject ? theme.SURFACE_HOVER : Color.TRANSPARENT),
+                theme.SURFACE_HOVER, dp(99)));
+            homeFilterMoreIcon.setImageDrawable(new AgIcons(
+                "sliders", highlight ? theme.BLUE_TEXT : theme.FAINT).size(dp(14)));
+            homeFilterMoreLabel.setText(secLabel);
+            homeFilterMoreLabel.setVisibility(hasSec ? View.VISIBLE : View.GONE);
         }
     }
 
     private static final class HomeRowHolder {
         View row;
+        LinearLayout childrenWrap;
+        View childrenRail;
+        LinearLayout childrenCol;
         View hairline;
         View statusDot;
         TextView titleTv;
         ImageView providerIcon;
         TextView stateTagTv;
+        TextView metaSepTv;
         ImageView pinIcon;
         ImageView starIcon;
         TextView timeTv;
         TextView previewTv;
         TextView pinPeekTv;
         TextView starPeekTv;
+        LinearLayout accordionToggle;
+        ImageView accordionIcon;
+        TextView accordionLabelTv;
+        TextView accordionLiveTv;
+        ImageView accordionChevron;
         Models.ConversationItem boundItem;
+        List<Models.ConversationItem> boundChildConvs;
+        boolean boundForceExpand;
+        boolean accordionHasLiveChild;
         String lastRenderSig = "";
+        String lastAccordionSig = "";
+    }
+
+    private boolean isHomeAccordionExpanded(String parentId, boolean hasLiveChild, boolean forceOpen) {
+        if (collapsedHomeAccordions.contains(parentId)) return false;
+        if (forceOpen) return true;
+        if (expandedHomeAccordions.contains(parentId)) return true;
+        return hasLiveChild;
+    }
+
+    private void toggleHomeAccordion(String parentId, boolean currentlyExpanded, boolean hasLiveChild) {
+        if (parentId == null || parentId.isEmpty()) return;
+        if (currentlyExpanded) {
+            expandedHomeAccordions.remove(parentId);
+            collapsedHomeAccordions.add(parentId);
+        } else {
+            collapsedHomeAccordions.remove(parentId);
+            expandedHomeAccordions.add(parentId);
+        }
+        renderHomeList(true);
+    }
+
+    private static boolean hasRunningChild(List<Models.ConversationItem> kids) {
+        if (kids == null) return false;
+        for (Models.ConversationItem k : kids) {
+            if (k != null && (k.isRunning() || k.isStopping())) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasWaitingChild(List<Models.ConversationItem> kids) {
+        if (kids == null) return false;
+        for (Models.ConversationItem k : kids) {
+            if (k != null && k.isWaiting()) return true;
+        }
+        return false;
     }
 
     private void sortConversationsList(List<Models.ConversationItem> list) {
@@ -1567,7 +1978,6 @@ public class MainActivity extends Activity implements SheetsController.Host {
 
     private void refreshHomeBlurs() {
         if (homeTopBlur != null) homeTopBlur.post(() -> { if (homeTopBlur != null) homeTopBlur.requestRefresh(); });
-        if (homeBottomBlur != null) homeBottomBlur.post(() -> { if (homeBottomBlur != null) homeBottomBlur.requestRefresh(); });
         if (homeQuickLens != null) homeQuickLens.post(() -> { if (homeQuickLens != null) homeQuickLens.requestRefresh(); });
     }
 
@@ -1653,57 +2063,251 @@ public class MainActivity extends Activity implements SheetsController.Host {
             } else {
                 String msg = loadingList ? "Syncing conversations\u2026" : "No conversations found";
                 empty.addView(UiWidgets.text(this, msg, 14f, theme.FAINT, false));
+                if (!loadingList && (!"all".equals(listFilter) || !searchQuery.isEmpty())) {
+                    TextView clrBtn = UiWidgets.boldText(this, "Clear filter", 13f, theme.BLUE_TEXT);
+                    clrBtn.setPadding(dp(16), dp(9), dp(16), dp(9));
+                    clrBtn.setBackground(Theme.hoverBorderedBg(theme.BLUE_SUBTLE, theme.SURFACE_HOVER,
+                        Theme.withAlpha(theme.BLUE, 80), Math.max(1, dp(1)), dp(99)));
+                    clrBtn.setClickable(true);
+                    Spring.attachPressSpring(clrBtn, 0.95f);
+                    clrBtn.setOnClickListener(v -> {
+                        haptics.tick(v);
+                        listFilter = "all";
+                        prefs.edit().putString("listFilter", "all").apply();
+                        if (searchVisible || !searchQuery.isEmpty()) toggleHomeSearch(false);
+                        applyCreditBadgeFromAccounts(badgeAccounts);
+                        updateFilterStrip();
+                        renderHomeList(true);
+                    });
+                    LinearLayout.LayoutParams cbLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    cbLp.topMargin = dp(14);
+                    empty.addView(clrBtn, cbLp);
+                }
             }
             homeListCol.addView(empty);
             return;
         }
 
+        if (homeRowHolders.size() > 150) {
+            Set<String> keepIds = new HashSet<>();
+            for (Models.ConversationItem c : conversations) if (c.id != null) keepIds.add(c.id);
+            for (Models.ConversationItem c : archivedConversations) if (c.id != null) keepIds.add(c.id);
+            for (Models.ConversationItem c : remoteSearchResults) if (c.id != null) keepIds.add(c.id);
+            homeRowHolders.keySet().retainAll(keepIds);
+        }
+
+        // Build Orchestrator parent -> child conversation tree (ACP handoffs, forks, Codex/Claude child threads).
+        // Also attach non-archived children from `src` whose visible parent is in `filtered` so filters like
+        // Active / Gemini / Today still display spawned ACP/Codex/Claude child chats under their parent accordion.
+        Map<String, Models.ConversationItem> filteredById = new HashMap<>(filtered.size());
+        for (Models.ConversationItem c : filtered) {
+            if (c.id != null && !c.id.isEmpty()) filteredById.put(c.id, c);
+        }
+        Map<String, Models.ConversationItem> allSrcById = new HashMap<>(src.size());
+        for (Models.ConversationItem c : src) {
+            if (c.id != null && !c.id.isEmpty()) allSrcById.put(c.id, c);
+        }
+        Map<String, List<Models.ConversationItem>> childConvsByParent = new HashMap<>();
+        Map<String, Set<String>> childIdsAddedByParent = new HashMap<>();
+        Set<String> nestedChildIds = new HashSet<>();
+        for (Models.ConversationItem c : filtered) {
+            if (c.parentConversationId == null || c.parentConversationId.isEmpty() || c.parentConversationId.equals(c.id)) {
+                continue;
+            }
+            // Climb to visible top-level ancestor (with cycle guard)
+            String ancestor = c.parentConversationId;
+            Set<String> visited = new HashSet<>();
+            visited.add(c.id);
+            String visibleRoot = "";
+            while (ancestor != null && !ancestor.isEmpty() && !visited.contains(ancestor)) {
+                visited.add(ancestor);
+                Models.ConversationItem pObj = filteredById.get(ancestor);
+                if (pObj == null) pObj = allSrcById.get(ancestor);
+                if (pObj == null) break;
+                if (filteredById.containsKey(pObj.id)) visibleRoot = pObj.id;
+                ancestor = pObj.parentConversationId;
+            }
+            if (!visibleRoot.isEmpty() && !visibleRoot.equals(c.id)) {
+                List<Models.ConversationItem> kids = childConvsByParent.get(visibleRoot);
+                if (kids == null) {
+                    kids = new ArrayList<>();
+                    childConvsByParent.put(visibleRoot, kids);
+                }
+                Set<String> added = childIdsAddedByParent.get(visibleRoot);
+                if (added == null) {
+                    added = new HashSet<>();
+                    childIdsAddedByParent.put(visibleRoot, added);
+                }
+                if (added.add(c.id)) kids.add(c);
+                nestedChildIds.add(c.id);
+            }
+        }
+        if (q.isEmpty() && !"archived".equals(listFilter)) {
+            for (Models.ConversationItem c : src) {
+                if (c.archived || c.id == null || c.id.isEmpty() || nestedChildIds.contains(c.id)) continue;
+                if (c.parentConversationId == null || c.parentConversationId.isEmpty() || c.parentConversationId.equals(c.id)) continue;
+                String ancestor = c.parentConversationId;
+                Set<String> visited = new HashSet<>();
+                visited.add(c.id);
+                String visibleRoot = "";
+                while (ancestor != null && !ancestor.isEmpty() && !visited.contains(ancestor)) {
+                    visited.add(ancestor);
+                    Models.ConversationItem pObj = allSrcById.get(ancestor);
+                    if (pObj == null) break;
+                    if (filteredById.containsKey(pObj.id)) visibleRoot = pObj.id;
+                    ancestor = pObj.parentConversationId;
+                }
+                if (!visibleRoot.isEmpty() && !visibleRoot.equals(c.id)) {
+                    List<Models.ConversationItem> kids = childConvsByParent.get(visibleRoot);
+                    if (kids == null) {
+                        kids = new ArrayList<>();
+                        childConvsByParent.put(visibleRoot, kids);
+                    }
+                    Set<String> added = childIdsAddedByParent.get(visibleRoot);
+                    if (added == null) {
+                        added = new HashSet<>();
+                        childIdsAddedByParent.put(visibleRoot, added);
+                    }
+                    if (added.add(c.id)) kids.add(c);
+                }
+            }
+        }
+        List<Models.ConversationItem> topLevelFiltered = new ArrayList<>(filtered.size());
+        for (Models.ConversationItem c : filtered) {
+            if (!nestedChildIds.contains(c.id)) topLevelFiltered.add(c);
+        }
+        for (List<Models.ConversationItem> kids : childConvsByParent.values()) {
+            if (kids != null && kids.size() > 1) {
+                sortConversationsList(kids);
+            }
+        }
+        if (!childConvsByParent.isEmpty()) {
+            Collections.sort(topLevelFiltered, (a, b) -> {
+                if (!homeSortByRecent) {
+                    if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
+                    boolean ra = a.isRunning() || a.isStopping() || hasRunningChild(childConvsByParent.get(a.id));
+                    boolean rb = b.isRunning() || b.isStopping() || hasRunningChild(childConvsByParent.get(b.id));
+                    if (ra != rb) return ra ? -1 : 1;
+                    boolean wa = a.isWaiting() || hasWaitingChild(childConvsByParent.get(a.id));
+                    boolean wb = b.isWaiting() || hasWaitingChild(childConvsByParent.get(b.id));
+                    if (wa != wb) return wa ? -1 : 1;
+                }
+                long ua = MainIoAndExport.effectiveTreeActivityMs(a, childConvsByParent.get(a.id));
+                long ub = MainIoAndExport.effectiveTreeActivityMs(b, childConvsByParent.get(b.id));
+                int cmp = Long.compare(ub, ua);
+                return cmp != 0 ? cmp : a.id.compareTo(b.id);
+            });
+        }
+        final boolean hasActiveSearch = !q.isEmpty();
+
+        // Update Home bottom dock active indicator dot
+        if (homeDockActiveDot != null) {
+            boolean anyWait = false;
+            boolean anyRun = false;
+            for (Models.ConversationItem c : conversations) {
+                if (!c.archived) {
+                    if (c.isWaiting()) anyWait = true;
+                    if (c.isRunning()) anyRun = true;
+                }
+            }
+            if (anyWait || anyRun) {
+                homeDockActiveDot.setBackground(Theme.circle(anyWait ? theme.AMBER : theme.GREEN, Color.TRANSPARENT, 0));
+                homeDockActiveDot.setVisibility(View.VISIBLE);
+            } else {
+                homeDockActiveDot.setVisibility(View.GONE);
+            }
+        }
+
+        // Collect waiting threads for top Mission Control "Needs Action" banner
+        final List<Models.ConversationItem> waitingAttention = new ArrayList<>();
+        if (!hasActiveSearch && !"archived".equals(listFilter)) {
+            for (Models.ConversationItem c : conversations) {
+                if (!c.archived && c.isWaiting()) waitingAttention.add(c);
+            }
+        }
+        String attentionKey = "";
+        if (!waitingAttention.isEmpty()) {
+            Models.ConversationItem firstW = waitingAttention.get(0);
+            attentionKey = "ATT:" + waitingAttention.size() + ":" + firstW.id + ":"
+                + firstW.displayTitle() + ":" + firstW.statusLabel;
+        }
+
         if (!groupByProject) {
-            List<String> newIds = new ArrayList<>(filtered.size());
-            for (Models.ConversationItem c : filtered) newIds.add(c.id);
-            boolean sameOrderInPlace = !lastHomeGrouped && newIds.equals(renderedHomeIds)
-                && homeListCol.getChildCount() == filtered.size() * 2;
+            boolean showTimeSections = homeSortByRecent && !hasActiveSearch && !"archived".equals(listFilter);
+            List<String> newFlatKeys = new ArrayList<>(topLevelFiltered.size() + 6);
+            if (!attentionKey.isEmpty()) newFlatKeys.add(attentionKey);
+            String prevBucket = "";
+            for (Models.ConversationItem c : topLevelFiltered) {
+                if (showTimeSections) {
+                    long actMs = MainIoAndExport.effectiveTreeActivityMs(c, childConvsByParent.get(c.id));
+                    String bucket = Models.timeSectionLabel(actMs, todayStartMs);
+                    if (!bucket.equals(prevBucket)) {
+                        newFlatKeys.add("SEC:" + bucket);
+                        prevBucket = bucket;
+                    }
+                }
+                newFlatKeys.add("C:" + c.id);
+            }
+            boolean sameOrderInPlace = !lastHomeGrouped && newFlatKeys.equals(renderedHomeFlatKeys)
+                && homeListCol.getChildCount() > 0;
             if (sameOrderInPlace) {
-                for (Models.ConversationItem c : filtered) {
+                for (Models.ConversationItem c : topLevelFiltered) {
                     HomeRowHolder h = getOrCreateHomeHolder(c);
-                    bindHomeRow(h, c);
+                    bindHomeRow(h, c, childConvsByParent.get(c.id), hasActiveSearch);
                 }
                 lastHomeListSig = "";
                 return;
             }
+            // Never tear down ScrollView children mid-touch/scroll; update visible holders in place and defer reorder.
+            if (homeScrollTouching && !lastHomeGrouped && !renderedHomeFlatKeys.isEmpty()) {
+                pendingHomeStructuralRender = true;
+                for (Models.ConversationItem c : topLevelFiltered) {
+                    HomeRowHolder existing = homeRowHolders.get(c.id);
+                    if (existing != null && existing.row != null && existing.row.getParent() == homeListCol) {
+                        bindHomeRow(existing, c, childConvsByParent.get(c.id), hasActiveSearch);
+                    }
+                }
+                return;
+            }
             renderedHomeIds.clear();
-            renderedHomeIds.addAll(newIds);
+            for (Models.ConversationItem c : topLevelFiltered) renderedHomeIds.add(c.id);
+            renderedHomeFlatKeys.clear();
+            renderedHomeFlatKeys.addAll(newFlatKeys);
+            renderedHomeGroupKeys.clear();
             lastHomeGrouped = false;
             lastHomeListSig = "";
             homeListCol.removeAllViews();
-            for (Models.ConversationItem c : filtered) {
+            if (!waitingAttention.isEmpty()) {
+                homeListCol.addView(buildHomeAttentionBanner(waitingAttention));
+            }
+            String emittedBucket = "";
+            for (Models.ConversationItem c : topLevelFiltered) {
+                if (showTimeSections) {
+                    long actMs = MainIoAndExport.effectiveTreeActivityMs(c, childConvsByParent.get(c.id));
+                    String bucket = Models.timeSectionLabel(actMs, todayStartMs);
+                    if (!bucket.equals(emittedBucket)) {
+                        homeListCol.addView(buildHomeTimeSectionHeader(bucket, !emittedBucket.isEmpty()));
+                        emittedBucket = bucket;
+                    }
+                }
                 HomeRowHolder h = getOrCreateHomeHolder(c);
-                bindHomeRow(h, c);
+                resetHomeRowSwipe(h);
+                bindHomeRow(h, c, childConvsByParent.get(c.id), hasActiveSearch);
                 detachFromParent(h.row);
+                detachFromParent(h.childrenWrap);
                 detachFromParent(h.hairline);
                 homeListCol.addView(h.row);
+                homeListCol.addView(h.childrenWrap);
                 homeListCol.addView(h.hairline);
             }
             return;
         }
 
-        StringBuilder sig = new StringBuilder();
-        sig.append(listFilter).append('|').append(q).append('|').append(homeSortByRecent).append('|')
-           .append(collapsedProjects.toString()).append('|').append(filtered.size());
-        for (Models.ConversationItem c : filtered) {
-            sig.append(';').append(c.id).append('|').append(c.updateTime).append('|')
-               .append(conversationProgressSig(c));
-        }
-        String newHomeSig = sig.toString();
-        if (lastHomeGrouped && newHomeSig.equals(lastHomeListSig)) return;
-        lastHomeListSig = newHomeSig;
-        lastHomeGrouped = true;
-        renderedHomeIds.clear();
-
-        homeListCol.removeAllViews();
         Map<String, List<Models.ConversationItem>> groups = new LinkedHashMap<>();
-        for (Models.ConversationItem c : filtered) {
-            String proj = (c.projectId == null || c.projectId.isEmpty()) ? "outside-of-project" : c.projectId;
+        for (Models.ConversationItem c : topLevelFiltered) {
+            String proj = (c.projectId == null || c.projectId.isEmpty() || "outside-of-project".equals(c.projectId))
+                ? "General" : c.projectId;
             List<Models.ConversationItem> bucket = groups.get(proj);
             if (bucket == null) {
                 bucket = new ArrayList<>();
@@ -1711,11 +2315,56 @@ public class MainActivity extends Activity implements SheetsController.Host {
             }
             bucket.add(c);
         }
+
+        List<String> newGroupKeys = new ArrayList<>();
+        for (Map.Entry<String, List<Models.ConversationItem>> e : groups.entrySet()) {
+            String projName = e.getKey();
+            boolean collapsed = collapsedProjects.contains(projName);
+            newGroupKeys.add("P:" + projName + ":" + e.getValue().size() + ":" + collapsed);
+            if (!collapsed) {
+                for (Models.ConversationItem c : e.getValue()) newGroupKeys.add("C:" + c.id);
+            }
+        }
+        // Fast in-place update for grouped mode so live progress/SSE ticks NEVER call removeAllViews() during scroll!
+        if (lastHomeGrouped && newGroupKeys.equals(renderedHomeGroupKeys) && homeListCol.getChildCount() > 0) {
+            for (Map.Entry<String, List<Models.ConversationItem>> e : groups.entrySet()) {
+                if (!collapsedProjects.contains(e.getKey())) {
+                    for (Models.ConversationItem c : e.getValue()) {
+                        HomeRowHolder h = getOrCreateHomeHolder(c);
+                        bindHomeRow(h, c, childConvsByParent.get(c.id), hasActiveSearch);
+                    }
+                }
+            }
+            return;
+        }
+        if (homeScrollTouching && lastHomeGrouped && !renderedHomeGroupKeys.isEmpty()) {
+            pendingHomeStructuralRender = true;
+            for (Models.ConversationItem c : topLevelFiltered) {
+                HomeRowHolder existing = homeRowHolders.get(c.id);
+                if (existing != null && existing.row != null && existing.row.getParent() == homeListCol) {
+                    bindHomeRow(existing, c, childConvsByParent.get(c.id), hasActiveSearch);
+                }
+            }
+            return;
+        }
+
+        renderedHomeGroupKeys.clear();
+        renderedHomeGroupKeys.addAll(newGroupKeys);
+        renderedHomeFlatKeys.clear();
+        lastHomeListSig = "";
+        lastHomeGrouped = true;
+        renderedHomeIds.clear();
+
+        homeListCol.removeAllViews();
+        if (!waitingAttention.isEmpty()) {
+            homeListCol.addView(buildHomeAttentionBanner(waitingAttention));
+        }
         for (Map.Entry<String, List<Models.ConversationItem>> e : groups.entrySet()) {
             final String projName = e.getKey();
             final boolean collapsed = collapsedProjects.contains(projName);
 
             LinearLayout pHdr = new LinearLayout(this);
+            FlipAnimator.tag(pHdr, "proj:" + projName);
             pHdr.setOrientation(LinearLayout.HORIZONTAL);
             pHdr.setGravity(Gravity.CENTER_VERTICAL);
             pHdr.setPadding(dp(18), dp(11), dp(16), dp(8));
@@ -1745,19 +2394,120 @@ public class MainActivity extends Activity implements SheetsController.Host {
             if (!collapsed) {
                 for (Models.ConversationItem c : e.getValue()) {
                     HomeRowHolder h = getOrCreateHomeHolder(c);
-                    bindHomeRow(h, c);
+                    resetHomeRowSwipe(h);
+                    bindHomeRow(h, c, childConvsByParent.get(c.id), hasActiveSearch);
                     detachFromParent(h.row);
+                    detachFromParent(h.childrenWrap);
                     detachFromParent(h.hairline);
                     homeListCol.addView(h.row);
+                    homeListCol.addView(h.childrenWrap);
                     homeListCol.addView(h.hairline);
                 }
             }
         }
     }
 
+    private View buildHomeTimeSectionHeader(String label, boolean addTopGap) {
+        TextView tv = UiWidgets.text(this, label, 11.5f, theme.FAINT, true);
+        tv.setPadding(dp(18), dp(addTopGap ? 14 : 6), dp(18), dp(4));
+        FlipAnimator.tag(tv, "sec:" + label);
+        return tv;
+    }
+
+    private View buildHomeAttentionBanner(final List<Models.ConversationItem> waitingList) {
+        final Models.ConversationItem first = waitingList.get(0);
+        boolean isPerm = first.statusLabel != null && first.statusLabel.contains("Approval");
+        int accent = isPerm ? theme.AMBER : theme.BLUE_TEXT;
+        int bg = isPerm ? theme.AMBER_BG : theme.BLUE_SUBTLE;
+        int border = Theme.withAlpha(accent, theme.lightMode ? 95 : 115);
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(dp(13), dp(10), dp(10), dp(10));
+        card.setBackground(Theme.hoverBorderedBg(bg, theme.SURFACE_HOVER, border, Math.max(1, dp(1)), dp(14)));
+        card.setClickable(true);
+        Spring.attachPressSpring(card, 0.985f);
+        FlipAnimator.tag(card, "home_attention");
+        card.setOnClickListener(v -> {
+            haptics.tick(v);
+            openConversation(first);
+        });
+
+        View dot = new View(this);
+        dot.setBackground(Theme.circle(accent, Color.TRANSPARENT, 0));
+        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(dp(7), dp(7));
+        dLp.rightMargin = dp(10);
+        card.addView(dot, dLp);
+
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        String reason = isPerm ? "Approval needed" : "Waiting for answer";
+        if (waitingList.size() > 1) reason += " \u00b7 +" + (waitingList.size() - 1) + " more";
+        TextView rTv = UiWidgets.boldText(this, reason, 11.5f, accent);
+        rTv.setSingleLine(true);
+        col.addView(rTv);
+
+        TextView tTv = UiWidgets.text(this, first.displayTitle(), 13.5f, theme.INK, true);
+        tTv.setSingleLine(true);
+        tTv.setEllipsize(TextUtils.TruncateAt.END);
+        tTv.setPadding(0, dp(1), 0, 0);
+        col.addView(tTv);
+        card.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView openBtn = UiWidgets.boldText(this, isPerm ? "Review" : "Answer", 12f, Theme.contrastOn(accent));
+        openBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
+        openBtn.setBackground(Theme.rect(accent, Color.TRANSPARENT, 0, dp(99)));
+        LinearLayout.LayoutParams obLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        obLp.leftMargin = dp(10);
+        card.addView(openBtn, obLp);
+
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cLp.leftMargin = dp(14);
+        cLp.rightMargin = dp(14);
+        cLp.topMargin = dp(4);
+        cLp.bottomMargin = dp(8);
+        card.setLayoutParams(cLp);
+        return card;
+    }
+
     private void detachFromParent(View v) {
         if (v != null && v.getParent() instanceof ViewGroup) {
             ((ViewGroup) v.getParent()).removeView(v);
+        }
+    }
+
+    private void resetHomeRowSwipe(HomeRowHolder h) {
+        if (h == null) return;
+        View[] wrappers = {h.row, h.childrenWrap, h.hairline};
+        for (View w : wrappers) {
+            if (w == null) continue;
+            Spring.cancelAll(w);
+            w.setAlpha(1f);
+            w.setScaleX(1f);
+            w.setScaleY(1f);
+            w.setTranslationX(0f);
+            w.setTranslationY(0f);
+        }
+        if (h.row instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) h.row;
+            int cnt = vg.getChildCount();
+            for (int i = 0; i < cnt; i++) {
+                View ch = vg.getChildAt(i);
+                Spring.cancelAll(ch);
+                ch.setTranslationX(0f);
+                ch.setTranslationY(0f);
+                ch.setScaleX(1f);
+                ch.setScaleY(1f);
+                if (i == cnt - 1) {
+                    ch.setAlpha(1f);
+                } else {
+                    ch.setAlpha(0f);
+                    ch.setVisibility(View.INVISIBLE);
+                }
+            }
         }
     }
 
@@ -1771,13 +2521,12 @@ public class MainActivity extends Activity implements SheetsController.Host {
         FrameLayout rowWrap = new FrameLayout(this);
         FlipAnimator.tag(rowWrap, "conv:" + c.id);
 
-        // Swipe-right Pin reveal badge
+        // Swipe-right Pin reveal badge (borderless tonal pill)
         LinearLayout leftReveal = new LinearLayout(this);
         leftReveal.setOrientation(LinearLayout.HORIZONTAL);
         leftReveal.setGravity(Gravity.CENTER_VERTICAL);
-        leftReveal.setPadding(dp(10), dp(5), dp(12), dp(5));
-        leftReveal.setBackground(Theme.rect(theme.BLUE_SUBTLE, Theme.withAlpha(theme.BLUE, 120),
-            Math.max(1, dp(1)), dp(99)));
+        leftReveal.setPadding(dp(11), dp(6), dp(12), dp(6));
+        leftReveal.setBackground(Theme.rect(theme.BLUE_SUBTLE, Color.TRANSPARENT, 0, dp(99)));
         ImageView pRevIc = new ImageView(this);
         pRevIc.setImageDrawable(new AgIcons("pin_filled", theme.BLUE_TEXT).size(dp(13)));
         leftReveal.addView(pRevIc, new LinearLayout.LayoutParams(dp(13), dp(13)));
@@ -1791,13 +2540,12 @@ public class MainActivity extends Activity implements SheetsController.Host {
         lrLp.leftMargin = dp(16);
         rowWrap.addView(leftReveal, lrLp);
 
-        // Swipe-left Archive reveal badge
+        // Swipe-left Archive reveal badge (borderless tonal pill)
         LinearLayout rightReveal = new LinearLayout(this);
         rightReveal.setOrientation(LinearLayout.HORIZONTAL);
         rightReveal.setGravity(Gravity.CENTER_VERTICAL);
-        rightReveal.setPadding(dp(12), dp(5), dp(10), dp(5));
-        rightReveal.setBackground(Theme.rect(theme.AMBER_BG, Theme.withAlpha(theme.AMBER, 130),
-            Math.max(1, dp(1)), dp(99)));
+        rightReveal.setPadding(dp(12), dp(6), dp(11), dp(6));
+        rightReveal.setBackground(Theme.rect(theme.AMBER_BG, Color.TRANSPARENT, 0, dp(99)));
         h.starPeekTv = UiWidgets.text(this, c.archived ? "Unarchive" : "Archive", 11.5f, theme.AMBER, true);
         LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1814,9 +2562,8 @@ public class MainActivity extends Activity implements SheetsController.Host {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.VERTICAL);
         row.setPadding(dp(18), dp(14), dp(18), dp(14));
-        row.setBackground(Theme.hoverBg(Color.TRANSPARENT, theme.SURFACE_HOVER, dp(12)));
+        row.setBackground(Theme.hoverBg(theme.BG, theme.SURFACE_HOVER, dp(12)));
         row.setClickable(true);
-        Spring.attachPressSpring(row, 0.985f);
         row.setOnClickListener(v -> {
             if (h.boundItem == null) return;
             haptics.tick(v);
@@ -1845,22 +2592,20 @@ public class MainActivity extends Activity implements SheetsController.Host {
             }
             @Override public void onSwipeLeftStar() {
                 if (h.boundItem == null) return;
-                boolean next = !h.boundItem.archived;
-                onToggleAnnotation(h.boundItem.id, "archived", next);
-                toast(next ? "Archived" : "Unarchived");
+                final String targetId = h.boundItem.id;
+                final boolean prevArch = h.boundItem.archived;
+                final boolean next = !prevArch;
+                onToggleAnnotation(targetId, "archived", next);
+                showHomeUndoBanner(next ? "Conversation archived" : "Restored from archive",
+                    () -> onToggleAnnotation(targetId, "archived", prevArch));
             }
         });
 
+        // Clean 2-Line Editorial Feed Row (Aligned title axis — status indicator sits on Line 2)
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
         row.addView(top);
-
-        h.statusDot = new View(this);
-        h.statusDot.setVisibility(View.GONE);
-        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(6), dp(6));
-        dotLp.rightMargin = dp(8);
-        top.addView(h.statusDot, dotLp);
 
         h.titleTv = new TextView(this);
         h.titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
@@ -1869,19 +2614,6 @@ public class MainActivity extends Activity implements SheetsController.Host {
         h.titleTv.setSingleLine(true);
         h.titleTv.setEllipsize(TextUtils.TruncateAt.END);
         top.addView(h.titleTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        h.providerIcon = new ImageView(this);
-        LinearLayout.LayoutParams pvLp = new LinearLayout.LayoutParams(dp(11), dp(11));
-        pvLp.leftMargin = dp(6);
-        top.addView(h.providerIcon, pvLp);
-
-        h.stateTagTv = UiWidgets.text(this, "", 10.5f, theme.FAINT, true);
-        h.stateTagTv.setPadding(dp(6), dp(2), dp(6), dp(2));
-        h.stateTagTv.setVisibility(View.GONE);
-        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        stLp.leftMargin = dp(8);
-        top.addView(h.stateTagTv, stLp);
 
         h.pinIcon = new ImageView(this);
         h.pinIcon.setImageDrawable(new AgIcons("pin_filled", theme.FAINT).size(dp(11)));
@@ -1898,130 +2630,613 @@ public class MainActivity extends Activity implements SheetsController.Host {
         top.addView(h.starIcon, sLp);
 
         h.timeTv = UiWidgets.text(this, "", 12f, theme.FAINT, false);
+        h.timeTv.setFontFeatureSettings("tnum");
         LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         rLp.leftMargin = dp(8);
         top.addView(h.timeTv, rLp);
 
+        // Line 2: Provider micro-icon + optional live dot + plain colored status label + focus/snippet
+        LinearLayout subRow = new LinearLayout(this);
+        subRow.setOrientation(LinearLayout.HORIZONTAL);
+        subRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams srLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        srLp.topMargin = dp(4);
+        row.addView(subRow, srLp);
+
+        h.providerIcon = new ImageView(this);
+        LinearLayout.LayoutParams pvLp = new LinearLayout.LayoutParams(dp(11), dp(11));
+        pvLp.rightMargin = dp(6);
+        subRow.addView(h.providerIcon, pvLp);
+
+        h.statusDot = new View(this);
+        h.statusDot.setVisibility(View.GONE);
+        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(5), dp(5));
+        dotLp.rightMargin = dp(5);
+        subRow.addView(h.statusDot, dotLp);
+
+        h.stateTagTv = UiWidgets.text(this, "", 12f, theme.FAINT, true);
+        h.stateTagTv.setSingleLine(true);
+        h.stateTagTv.setVisibility(View.GONE);
+        subRow.addView(h.stateTagTv);
+
+        h.metaSepTv = UiWidgets.text(this, " \u00b7 ", 12f, theme.FAINT, false);
+        h.metaSepTv.setVisibility(View.GONE);
+        subRow.addView(h.metaSepTv);
+
         h.previewTv = new TextView(this);
-        h.previewTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        h.previewTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.8f);
         h.previewTv.setTextColor(theme.MUTED);
         h.previewTv.setSingleLine(true);
         h.previewTv.setEllipsize(TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams prLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        prLp.topMargin = dp(3);
-        row.addView(h.previewTv, prLp);
+        subRow.addView(h.previewTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        // Optional Line 3: Compact Orchestrator Accordion Toggle Pill (crisp bordered pill with comfortable tap target)
+        h.accordionToggle = new LinearLayout(this);
+        h.accordionToggle.setOrientation(LinearLayout.HORIZONTAL);
+        h.accordionToggle.setGravity(Gravity.CENTER_VERTICAL);
+        h.accordionToggle.setMinimumHeight(dp(30));
+        h.accordionToggle.setPadding(dp(11), dp(6), dp(10), dp(6));
+        h.accordionToggle.setBackground(Theme.hoverBorderedBg(theme.SURFACE, theme.SURFACE_HOVER,
+            theme.BORDER, Math.max(1, dp(1)), dp(99)));
+        h.accordionToggle.setContentDescription("Toggle nested subagents and spawned chats");
+        h.accordionToggle.setClickable(true);
+        h.accordionToggle.setVisibility(View.GONE);
+        Spring.attachPressSpring(h.accordionToggle, 0.96f);
+        h.accordionToggle.setOnClickListener(v -> {
+            if (h.boundItem == null) return;
+            haptics.tick(v);
+            boolean hasInlineItems = (h.boundChildConvs != null && !h.boundChildConvs.isEmpty())
+                || (h.boundItem.subagents != null && !h.boundItem.subagents.isEmpty());
+            if (!hasInlineItems) {
+                openConversation(h.boundItem);
+                return;
+            }
+            boolean curExp = h.childrenWrap != null && h.childrenWrap.getVisibility() == View.VISIBLE;
+            toggleHomeAccordion(h.boundItem.id, curExp, h.accordionHasLiveChild);
+        });
+
+        h.accordionIcon = new ImageView(this);
+        h.accordionIcon.setImageDrawable(new AgIcons("subagent", theme.BLUE_TEXT).size(dp(13)));
+        LinearLayout.LayoutParams aiLp = new LinearLayout.LayoutParams(dp(13), dp(13));
+        aiLp.rightMargin = dp(6);
+        h.accordionToggle.addView(h.accordionIcon, aiLp);
+
+        h.accordionLabelTv = UiWidgets.text(this, "", 11.5f, theme.INK, true);
+        h.accordionLabelTv.setSingleLine(true);
+        h.accordionToggle.addView(h.accordionLabelTv);
+
+        h.accordionLiveTv = UiWidgets.boldText(this, "", 11f, theme.GREEN);
+        h.accordionLiveTv.setSingleLine(true);
+        h.accordionLiveTv.setVisibility(View.GONE);
+        LinearLayout.LayoutParams alLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        alLp.leftMargin = dp(5);
+        h.accordionToggle.addView(h.accordionLiveTv, alLp);
+
+        h.accordionChevron = new ImageView(this);
+        h.accordionChevron.setImageDrawable(new AgIcons("chevron_right", theme.MUTED).size(dp(13)));
+        LinearLayout.LayoutParams acLp = new LinearLayout.LayoutParams(dp(13), dp(13));
+        acLp.leftMargin = dp(5);
+        h.accordionToggle.addView(h.accordionChevron, acLp);
+
+        LinearLayout.LayoutParams atLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        atLp.topMargin = dp(8);
+        row.addView(h.accordionToggle, atLp);
 
         rowWrap.addView(row, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         h.row = rowWrap;
+
+        // Indented Accordion Children Container (rendered directly beneath parent row with left accent rail)
+        h.childrenWrap = new LinearLayout(this);
+        h.childrenWrap.setOrientation(LinearLayout.HORIZONTAL);
+        h.childrenWrap.setPadding(dp(24), dp(2), dp(16), dp(10));
+        h.childrenWrap.setVisibility(View.GONE);
+        FlipAnimator.tag(h.childrenWrap, "acc_kids:" + c.id);
+
+        h.childrenRail = new View(this);
+        h.childrenRail.setBackground(Theme.rect(theme.BORDER_SUBTLE, Color.TRANSPARENT, 0, dp(2)));
+        LinearLayout.LayoutParams railLp = new LinearLayout.LayoutParams(dp(2), ViewGroup.LayoutParams.MATCH_PARENT);
+        railLp.rightMargin = dp(11);
+        railLp.topMargin = dp(2);
+        railLp.bottomMargin = dp(2);
+        h.childrenWrap.addView(h.childrenRail, railLp);
+
+        h.childrenCol = new LinearLayout(this);
+        h.childrenCol.setOrientation(LinearLayout.VERTICAL);
+        h.childrenWrap.addView(h.childrenCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
         h.hairline = UiWidgets.hairline(this, theme, 18);
         homeRowHolders.put(c.id, h);
         return h;
     }
 
     private String conversationProgressSig(Models.ConversationItem c) {
-        String rel = Models.formatIsoRelativeShort(c.updateTime);
+        String rel = Models.formatEpochRelativeShort(Models.effectiveActivityMs(c));
         String preview = c.displayPreview();
         String title = c.displayTitle();
-        return title + "|" + c.provider + "|" + c.derivedState + "|" + c.statusLabel + "|" + c.statusDetail
+        int saHash = 0;
+        for (Models.SubagentItem sa : c.subagents) {
+            if (sa != null) {
+                saHash = saHash * 31 + sa.id.hashCode() + sa.derivedState.hashCode()
+                    + sa.focus.hashCode() + sa.activeTool.hashCode() + sa.replySnippet.hashCode();
+            }
+        }
+        return title + "|" + c.provider + "|" + c.source + "|" + c.derivedState + "|" + c.statusLabel + "|" + c.statusDetail
             + "|" + c.currentFocus + "|" + c.lastTool + "|" + c.stepCount + "|" + c.activeSteps.size()
             + "|" + c.isRunning() + "|" + c.isStopping() + "|" + c.isWaiting() + "|" + c.queuedCount
             + "|" + c.activeModel + "|" + Math.round(c.contextPct) + "|" + rel + "|" + preview
-            + "|" + c.pinned + "|" + c.starred + "|" + c.archived + "|" + unreadFinishedIds.contains(c.id);
+            + "|" + c.pinned + "|" + c.starred + "|" + c.archived + "|" + unreadFinishedIds.contains(c.id)
+            + "|" + c.parentConversationId + "|" + c.spawnedBy
+            + "|" + c.subagentCount + "|" + c.liveSubagentCount + "|" + c.subagents.size() + "|" + saHash;
     }
 
     private void bindHomeRow(HomeRowHolder h, Models.ConversationItem c) {
+        bindHomeRow(h, c, h.boundChildConvs, h.boundForceExpand);
+    }
+
+    private void bindHomeRow(HomeRowHolder h, Models.ConversationItem c,
+                             List<Models.ConversationItem> childConvs, boolean forceExpandForSearch) {
         h.boundItem = c;
-        String rel = Models.formatIsoRelativeShort(c.updateTime);
+        h.boundChildConvs = childConvs;
+        h.boundForceExpand = forceExpandForSearch;
+        String rel = Models.formatEpochRelativeShort(MainIoAndExport.effectiveTreeActivityMs(c, childConvs));
         String preview = c.displayPreview();
         String title = c.displayTitle();
-        String rowSig = conversationProgressSig(c)
+        String rowSig = conversationProgressSig(c) + "|" + rel
             + "|" + homeSelectMode + "|" + selectedHomeIds.contains(c.id) + "|" + searchQuery;
-        if (rowSig.equals(h.lastRenderSig)) return;
-        h.lastRenderSig = rowSig;
-        if (h.row != null) {
-            boolean sel = homeSelectMode && selectedHomeIds.contains(c.id);
-            h.row.setBackgroundColor(sel ? Theme.withAlpha(theme.BLUE, theme.lightMode ? 36 : 42) : Color.TRANSPARENT);
+        if (!rowSig.equals(h.lastRenderSig)) {
+            h.lastRenderSig = rowSig;
+            if (h.row != null) {
+                boolean sel = homeSelectMode && selectedHomeIds.contains(c.id);
+                h.row.setBackgroundColor(sel ? Theme.withAlpha(theme.BLUE, theme.lightMode ? 36 : 42) : Color.TRANSPARENT);
+            }
+            if (h.pinPeekTv != null) h.pinPeekTv.setText(c.pinned ? "Unpin" : "Pin");
+            if (h.starPeekTv != null) h.starPeekTv.setText(c.archived ? "Unarchive" : "Archive");
+
+            h.titleTv.setText(UiWidgets.highlightQuery(title, searchQuery, theme));
+
+            if (h.providerIcon != null) {
+                boolean isCodex = c.isCodex();
+                boolean isClaude = c.isClaude();
+                String pvIcon = isCodex ? "codex" : (isClaude ? "claude" : "gemini");
+                int tint = isCodex ? theme.GREEN : (isClaude ? theme.AMBER : theme.BLUE_TEXT);
+                h.providerIcon.setImageDrawable(new AgIcons(pvIcon, tint).size(dp(11)));
+            }
+
+            boolean running = c.isRunning();
+            boolean waiting = c.isWaiting();
+            boolean stopping = c.isStopping();
+            boolean stopped = c.isStopped();
+            boolean unreadDone = unreadFinishedIds.contains(c.id);
+
+            if (running || waiting || stopping || stopped || unreadDone) {
+                int dotCol = waiting ? theme.BLUE : (running ? theme.GREEN : (stopped ? theme.STOPPED : (unreadDone ? theme.BLUE : theme.AMBER)));
+                h.statusDot.setBackground(Theme.circle(dotCol, Color.TRANSPARENT, 0));
+                h.statusDot.setVisibility(View.VISIBLE);
+            } else {
+                h.statusDot.setVisibility(View.GONE);
+            }
+
+            boolean hasStateText = false;
+            if (waiting) {
+                boolean isPerm = c.statusLabel != null && c.statusLabel.contains("Approval");
+                h.stateTagTv.setText(isPerm ? "Approve" : "Needs answer");
+                h.stateTagTv.setTextColor(isPerm ? theme.AMBER : theme.BLUE_TEXT);
+                h.stateTagTv.setVisibility(View.VISIBLE);
+                hasStateText = true;
+            } else if (running) {
+                String lbl = c.queuedCount > 0 ? ("Working \u00b7 " + c.queuedCount + " queued") : "Working";
+                h.stateTagTv.setText(lbl);
+                h.stateTagTv.setTextColor(theme.GREEN);
+                h.stateTagTv.setVisibility(View.VISIBLE);
+                hasStateText = true;
+            } else if (stopping) {
+                h.stateTagTv.setText("Stopping");
+                h.stateTagTv.setTextColor(theme.AMBER);
+                h.stateTagTv.setVisibility(View.VISIBLE);
+                hasStateText = true;
+            } else if (stopped) {
+                h.stateTagTv.setText("Stopped");
+                h.stateTagTv.setTextColor(theme.STOPPED);
+                h.stateTagTv.setVisibility(View.VISIBLE);
+                hasStateText = true;
+            } else if (unreadDone) {
+                h.stateTagTv.setText("Done");
+                h.stateTagTv.setTextColor(theme.BLUE_TEXT);
+                h.stateTagTv.setVisibility(View.VISIBLE);
+                hasStateText = true;
+            } else if (c.queuedCount > 0) {
+                h.stateTagTv.setText(c.queuedCount + " queued");
+                h.stateTagTv.setTextColor(theme.MUTED);
+                h.stateTagTv.setVisibility(View.VISIBLE);
+                hasStateText = true;
+            } else {
+                h.stateTagTv.setVisibility(View.GONE);
+            }
+
+            h.pinIcon.setVisibility(c.pinned ? View.VISIBLE : View.GONE);
+            h.starIcon.setVisibility(c.starred ? View.VISIBLE : View.GONE);
+
+            h.timeTv.setText(rel);
+            h.timeTv.setVisibility(rel.isEmpty() ? View.GONE : View.VISIBLE);
+
+            boolean hasPreview = !preview.isEmpty();
+            if (h.metaSepTv != null) {
+                h.metaSepTv.setVisibility(hasStateText && hasPreview ? View.VISIBLE : View.GONE);
+            }
+            if (hasPreview) {
+                h.previewTv.setText(UiWidgets.highlightQuery(preview, searchQuery, theme));
+                h.previewTv.setTextColor(theme.MUTED);
+                h.previewTv.setVisibility(View.VISIBLE);
+            } else if (!hasStateText) {
+                String fallback = c.isCodex() ? "Codex" : (c.isClaude() ? "Claude" : (c.isAcp() ? "Gemini ACP" : "Gemini"));
+                if (c.activeModel != null && !c.activeModel.isEmpty()) {
+                    fallback = fallback + " \u00b7 " + Models.formatModelHuman(c.activeModel);
+                }
+                h.previewTv.setText(fallback);
+                h.previewTv.setTextColor(theme.FAINT);
+                h.previewTv.setVisibility(View.VISIBLE);
+            } else {
+                h.previewTv.setVisibility(View.GONE);
+            }
         }
-        if (h.pinPeekTv != null) h.pinPeekTv.setText(c.pinned ? "Unpin" : "Pin");
-        if (h.starPeekTv != null) h.starPeekTv.setText(c.archived ? "Unarchive" : "Archive");
 
-        h.titleTv.setText(UiWidgets.highlightQuery(title, searchQuery, theme));
+        // Orchestrator Accordion Pill + Nested Child Rows (ACP handoffs, forks, Codex/Claude threads, subagents)
+        List<Models.ConversationItem> kids = childConvs != null ? childConvs : Collections.emptyList();
+        Set<String> kidIds = new HashSet<>();
+        int acpChildCount = 0;
+        int liveChildCount = 0;
+        int waitChildCount = 0;
+        for (Models.ConversationItem kc : kids) {
+            if (kc.id != null) kidIds.add(kc.id);
+            if (kc.isAcp()) acpChildCount++;
+            if (kc.isRunning()) liveChildCount++;
+            if (kc.isWaiting()) waitChildCount++;
+        }
+        List<Models.SubagentItem> extraSubs = new ArrayList<>();
+        for (Models.SubagentItem sa : c.subagents) {
+            if (sa == null || sa.id == null || sa.id.isEmpty() || kidIds.contains(sa.id)) continue;
+            extraSubs.add(sa);
+            if ("running".equalsIgnoreCase(sa.derivedState)) liveChildCount++;
+        }
+        int totalChildren = kids.size() + extraSubs.size();
+        int effectiveSubCount = Math.max(extraSubs.size(), c.subagentCount);
+        int effectiveLiveCount = Math.max(liveChildCount, c.liveSubagentCount);
+        boolean hasLiveOrWaitChild = effectiveLiveCount > 0 || waitChildCount > 0;
+        h.accordionHasLiveChild = hasLiveOrWaitChild;
 
-        if (h.providerIcon != null) {
-            boolean isCodex = c.isCodex();
-            boolean isClaude = c.isClaude();
-            String pvIcon = isCodex ? "codex" : (isClaude ? "claude" : "gemini");
-            int tint = isCodex ? theme.GREEN : (isClaude ? theme.AMBER : theme.BLUE_TEXT);
-            h.providerIcon.setImageDrawable(new AgIcons(pvIcon, tint).size(dp(11)));
+        if (totalChildren == 0 && effectiveSubCount == 0) {
+            if (h.accordionToggle != null) h.accordionToggle.setVisibility(View.GONE);
+            if (h.childrenWrap != null) h.childrenWrap.setVisibility(View.GONE);
+            h.lastAccordionSig = "";
+            return;
         }
 
-        boolean running = c.isRunning();
-        boolean waiting = c.isWaiting();
-        boolean stopping = c.isStopping();
-        boolean stopped = c.isStopped();
-        boolean unreadDone = unreadFinishedIds.contains(c.id);
+        boolean expanded = totalChildren > 0 && isHomeAccordionExpanded(c.id, hasLiveOrWaitChild, forceExpandForSearch && !kids.isEmpty());
+        StringBuilder accSig = new StringBuilder();
+        accSig.append(expanded).append('|').append(totalChildren).append('|').append(effectiveSubCount)
+              .append('|').append(effectiveLiveCount).append('|').append(waitChildCount).append('|').append(acpChildCount)
+              .append('|').append(homeSelectMode).append('|').append(searchQuery);
+        for (Models.ConversationItem kc : kids) {
+            accSig.append(';').append(kc.id).append('|').append(selectedHomeIds.contains(kc.id))
+                  .append('|').append(conversationProgressSig(kc));
+        }
+        for (Models.SubagentItem sa : extraSubs) {
+            accSig.append('#').append(sa.id).append('|').append(sa.role).append('|').append(sa.derivedState)
+                  .append('|').append(sa.focus).append('|').append(sa.activeTool).append('|')
+                  .append(sa.replySnippet.hashCode()).append('|').append(sa.updateTime);
+        }
+        String nextAccSig = accSig.toString();
+        if (nextAccSig.equals(h.lastAccordionSig)) return;
+        h.lastAccordionSig = nextAccSig;
 
-        if (running || waiting || stopping || stopped || unreadDone) {
-            int dotCol = waiting ? theme.BLUE : (running ? theme.GREEN : (stopped ? theme.STOPPED : (unreadDone ? theme.BLUE : theme.AMBER)));
-            h.statusDot.setBackground(Theme.circle(dotCol, Color.TRANSPARENT, 0));
-            h.statusDot.setVisibility(View.VISIBLE);
+        if (h.accordionToggle != null) {
+            h.accordionToggle.setVisibility(View.VISIBLE);
+            int pillBg = effectiveLiveCount > 0 ? theme.GREEN_BG
+                : (waitChildCount > 0 ? theme.BLUE_SUBTLE : theme.SURFACE);
+            int pillBorder = effectiveLiveCount > 0 ? Theme.withAlpha(theme.GREEN, 120)
+                : (waitChildCount > 0 ? Theme.withAlpha(theme.BLUE, 120) : theme.BORDER);
+            int icTint = effectiveLiveCount > 0 ? theme.GREEN : theme.BLUE_TEXT;
+            h.accordionToggle.setBackground(Theme.hoverBorderedBg(pillBg, theme.SURFACE_HOVER,
+                pillBorder, Math.max(1, dp(1)), dp(99)));
+            if (h.accordionIcon != null) {
+                h.accordionIcon.setImageDrawable(new AgIcons("subagent", icTint).size(dp(13)));
+            }
+            int showSubs = extraSubs.isEmpty() ? effectiveSubCount : extraSubs.size();
+            String countLabel;
+            if (!kids.isEmpty() && showSubs > 0) {
+                countLabel = (acpChildCount == kids.size() ? (kids.size() + " ACP") : (kids.size() + (kids.size() == 1 ? " chat" : " chats")))
+                    + " \u00b7 " + showSubs + (showSubs == 1 ? " subagent" : " subagents");
+            } else if (!kids.isEmpty()) {
+                if (acpChildCount == kids.size()) {
+                    countLabel = kids.size() + (kids.size() == 1 ? " ACP chat" : " ACP chats");
+                } else {
+                    countLabel = kids.size() + (kids.size() == 1 ? " spawned chat" : " spawned chats");
+                }
+            } else {
+                countLabel = showSubs + (showSubs == 1 ? " subagent" : " subagents");
+            }
+            if (h.accordionLabelTv != null) {
+                h.accordionLabelTv.setText(countLabel);
+                h.accordionLabelTv.setTextColor(effectiveLiveCount > 0 ? theme.INK : (waitChildCount > 0 ? theme.BLUE_TEXT : theme.INK));
+            }
+            if (h.accordionLiveTv != null) {
+                if (effectiveLiveCount > 0) {
+                    h.accordionLiveTv.setText("\u00b7 " + effectiveLiveCount + " live");
+                    h.accordionLiveTv.setTextColor(theme.GREEN);
+                    h.accordionLiveTv.setVisibility(View.VISIBLE);
+                } else if (waitChildCount > 0) {
+                    h.accordionLiveTv.setText("\u00b7 " + waitChildCount + " waiting");
+                    h.accordionLiveTv.setTextColor(theme.BLUE_TEXT);
+                    h.accordionLiveTv.setVisibility(View.VISIBLE);
+                } else {
+                    h.accordionLiveTv.setVisibility(View.GONE);
+                }
+            }
+            if (h.accordionChevron != null) {
+                h.accordionChevron.setRotation(expanded ? 90f : 0f);
+            }
+        }
+
+        if (h.childrenWrap != null && h.childrenCol != null) {
+            if (!expanded) {
+                h.childrenWrap.setVisibility(View.GONE);
+                return;
+            }
+            h.childrenWrap.setVisibility(View.VISIBLE);
+            int railCol = liveChildCount > 0 ? Theme.withAlpha(theme.GREEN, 160)
+                : (waitChildCount > 0 ? Theme.withAlpha(theme.BLUE, 160) : theme.BORDER_SUBTLE);
+            if (h.childrenRail != null) {
+                h.childrenRail.setBackground(Theme.rect(railCol, Color.TRANSPARENT, 0, dp(2)));
+            }
+            h.childrenCol.removeAllViews();
+            String parentTitleNorm = c.displayTitle().trim();
+            for (Models.ConversationItem kc : kids) {
+                h.childrenCol.addView(buildHomeNestedConvRow(kc, parentTitleNorm));
+            }
+            for (Models.SubagentItem sa : extraSubs) {
+                h.childrenCol.addView(buildHomeNestedSubagentRow(c, sa));
+            }
+        }
+    }
+
+    private View buildHomeNestedConvRow(final Models.ConversationItem child, final String parentTitle) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(11), dp(8), dp(11), dp(8));
+        boolean running = child.isRunning();
+        boolean waiting = child.isWaiting();
+        boolean stopped = child.isStopped();
+        boolean selected = homeSelectMode && selectedHomeIds.contains(child.id);
+        int bgCol = selected ? Theme.withAlpha(theme.BLUE, theme.lightMode ? 36 : 42) : theme.SURFACE_ALT;
+        int borderCol = selected ? Theme.withAlpha(theme.BLUE, 140)
+            : (running ? Theme.withAlpha(theme.GREEN, 85)
+            : (waiting ? Theme.withAlpha(theme.BLUE, 95) : Color.TRANSPARENT));
+        card.setBackground(borderCol != Color.TRANSPARENT
+            ? Theme.rect(bgCol, borderCol, Math.max(1, dp(1)), dp(11))
+            : Theme.hoverBg(bgCol, theme.SURFACE_HOVER, dp(11)));
+        card.setClickable(true);
+        Spring.attachPressSpring(card, 0.985f);
+        card.setOnClickListener(v -> {
+            haptics.tick(v);
+            if (homeSelectMode) {
+                if (selectedHomeIds.contains(child.id)) selectedHomeIds.remove(child.id);
+                else selectedHomeIds.add(child.id);
+                updateHomeSelectBarCount();
+                renderHomeList(false);
+                return;
+            }
+            openConversation(child);
+        });
+        card.setOnLongClickListener(v -> {
+            haptics.tick(v);
+            sheets.showManageConversationSheet(child);
+            return true;
+        });
+
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+
+        String pvIcon = child.isCodex() ? "codex" : (child.isClaude() ? "claude" : "gemini");
+        int pvTint = child.isCodex() ? theme.GREEN : (child.isClaude() ? theme.AMBER : theme.BLUE_TEXT);
+        ImageView pIc = new ImageView(this);
+        pIc.setImageDrawable(new AgIcons(pvIcon, pvTint).size(dp(11)));
+        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(dp(11), dp(11));
+        pLp.rightMargin = dp(6);
+        top.addView(pIc, pLp);
+
+        String tagText = child.isAcp() ? "ACP"
+            : ("fork".equalsIgnoreCase(child.spawnedBy) ? "FORK"
+            : ("handoff".equalsIgnoreCase(child.spawnedBy) ? "HANDOFF"
+            : (child.isCodex() ? "CODEX" : (child.isClaude() ? "CLAUDE" : "CHAT"))));
+        int tagFg = running ? theme.GREEN : (waiting ? theme.BLUE_TEXT : pvTint);
+        int tagBg = running ? theme.GREEN_BG : (waiting ? theme.BLUE_SUBTLE : theme.SURFACE);
+        TextView tagTv = UiWidgets.boldText(this, tagText, 9f, tagFg);
+        tagTv.setPadding(dp(5), dp(1), dp(5), dp(1));
+        tagTv.setBackground(Theme.rect(tagBg, Color.TRANSPARENT, 0, dp(4)));
+        LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tLp.rightMargin = dp(6);
+        top.addView(tagTv, tLp);
+
+        String displayT = child.displayTitle();
+        if (!parentTitle.isEmpty() && displayT.length() > parentTitle.length() + 2
+                && displayT.toLowerCase(Locale.US).startsWith(parentTitle.toLowerCase(Locale.US))) {
+            String trimmed = displayT.substring(parentTitle.length()).replaceFirst("^[\\s\u00b7\\-:]+", "").trim();
+            if (!trimmed.isEmpty()) displayT = trimmed;
+        }
+        TextView titleTv = UiWidgets.text(this, "", 13f, theme.INK, true);
+        titleTv.setText(UiWidgets.highlightQuery(displayT, searchQuery, theme));
+        titleTv.setSingleLine(true);
+        titleTv.setEllipsize(TextUtils.TruncateAt.END);
+        top.addView(titleTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        String rightStr;
+        if (running && child.activeSinceMs > 0L) {
+            int sec = (int) Math.max(0L, (System.currentTimeMillis() - child.activeSinceMs) / 1000L);
+            rightStr = "Live \u00b7 " + Models.formatDuration(sec);
         } else {
-            h.statusDot.setVisibility(View.GONE);
+            rightStr = running ? "Working" : (waiting ? "Needs answer" : (stopped ? "Stopped" : Models.formatIsoRelativeShort(child.updateTime)));
+        }
+        int rightCol = running ? theme.GREEN : (waiting ? theme.BLUE_TEXT : (stopped ? theme.STOPPED : theme.FAINT));
+        if (!rightStr.isEmpty()) {
+            TextView rTv = UiWidgets.text(this, rightStr, 10.8f, rightCol, running || waiting);
+            rTv.setFontFeatureSettings("tnum");
+            if (running && child.activeSinceMs > 0L) rTv.setTag("live_timer:" + child.activeSinceMs);
+            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rLp.leftMargin = dp(6);
+            top.addView(rTv, rLp);
+        }
+        if (running && !child.isStopping() && child.id != null && !stoppingConvIds.contains(child.id)) {
+            FrameLayout stopBtn = new FrameLayout(this);
+            stopBtn.setClickable(true);
+            stopBtn.setContentDescription("Stop " + displayT);
+            stopBtn.setBackground(Theme.circle(theme.RED_BG, Color.TRANSPARENT, 0));
+            Spring.attachPressSpring(stopBtn, 0.88f);
+            ImageView sIc = new ImageView(this);
+            sIc.setImageDrawable(new AgIcons("stop", theme.RED).size(dp(11)));
+            stopBtn.addView(sIc, new FrameLayout.LayoutParams(dp(11), dp(11), Gravity.CENTER));
+            stopBtn.setOnClickListener(v -> {
+                haptics.confirm(v);
+                stopSpecificConversation(child.id);
+            });
+            LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(dp(26), dp(26));
+            sbLp.leftMargin = dp(6);
+            top.addView(stopBtn, sbLp);
+        }
+        card.addView(top);
+
+        String prev = child.displayPreview();
+        if (!prev.isEmpty()) {
+            TextView prevTv = UiWidgets.text(this, "", 11.5f, waiting ? theme.BLUE_TEXT : theme.MUTED, false);
+            prevTv.setText(UiWidgets.highlightQuery(prev, searchQuery, theme));
+            prevTv.setSingleLine(true);
+            prevTv.setEllipsize(TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams prLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            prLp.topMargin = dp(3);
+            card.addView(prevTv, prLp);
         }
 
-        if (waiting) {
-            boolean isPerm = c.statusLabel != null && c.statusLabel.contains("Approval");
-            h.stateTagTv.setText(isPerm ? "Approve" : "Needs answer");
-            h.stateTagTv.setTextColor(isPerm ? theme.AMBER : theme.BLUE_TEXT);
-            h.stateTagTv.setBackground(Theme.rect(isPerm ? theme.AMBER_BG : theme.BLUE_SUBTLE, Color.TRANSPARENT, 0, dp(6)));
-            h.stateTagTv.setVisibility(View.VISIBLE);
-        } else if (running) {
-            String lbl = c.queuedCount > 0 ? ("Working \u00b7 " + c.queuedCount) : "Working";
-            h.stateTagTv.setText(lbl);
-            h.stateTagTv.setTextColor(theme.GREEN);
-            h.stateTagTv.setBackground(Theme.rect(theme.SURFACE_ALT, Theme.withAlpha(theme.GREEN, 80), Math.max(1, dp(0.8f)), dp(6)));
-            h.stateTagTv.setVisibility(View.VISIBLE);
-        } else if (stopping) {
-            h.stateTagTv.setText("Stopping");
-            h.stateTagTv.setTextColor(theme.AMBER);
-            h.stateTagTv.setBackground(Theme.rect(theme.AMBER_BG, Color.TRANSPARENT, 0, dp(6)));
-            h.stateTagTv.setVisibility(View.VISIBLE);
-        } else if (stopped) {
-            h.stateTagTv.setText("Stopped");
-            h.stateTagTv.setTextColor(theme.STOPPED);
-            h.stateTagTv.setBackground(Theme.rect(theme.STOPPED_BG, Color.TRANSPARENT, 0, dp(6)));
-            h.stateTagTv.setVisibility(View.VISIBLE);
-        } else if (unreadDone) {
-            h.stateTagTv.setText("Done");
-            h.stateTagTv.setTextColor(theme.BLUE_TEXT);
-            h.stateTagTv.setBackground(Theme.rect(theme.BLUE_SUBTLE, Color.TRANSPARENT, 0, dp(6)));
-            h.stateTagTv.setVisibility(View.VISIBLE);
-        } else if (c.queuedCount > 0) {
-            h.stateTagTv.setText(c.queuedCount + " queued");
-            h.stateTagTv.setTextColor(theme.MUTED);
-            h.stateTagTv.setBackground(Theme.rect(theme.SURFACE_ALT, theme.BORDER, Math.max(1, dp(0.8f)), dp(6)));
-            h.stateTagTv.setVisibility(View.VISIBLE);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(5);
+        card.setLayoutParams(lp);
+        return card;
+    }
+
+    private View buildHomeNestedSubagentRow(final Models.ConversationItem parent, final Models.SubagentItem sa) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(11), dp(7), dp(11), dp(7));
+        final boolean running = "running".equalsIgnoreCase(sa.derivedState);
+        final boolean error = "error".equalsIgnoreCase(sa.derivedState);
+        int borderCol = running ? Theme.withAlpha(theme.GREEN, 85)
+            : (error ? Theme.withAlpha(theme.RED, 85) : Color.TRANSPARENT);
+        card.setBackground(borderCol != Color.TRANSPARENT
+            ? Theme.rect(theme.SURFACE_ALT, borderCol, Math.max(1, dp(1)), dp(10))
+            : Theme.hoverBg(theme.SURFACE_ALT, theme.SURFACE_HOVER, dp(10)));
+        card.setClickable(true);
+        Spring.attachPressSpring(card, 0.985f);
+        card.setOnClickListener(v -> {
+            haptics.tick(v);
+            boolean synthetic = sa.id.startsWith("cli:") || sa.id.startsWith("wf:")
+                || sa.id.startsWith("swarm:") || sa.id.startsWith("sub:") || sa.id.startsWith("acp-step:");
+            if (synthetic) {
+                openConversation(parent);
+            } else {
+                sheets.showSubagentSheet(parent.id, sa);
+            }
+        });
+
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+
+        String tnLow = sa.typeName != null ? sa.typeName.toLowerCase(Locale.US) : "";
+        String icName = "browser".equals(tnLow) ? "globe"
+            : ("workflow".equals(tnLow) ? "workflow"
+            : ("codex".equals(tnLow) ? "codex"
+            : ("claude".equals(tnLow) ? "claude"
+            : ("cli".equals(tnLow) ? "terminal" : "subagent"))));
+        int icTint = running ? theme.GREEN : (error ? theme.RED : theme.BLUE_TEXT);
+        ImageView ic = new ImageView(this);
+        ic.setImageDrawable(new AgIcons(icName, icTint).size(dp(12)));
+        LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(dp(12), dp(12));
+        iLp.rightMargin = dp(7);
+        top.addView(ic, iLp);
+
+        String roleLbl = (sa.role != null && !sa.role.isEmpty()) ? sa.role : (!sa.typeName.isEmpty() ? sa.typeName : "Subagent");
+        TextView roleTv = UiWidgets.text(this, roleLbl, 12.5f, theme.INK, true);
+        roleTv.setSingleLine(true);
+        roleTv.setEllipsize(TextUtils.TruncateAt.END);
+        top.addView(roleTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        if (running) {
+            String liveTxt = sa.startedMs > 0L
+                ? ("Live \u00b7 " + Models.formatDuration((int) Math.max(0L, (System.currentTimeMillis() - sa.startedMs) / 1000L)))
+                : "Live";
+            TextView lTv = UiWidgets.boldText(this, liveTxt, 10.5f, theme.GREEN);
+            lTv.setFontFeatureSettings("tnum");
+            if (sa.startedMs > 0L) lTv.setTag("live_timer:" + sa.startedMs);
+            LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lLp.leftMargin = dp(6);
+            top.addView(lTv, lLp);
+        } else if (error) {
+            TextView eTv = UiWidgets.boldText(this, "Error", 10.5f, theme.RED);
+            LinearLayout.LayoutParams eLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            eLp.leftMargin = dp(6);
+            top.addView(eTv, eLp);
         } else {
-            h.stateTagTv.setVisibility(View.GONE);
+            String rel = Models.formatIsoRelativeShort(sa.updateTime);
+            String doneTxt = !rel.isEmpty() ? rel : "Done";
+            TextView dTv = UiWidgets.text(this, doneTxt, 10.5f, theme.FAINT, false);
+            dTv.setFontFeatureSettings("tnum");
+            LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            dLp.leftMargin = dp(6);
+            top.addView(dTv, dLp);
+        }
+        card.addView(top);
+
+        String subFocus = !sa.activeTool.isEmpty() ? sa.activeTool
+            : (!sa.replySnippet.isEmpty() ? sa.replySnippet
+            : (!sa.focus.isEmpty() ? sa.focus : sa.promptPreview));
+        StringBuilder subLine = new StringBuilder();
+        if (sa.typeName != null && !sa.typeName.isEmpty() && !sa.typeName.equalsIgnoreCase(roleLbl)) {
+            subLine.append(sa.typeName);
+        }
+        if (sa.model != null && !sa.model.isEmpty() && !"inherit".equalsIgnoreCase(sa.model)) {
+            if (subLine.length() > 0) subLine.append(" \u00b7 ");
+            subLine.append(Models.formatModelHuman(sa.model));
+        }
+        if (subFocus != null && !subFocus.trim().isEmpty()) {
+            if (subLine.length() > 0) subLine.append(" \u00b7 ");
+            subLine.append(subFocus.trim().replaceAll("\\s+", " "));
+        }
+        if (subLine.length() > 0) {
+            TextView fTv = UiWidgets.text(this, subLine.toString(), 11.2f, running ? theme.INK : theme.MUTED, false);
+            fTv.setSingleLine(true);
+            fTv.setEllipsize(TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            fLp.topMargin = dp(2);
+            card.addView(fTv, fLp);
         }
 
-        h.pinIcon.setVisibility(c.pinned ? View.VISIBLE : View.GONE);
-        h.starIcon.setVisibility(c.starred ? View.VISIBLE : View.GONE);
-
-        h.timeTv.setText(rel);
-        h.timeTv.setVisibility(rel.isEmpty() ? View.GONE : View.VISIBLE);
-
-        if (!preview.isEmpty()) {
-            h.previewTv.setText(UiWidgets.highlightQuery(preview, searchQuery, theme));
-            int pColor = stopped ? theme.STOPPED : (waiting ? theme.BLUE_TEXT : theme.MUTED);
-            h.previewTv.setTextColor(pColor);
-            h.previewTv.setVisibility(View.VISIBLE);
-        } else {
-            h.previewTv.setVisibility(View.GONE);
-        }
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(4);
+        card.setLayoutParams(lp);
+        return card;
     }
 
     // ----------------------------------------------------------- CHAT SCREEN ----
@@ -2075,7 +3290,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
         chatTopChrome.addView(hdr, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
 
-        hdr.addView(UiWidgets.framelessIconBtn(this, theme, "back", theme.INK, 19, 36, v -> {
+        hdr.addView(UiWidgets.framelessIconBtn(this, theme, "back", theme.INK, 19, 44, "Back to conversations", v -> {
             haptics.tick(v);
             closeChatToHome();
         }));
@@ -2084,67 +3299,46 @@ public class MainActivity extends Activity implements SheetsController.Host {
         chatStatusDot.setBackground(Theme.circle(theme.GREEN, Color.TRANSPARENT, 0));
         chatStatusDot.setVisibility(View.GONE);
         LinearLayout.LayoutParams sdLp = new LinearLayout.LayoutParams(dp(6), dp(6));
-        sdLp.leftMargin = dp(4);
+        sdLp.leftMargin = dp(2);
         sdLp.rightMargin = dp(7);
         hdr.addView(chatStatusDot, sdLp);
 
         LinearLayout titleStack = new LinearLayout(this);
         titleStack.setOrientation(LinearLayout.VERTICAL);
-        titleStack.setPadding(dp(2), dp(2), dp(4), dp(2));
-        chatTitleTv = UiWidgets.text(this, "New Conversation", 15.5f, theme.INK, true);
-        chatTitleTv.setSingleLine(true);
-        chatTitleTv.setEllipsize(TextUtils.TruncateAt.END);
-        chatTitleTv.setClickable(true);
-        chatTitleTv.setOnClickListener(v -> {
+        titleStack.setGravity(Gravity.CENTER_VERTICAL);
+        titleStack.setPadding(dp(4), dp(4), dp(6), dp(4));
+        titleStack.setBackground(Theme.hoverBg(Color.TRANSPARENT, theme.SURFACE_HOVER, dp(10)));
+        titleStack.setClickable(true);
+        titleStack.setContentDescription("Conversation details and actions");
+        titleStack.setOnClickListener(v -> {
             if (activeTranscript != null && activeTranscript.conversation != null) {
                 haptics.tick(v);
                 sheets.showManageConversationSheet(activeTranscript.conversation);
+            } else {
+                haptics.tick(v);
+                onOpenUsageSheet();
             }
         });
-        chatTitleTv.setOnLongClickListener(v -> {
+        titleStack.setOnLongClickListener(v -> {
             haptics.confirm(v);
             showThreadSwitcherDialog();
             return true;
         });
+        chatTitleTv = UiWidgets.text(this, "New Conversation", 15.5f, theme.INK, true);
+        chatTitleTv.setSingleLine(true);
+        chatTitleTv.setEllipsize(TextUtils.TruncateAt.END);
         titleStack.addView(chatTitleTv);
 
-        chatSubtitleTv = UiWidgets.text(this, "", 11f, theme.MUTED, false);
+        chatSubtitleTv = UiWidgets.text(this, "", 11.5f, theme.MUTED, false);
+        chatSubtitleTv.setFontFeatureSettings("tnum");
         chatSubtitleTv.setSingleLine(true);
         chatSubtitleTv.setEllipsize(TextUtils.TruncateAt.END);
-        chatSubtitleTv.setPadding(0, dp(2), dp(8), dp(2));
-        chatSubtitleTv.setClickable(true);
-        chatSubtitleTv.setOnClickListener(v -> {
-            haptics.tick(v);
-            onOpenUsageSheet();
-        });
+        chatSubtitleTv.setPadding(0, dp(2), 0, 0);
         chatSubtitleTv.setVisibility(View.GONE);
         titleStack.addView(chatSubtitleTv);
         hdr.addView(titleStack, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        chatStopBtn = UiWidgets.framelessIconBtn(this, theme, "stop_circle", theme.STOPPED, 18, 34, v -> {
-            haptics.dismiss(v);
-            triggerStopTurn();
-        });
-        chatStopBtn.setVisibility(View.GONE);
-        hdr.addView(chatStopBtn);
-
-        chatFindBtn = UiWidgets.framelessIconBtn(this, theme, "search", theme.MUTED, 16, 32, v -> {
-            haptics.tick(v);
-            toggleChatFind(chatFindBar == null || chatFindBar.getVisibility() != View.VISIBLE, "");
-        });
-        hdr.addView(chatFindBtn);
-
-        chatMoreBtn = UiWidgets.framelessIconBtn(this, theme, "more", theme.MUTED, 17, 34, v -> {
-            haptics.tick(v);
-            if (activeTranscript != null && activeTranscript.conversation != null) {
-                sheets.showManageConversationSheet(activeTranscript.conversation);
-            } else {
-                sheets.showSettingsSheet();
-            }
-        });
-        hdr.addView(chatMoreBtn);
-
-        chatOverviewBtn = UiWidgets.framelessIconBtn(this, theme, "overview", theme.MUTED, 17, 34, v -> {
+        chatOverviewBtn = UiWidgets.framelessIconBtn(this, theme, "overview", theme.MUTED, 18, 44, "Conversation overview", v -> {
             haptics.tick(v);
             if (activeTranscript != null) {
                 sheets.showOverviewPanel(activeTranscript);
@@ -2156,12 +3350,12 @@ public class MainActivity extends Activity implements SheetsController.Host {
         chatOverviewDot.setBackground(Theme.circle(theme.BLUE, Color.TRANSPARENT, 0));
         chatOverviewDot.setVisibility(View.GONE);
         FrameLayout.LayoutParams odLp = new FrameLayout.LayoutParams(dp(5), dp(5), Gravity.TOP | Gravity.RIGHT);
-        odLp.topMargin = dp(7);
-        odLp.rightMargin = dp(6);
+        odLp.topMargin = dp(9);
+        odLp.rightMargin = dp(9);
         chatOverviewBtn.addView(chatOverviewDot, odLp);
         hdr.addView(chatOverviewBtn);
 
-        // Inline Find-in-Chat search bar under header
+        // Inline Find-in-Chat search bar under header (borderless recessed surface)
         chatFindBar = new LinearLayout(this);
         chatFindBar.setOrientation(LinearLayout.HORIZONTAL);
         chatFindBar.setGravity(Gravity.CENTER_VERTICAL);
@@ -2171,7 +3365,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
         findWrap.setOrientation(LinearLayout.HORIZONTAL);
         findWrap.setGravity(Gravity.CENTER_VERTICAL);
         findWrap.setPadding(dp(10), dp(5), dp(8), dp(5));
-        findWrap.setBackground(Theme.rect(theme.SURFACE, theme.BORDER, Math.max(1, dp(1f)), dp(10)));
+        findWrap.setBackground(Theme.rect(theme.SURFACE, Color.TRANSPARENT, 0, dp(10)));
         chatFindInput = new EditText(this);
         chatFindInput.setHint("Find in conversation\u2026");
         chatFindInput.setHintTextColor(theme.FAINT);
@@ -2184,7 +3378,13 @@ public class MainActivity extends Activity implements SheetsController.Host {
         chatFindCountTv = UiWidgets.text(this, "", 11f, theme.MUTED, true);
         chatFindCountTv.setPadding(dp(6), 0, dp(4), 0);
         findWrap.addView(chatFindCountTv);
-        findWrap.addView(UiWidgets.framelessIconBtn(this, theme, "chevron_up", theme.MUTED, 14, 28, v -> {
+        findWrap.addView(UiWidgets.framelessIconBtn(this, theme, "list", theme.MUTED, 15, 36, "Jump to turn", v -> {
+            haptics.tick(v);
+            if (activeTranscript != null) {
+                sheets.showTurnJumperSheet(activeTranscript, this::jumpToTurnItemIndex);
+            }
+        }));
+        findWrap.addView(UiWidgets.framelessIconBtn(this, theme, "chevron_up", theme.MUTED, 15, 36, "Previous match", v -> {
             haptics.tick(v);
             if (chatFindInput != null && chatFindInput.getText().toString().trim().isEmpty()) {
                 jumpUserPrompt(-1);
@@ -2192,7 +3392,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
                 jumpChatFind(-1);
             }
         }));
-        findWrap.addView(UiWidgets.framelessIconBtn(this, theme, "chevron_down", theme.MUTED, 14, 28, v -> {
+        findWrap.addView(UiWidgets.framelessIconBtn(this, theme, "chevron_down", theme.MUTED, 15, 36, "Next match", v -> {
             haptics.tick(v);
             if (chatFindInput != null && chatFindInput.getText().toString().trim().isEmpty()) {
                 jumpUserPrompt(1);
@@ -2200,7 +3400,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
                 jumpChatFind(1);
             }
         }));
-        findWrap.addView(UiWidgets.framelessIconBtn(this, theme, "close", theme.FAINT, 14, 28, v -> {
+        findWrap.addView(UiWidgets.framelessIconBtn(this, theme, "close", theme.FAINT, 15, 36, "Close search", v -> {
             haptics.tick(v);
             toggleChatFind(false, "");
         }));
@@ -2248,38 +3448,97 @@ public class MainActivity extends Activity implements SheetsController.Host {
         offlineReplayBanner.addView(retryNowBtn);
         chatTopChrome.addView(offlineReplayBanner);
 
-        // Flush edge-to-edge Liquid Glass Progress Line / Context Hairline (zero gaps)
+        // Flush edge-to-edge Liquid Glass Progress Line / Context Hairline (non-interactive indicator)
         chatCtxBarHost = new FrameLayout(this);
-        chatCtxBarHost.setClickable(true);
-        chatCtxBarHost.setOnClickListener(v -> {
-            haptics.tick(v);
-            onOpenUsageSheet();
-        });
         chatHeaderProgressLine = new UiWidgets.HeaderProgressLine(this, theme);
         chatCtxBarHost.addView(chatHeaderProgressLine, matchFrame());
         chatTopChrome.addView(chatCtxBarHost, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, Math.max(2, dp(2f))));
         refreshChatContextBar(0.0, false);
 
-        // Layer 3: Refracting Liquid Glass Scroll-to-Bottom Orb
+        // Layer 2c: Floating Live Activity Dock (shown beneath top bar when working AND user scrolled up)
+        chatLiveDock = new LinearLayout(this);
+        chatLiveDock.setOrientation(LinearLayout.HORIZONTAL);
+        chatLiveDock.setGravity(Gravity.CENTER_VERTICAL);
+        chatLiveDock.setPadding(dp(12), dp(7), dp(10), dp(7));
+        chatLiveDock.setBackground(Theme.hoverBorderedBg(
+            Theme.withAlpha(theme.SURFACE_HOVER, theme.lightMode ? 240 : 232),
+            theme.SURFACE,
+            Theme.withAlpha(theme.GREEN, theme.lightMode ? 115 : 135),
+            Math.max(1, dp(1)), dp(99)));
+        chatLiveDock.setElevation(dp(9));
+        chatLiveDock.setClickable(true);
+        chatLiveDock.setVisibility(View.GONE);
+        chatLiveDock.setContentDescription("Agent working, tap to jump to live output");
+        Spring.attachPressSpring(chatLiveDock, 0.96f);
+        chatLiveDock.setOnClickListener(v -> {
+            haptics.tick(v);
+            chatAutoFollowBottom = true;
+            scrollChatToBottom(true);
+        });
+        chatLiveDockDot = new View(this);
+        chatLiveDockDot.setBackground(Theme.circle(theme.GREEN, Color.TRANSPARENT, 0));
+        LinearLayout.LayoutParams lddLp = new LinearLayout.LayoutParams(dp(6), dp(6));
+        lddLp.rightMargin = dp(8);
+        chatLiveDock.addView(chatLiveDockDot, lddLp);
+
+        chatLiveDockTitle = UiWidgets.text(this, "Working", 12f, theme.INK, true);
+        chatLiveDockTitle.setSingleLine(true);
+        chatLiveDockTitle.setEllipsize(TextUtils.TruncateAt.END);
+        chatLiveDockTitle.setMaxWidth(dp(180));
+        chatLiveDock.addView(chatLiveDockTitle);
+
+        chatLiveDockTime = UiWidgets.text(this, "", 11.5f, theme.GREEN, true);
+        chatLiveDockTime.setFontFeatureSettings("tnum");
+        chatLiveDockTime.setSingleLine(true);
+        LinearLayout.LayoutParams ldtLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ldtLp.leftMargin = dp(7);
+        chatLiveDock.addView(chatLiveDockTime, ldtLp);
+
+        ImageView ldArrow = new ImageView(this);
+        ldArrow.setImageDrawable(new AgIcons("arrow_down", theme.MUTED).size(dp(13)));
+        LinearLayout.LayoutParams ldaLp = new LinearLayout.LayoutParams(dp(13), dp(13));
+        ldaLp.leftMargin = dp(7);
+        chatLiveDock.addView(ldArrow, ldaLp);
+
+        FrameLayout.LayoutParams liveDockLp = new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        liveDockLp.topMargin = insetTop + dp(72);
+        screen.addView(chatLiveDock, liveDockLp);
+
+        // Layer 3: Refracting Liquid Glass Scroll-to-Bottom Orb (long-press opens Turn Jumper)
         scrollDownBtn = new FrameLayout(this);
         scrollDownBtn.setClickable(true);
+        scrollDownBtn.setContentDescription("Scroll to latest message (long press to jump to a turn)");
         scrollDownBtn.setVisibility(View.GONE);
         scrollDownBtn.setElevation(dp(8));
-        Spring.attachPressSpring(scrollDownBtn, 0.88f);
+        scrollDownBtn.setOutlineProvider(Theme.roundOutline(dp(22)));
+        scrollDownBtn.setClipToOutline(true);
         chatScrollOrbLens = new LiquidGlassLensView(this);
         chatScrollOrbLens.setSources(giBackdrop, chatScroll);
         chatScrollOrbLens.setOptics(99, 99, 99, 99, 10f, 22f, 4.6f,
             Theme.withAlpha(theme.GLASS_SHEET, theme.lightMode ? 186 : 142), theme.BLUE, theme.lightMode);
         scrollDownBtn.addView(chatScrollOrbLens, matchFrame());
+        attachGlassPressSpring(scrollDownBtn, 0.88f, chatScrollOrbLens);
         ImageView ad = new ImageView(this);
-        ad.setImageDrawable(new AgIcons("arrow_down", theme.INK).size(dp(16)));
-        scrollDownBtn.addView(ad, new FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER));
+        ad.setImageDrawable(new AgIcons("arrow_down", theme.INK).size(dp(17)));
+        scrollDownBtn.addView(ad, new FrameLayout.LayoutParams(dp(17), dp(17), Gravity.CENTER));
         scrollDownBtn.setOnClickListener(v -> {
             haptics.tick(v);
-            chatScroll.smoothScrollTo(0, chatStreamCol.getBottom());
+            chatAutoFollowBottom = true;
+            scrollChatToBottom(true);
         });
-        FrameLayout.LayoutParams sdBtnLp = new FrameLayout.LayoutParams(dp(38), dp(38), Gravity.BOTTOM | Gravity.RIGHT);
+        scrollDownBtn.setOnLongClickListener(v -> {
+            if (activeTranscript != null && !activeTranscript.items.isEmpty()) {
+                haptics.confirm(v);
+                sheets.showTurnJumperSheet(activeTranscript, this::jumpToTurnItemIndex);
+                return true;
+            }
+            return false;
+        });
+        FrameLayout.LayoutParams sdBtnLp = new FrameLayout.LayoutParams(dp(44), dp(44), Gravity.BOTTOM | Gravity.RIGHT);
         sdBtnLp.rightMargin = dp(16);
         sdBtnLp.bottomMargin = dp(120);
         screen.addView(scrollDownBtn, sdBtnLp);
@@ -2296,13 +3555,24 @@ public class MainActivity extends Activity implements SheetsController.Host {
             }
             if (openConvId == null || chatStreamCol == null) {
                 FlipAnimator.popHide(scrollDownBtn, dp(12));
+                updateChatLiveDockVisibility(0);
                 return;
             }
-            int diff = chatStreamCol.getHeight() - (scrollY + chatScroll.getHeight());
+            int diff = chatDistanceFromBottomPx();
+            if (scrollY < oldScrollY && diff > dp(60)) {
+                chatAutoFollowBottom = false;
+            } else if (diff <= dp(60)) {
+                chatAutoFollowBottom = true;
+            }
             if (diff > dp(180)) {
                 FlipAnimator.popShow(scrollDownBtn, dp(12));
             } else {
                 FlipAnimator.popHide(scrollDownBtn, dp(12));
+            }
+            updateChatLiveDockVisibility(diff);
+            // Viewport-windowed lazy hydration: mount older turns only when user approaches the top!
+            if (oldestUnmountedIdx >= 0 && !hydratingLocalOlder && scrollY < dp(680)) {
+                hydrateOlderTurnsBatch(openConvId, openConvGen, 4, null);
             }
         });
 
@@ -2324,13 +3594,32 @@ public class MainActivity extends Activity implements SheetsController.Host {
         screen.addView(chatBottomChrome, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
 
-        // Floating "/" & "@" Autocomplete Menu right above composer
+        // Floating "/" & "@" Autocomplete Menu right above composer (capped max-height scrollable list)
         autocompleteBox = new LinearLayout(this);
         autocompleteBox.setOrientation(LinearLayout.VERTICAL);
         autocompleteBox.setPadding(dp(8), dp(6), dp(8), dp(6));
         autocompleteBox.setBackground(GlassSurfaceDrawable.floatingComposer(this, theme, 16, false));
         autocompleteBox.setElevation(dp(6));
         autocompleteBox.setVisibility(View.GONE);
+        ScrollView acScroll = new ScrollView(this) {
+            @Override
+            protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                int maxH = dp(220);
+                int mode = MeasureSpec.getMode(heightMeasureSpec);
+                int size = MeasureSpec.getSize(heightMeasureSpec);
+                if (mode == MeasureSpec.UNSPECIFIED || size > maxH) {
+                    heightMeasureSpec = MeasureSpec.makeMeasureSpec(maxH, MeasureSpec.AT_MOST);
+                }
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+            }
+        };
+        acScroll.setVerticalScrollBarEnabled(false);
+        autocompleteList = new LinearLayout(this);
+        autocompleteList.setOrientation(LinearLayout.VERTICAL);
+        acScroll.addView(autocompleteList, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        autocompleteBox.addView(acScroll, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         LinearLayout.LayoutParams acLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         acLp.leftMargin = dp(12);
@@ -2338,16 +3627,35 @@ public class MainActivity extends Activity implements SheetsController.Host {
         acLp.bottomMargin = dp(6);
         chatBottomChrome.addView(autocompleteBox, acLp);
 
-        // Live Checklist Strip above composer
-        checklistHost = new LinearLayout(this);
-        checklistHost.setOrientation(LinearLayout.VERTICAL);
-        checklistHost.setVisibility(View.GONE);
-        LinearLayout.LayoutParams clLp = new LinearLayout.LayoutParams(
+        // Live Subagent & Background Task Strip above composer (visible only when subagents or bg tasks are live)
+        chatSwarmStripScroll = new HorizontalScrollView(this);
+        chatSwarmStripScroll.setHorizontalScrollBarEnabled(false);
+        chatSwarmStripScroll.setHorizontalFadingEdgeEnabled(true);
+        chatSwarmStripScroll.setFadingEdgeLength(dp(18));
+        chatSwarmStripScroll.setVisibility(View.GONE);
+        chatSwarmStripCol = new LinearLayout(this);
+        chatSwarmStripCol.setOrientation(LinearLayout.HORIZONTAL);
+        chatSwarmStripCol.setGravity(Gravity.CENTER_VERTICAL);
+        chatSwarmStripCol.setPadding(dp(12), dp(2), dp(12), dp(5));
+        chatSwarmStripScroll.addView(chatSwarmStripCol);
+        chatBottomChrome.addView(chatSwarmStripScroll, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // Unified Borderless Bottom Peek Strip (Checklist + Queue collapsed into ONE clean single-line strip)
+        bottomPeekStrip = new LinearLayout(this);
+        bottomPeekStrip.setOrientation(LinearLayout.HORIZONTAL);
+        bottomPeekStrip.setGravity(Gravity.CENTER_VERTICAL);
+        bottomPeekStrip.setPadding(dp(12), dp(8), dp(10), dp(8));
+        bottomPeekStrip.setBackground(Theme.hoverBg(theme.SURFACE, theme.SURFACE_HOVER, dp(12)));
+        bottomPeekStrip.setClickable(true);
+        Spring.attachPressSpring(bottomPeekStrip, 0.985f);
+        bottomPeekStrip.setVisibility(View.GONE);
+        LinearLayout.LayoutParams bpLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        clLp.leftMargin = dp(12);
-        clLp.rightMargin = dp(12);
-        clLp.bottomMargin = dp(4);
-        chatBottomChrome.addView(checklistHost, clLp);
+        bpLp.leftMargin = dp(12);
+        bpLp.rightMargin = dp(12);
+        bpLp.bottomMargin = dp(5);
+        chatBottomChrome.addView(bottomPeekStrip, bpLp);
 
         // Project Selector Strip above composer when creating a New Conversation
         projectBarRow = new LinearLayout(this);
@@ -2359,7 +3667,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
         projBtn.setOrientation(LinearLayout.HORIZONTAL);
         projBtn.setGravity(Gravity.CENTER_VERTICAL);
         projBtn.setPadding(dp(8), dp(4), dp(10), dp(4));
-        projBtn.setBackground(Theme.hoverBg(Color.TRANSPARENT, theme.SURFACE_HOVER, dp(6)));
+        projBtn.setBackground(Theme.hoverBg(Color.TRANSPARENT, theme.SURFACE_HOVER, dp(8)));
         projBtn.setClickable(true);
         Spring.attachPressSpring(projBtn, 0.95f);
         projBtn.setOnClickListener(v -> {
@@ -2393,61 +3701,11 @@ public class MainActivity extends Activity implements SheetsController.Host {
         chatBottomChrome.addView(attachStripScroll, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // Live Working / Waiting strip matching UiWidgets.buildChecklistStrip
-        liveStatusBanner = new LinearLayout(this);
-        liveStatusBanner.setOrientation(LinearLayout.HORIZONTAL);
-        liveStatusBanner.setGravity(Gravity.CENTER_VERTICAL);
-        liveStatusBanner.setPadding(dp(11), dp(7), dp(10), dp(7));
-        liveStatusBanner.setBackground(Theme.rect(theme.SURFACE, theme.BORDER, Math.max(1, dp(1f)), dp(12)));
-        liveStatusBanner.setVisibility(View.GONE);
-        liveStatusDot = new View(this);
-        liveStatusDot.setBackground(Theme.circle(theme.GREEN, Color.TRANSPARENT, 0));
-        LinearLayout.LayoutParams lsDotLp = new LinearLayout.LayoutParams(dp(6), dp(6));
-        lsDotLp.rightMargin = dp(8);
-        liveStatusBanner.addView(liveStatusDot, lsDotLp);
-        liveStatusTextTv = UiWidgets.text(this, "Working", 12.5f, theme.INK, true);
-        liveStatusTextTv.setSingleLine(true);
-        liveStatusBanner.addView(liveStatusTextTv, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        liveStatusSubTv = UiWidgets.text(this, "", 11.5f, theme.MUTED, false);
-        liveStatusSubTv.setSingleLine(true);
-        liveStatusSubTv.setEllipsize(TextUtils.TruncateAt.END);
-        liveStatusSubTv.setVisibility(View.GONE);
-        LinearLayout.LayoutParams lssLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        lssLp.leftMargin = dp(7);
-        liveStatusBanner.addView(liveStatusSubTv, lssLp);
-        liveStatusStopBtn = UiWidgets.text(this, "Stop", 12f, theme.STOPPED, true);
-        liveStatusStopBtn.setPadding(dp(8), dp(3), dp(8), dp(3));
-        liveStatusStopBtn.setBackground(Theme.hoverBg(Color.TRANSPARENT, theme.STOPPED_BG, dp(7)));
-        Spring.attachPressSpring(liveStatusStopBtn, 0.94f);
-        liveStatusStopBtn.setOnClickListener(v -> {
-            haptics.dismiss(v);
-            triggerStopTurn();
-        });
-        liveStatusBanner.addView(liveStatusStopBtn);
-        LinearLayout.LayoutParams lsbLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lsbLp.leftMargin = dp(12);
-        lsbLp.rightMargin = dp(12);
-        lsbLp.bottomMargin = dp(4);
-        chatBottomChrome.addView(liveStatusBanner, lsbLp);
-
-        // Persisted Message Queue Dock matching checklist & surface cards
-        queueDockCol = new LinearLayout(this);
-        queueDockCol.setOrientation(LinearLayout.VERTICAL);
-        queueDockCol.setPadding(dp(11), dp(8), dp(10), dp(8));
-        queueDockCol.setBackground(Theme.rect(theme.SURFACE, theme.BORDER, Math.max(1, dp(1f)), dp(12)));
-        queueDockCol.setVisibility(View.GONE);
-        LinearLayout.LayoutParams qdLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        qdLp.leftMargin = dp(12);
-        qdLp.rightMargin = dp(12);
-        qdLp.bottomMargin = dp(4);
-        chatBottomChrome.addView(queueDockCol, qdLp);
-
         // Floating Refracting Liquid Glass Composer Capsule
         FrameLayout chatComposerWrap = new FrameLayout(this);
         chatComposerWrap.setElevation(dp(8));
+        chatComposerWrap.setOutlineProvider(Theme.roundOutline(dp(16)));
+        chatComposerWrap.setClipToOutline(true);
 
         chatComposerLens = new LiquidGlassLensView(this);
         chatComposerLens.setSources(giBackdrop, chatScroll);
@@ -2484,40 +3742,24 @@ public class MainActivity extends Activity implements SheetsController.Host {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         attachComposerSwipeDownHide(composerCard, chatInput);
 
+        // De-crowded Composer Toolbar: [+] [optional non-reply target badge] [Model · Mode pill] --- [Mic] [Smart Send/Stop/Queue]
         composerToolbar = new LinearLayout(this);
         LinearLayout toolbar = composerToolbar;
         toolbar.setOrientation(LinearLayout.HORIZONTAL);
         toolbar.setGravity(Gravity.CENTER_VERTICAL);
         composerCard.addView(toolbar);
 
-        toolbar.addView(UiWidgets.framelessIconBtn(this, theme, "plus", theme.MUTED, 17, 30, v -> {
+        toolbar.addView(UiWidgets.framelessIconBtn(this, theme, "plus", theme.MUTED, 18, 40, "More actions", v -> {
             haptics.tick(v);
-            String cur = chatInput.getText().toString();
-            if (cur.isEmpty()) {
-                chatInput.setText("/");
-                chatInput.setSelection(1);
-            } else {
-                chatInput.append(" @");
-                chatInput.setSelection(chatInput.getText().length());
-            }
+            openComposerActionsSheet();
         }));
 
-        View chatAttachBtn = UiWidgets.framelessIconBtn(this, theme, "attach", theme.MUTED, 16, 30, v -> {
-            haptics.tick(v);
-            launchFilePicker();
-        });
-        chatAttachBtn.setOnLongClickListener(v -> {
-            haptics.tick(v);
-            sheets.showFilesBrowserSheet(openConvId != null ? openConvId : "_workspace");
-            return true;
-        });
-        toolbar.addView(chatAttachBtn);
-
-        // Explicit Composer Target Pill ("New chat" / "Reply here" / "Follow-up")
-        composerTargetChip = UiWidgets.text(this, "", 11.5f, theme.BLUE_TEXT, true);
-        composerTargetChip.setPadding(dp(8), dp(4), dp(8), dp(4));
-        composerTargetChip.setBackground(Theme.rect(theme.BLUE_SUBTLE, Color.TRANSPARENT, 0, dp(7)));
+        // Compact non-default target indicator (only visible when target != "reply" inside an open chat)
+        composerTargetChip = UiWidgets.text(this, "", 11f, theme.BLUE_TEXT, true);
+        composerTargetChip.setPadding(dp(8), dp(5), dp(8), dp(5));
+        composerTargetChip.setBackground(Theme.rect(theme.BLUE_SUBTLE, Color.TRANSPARENT, 0, dp(99)));
         composerTargetChip.setClickable(true);
+        composerTargetChip.setVisibility(View.GONE);
         Spring.attachPressSpring(composerTargetChip, 0.94f);
         composerTargetChip.setOnClickListener(v -> {
             haptics.tick(v);
@@ -2528,69 +3770,208 @@ public class MainActivity extends Activity implements SheetsController.Host {
         ctLp.leftMargin = dp(4);
         toolbar.addView(composerTargetChip, ctLp);
 
-        LinearLayout modelBtn = new LinearLayout(this);
-        modelBtn.setOrientation(LinearLayout.HORIZONTAL);
-        modelBtn.setGravity(Gravity.CENTER_VERTICAL);
-        modelBtn.setPadding(dp(6), dp(5), dp(6), dp(5));
-        modelBtn.setBackground(Theme.hoverBg(Color.TRANSPARENT, theme.SURFACE_HOVER, dp(7)));
-        modelBtn.setClickable(true);
-        Spring.attachPressSpring(modelBtn, 0.95f);
-        modelBtn.setOnClickListener(v -> {
+        // Flex container so Model · Mode pill shrinks cleanly on narrow screens and NEVER clips [Mic][Stop][Send]
+        FrameLayout modelPillSlot = new FrameLayout(this);
+        LinearLayout.LayoutParams slotLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        slotLp.leftMargin = dp(4);
+        slotLp.rightMargin = dp(6);
+        toolbar.addView(modelPillSlot, slotLp);
+
+        // Single Combined Model · Mode Pill (tap = Model/Effort/Mode picker, long-press = toggle YOLO)
+        composerModelPill = new LinearLayout(this);
+        composerModelPill.setOrientation(LinearLayout.HORIZONTAL);
+        composerModelPill.setGravity(Gravity.CENTER_VERTICAL);
+        composerModelPill.setMinimumHeight(dp(34));
+        composerModelPill.setPadding(dp(10), dp(6), dp(9), dp(6));
+        composerModelPill.setBackground(Theme.hoverBorderedBg(theme.SURFACE_ALT, theme.SURFACE_HOVER,
+            theme.BORDER_SUBTLE, Math.max(1, dp(1)), dp(99)));
+        composerModelPill.setContentDescription("Model and approval mode");
+        composerModelPill.setClickable(true);
+        Spring.attachPressSpring(composerModelPill, 0.95f);
+        composerModelPill.setOnClickListener(v -> {
             haptics.tick(v);
             sheets.showModelPicker(openConvId != null);
         });
-        composerModelLabel = UiWidgets.text(this, selectedModelLabel, 12f, theme.MUTED, false);
-        composerModelLabel.setSingleLine(true);
-        composerModelLabel.setMaxWidth(dp(110));
-        composerModelLabel.setEllipsize(TextUtils.TruncateAt.END);
-        modelBtn.addView(composerModelLabel);
-        ImageView mChev = new ImageView(this);
-        mChev.setImageDrawable(new AgIcons("chevron_down", theme.FAINT).size(dp(12)));
-        LinearLayout.LayoutParams mcLp = new LinearLayout.LayoutParams(dp(12), dp(12));
-        mcLp.leftMargin = dp(3);
-        modelBtn.addView(mChev, mcLp);
-        LinearLayout.LayoutParams mbLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        mbLp.leftMargin = dp(4);
-        toolbar.addView(modelBtn, mbLp);
-
-        composerModeChipTv = UiWidgets.text(this, "Ask", 11f, theme.MUTED, true);
-        composerModeChipTv.setPadding(dp(7), dp(4), dp(7), dp(4));
-        composerModeChipTv.setClickable(true);
-        Spring.attachPressSpring(composerModeChipTv, 0.94f);
-        composerModeChipTv.setOnClickListener(v -> {
-            haptics.tick(v);
-            sheets.showProviderSettingsSheet(selectedProvider);
-        });
-        composerModeChipTv.setOnLongClickListener(v -> {
+        composerModelPill.setOnLongClickListener(v -> {
             toggleQuickYoloForActiveProvider();
             return true;
         });
-        LinearLayout.LayoutParams cmcLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        cmcLp.leftMargin = dp(4);
-        toolbar.addView(composerModeChipTv, cmcLp);
+        composerModelIcon = new ImageView(this);
+        composerModelPill.addView(composerModelIcon, new LinearLayout.LayoutParams(dp(12), dp(12)));
+        composerModelLabel = UiWidgets.text(this, selectedModelLabel, 11.8f, theme.INK, true);
+        composerModelLabel.setSingleLine(true);
+        composerModelLabel.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams cmlLp = new LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        cmlLp.leftMargin = dp(5);
+        composerModelPill.addView(composerModelLabel, cmlLp);
+        ImageView mChev = new ImageView(this);
+        mChev.setImageDrawable(new AgIcons("chevron_down", theme.FAINT).size(dp(11)));
+        LinearLayout.LayoutParams mcLp = new LinearLayout.LayoutParams(dp(11), dp(11));
+        mcLp.leftMargin = dp(3);
+        composerModelPill.addView(mChev, mcLp);
+        modelPillSlot.addView(composerModelPill, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.LEFT | Gravity.CENTER_VERTICAL));
 
-        toolbar.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+        composerMicBtn = UiWidgets.framelessIconBtn(this, theme, "mic",
+            voiceAutoSend ? theme.BLUE_TEXT : theme.MUTED, 17, 40, "Voice dictation (long-press for auto-send)", v -> {
+                haptics.tick(v);
+                launchVoiceDictation();
+            });
+        composerMicBtn.setOnLongClickListener(v -> {
+            voiceAutoSend = !voiceAutoSend;
+            prefs.edit().putBoolean("voiceAutoSend", voiceAutoSend).apply();
+            haptics.confirm(v);
+            updateComposerMicVisual();
+            toast(voiceAutoSend ? "Voice Auto-Send ON (hands-free)" : "Voice Auto-Send OFF");
+            return true;
+        });
+        toolbar.addView(composerMicBtn);
 
-        toolbar.addView(UiWidgets.framelessIconBtn(this, theme, "mic", theme.MUTED, 16, 30, v -> {
-            haptics.tick(v);
-            launchVoiceDictation();
-        }));
+        // Dedicated Stop button shown beside Send whenever agent is running AND user is typing a follow-up
+        composerStopBtn = new FrameLayout(this);
+        composerStopBtn.setClickable(true);
+        composerStopBtn.setContentDescription("Stop agent");
+        composerStopBtn.setVisibility(View.GONE);
+        composerStopBtn.setBackground(Theme.circle(
+            Theme.withAlpha(theme.RED, theme.lightMode ? 32 : 52), Color.TRANSPARENT, 0));
+        Spring.attachPressSpring(composerStopBtn, 0.88f);
+        ImageView stopIc = new ImageView(this);
+        stopIc.setImageDrawable(new AgIcons("stop", theme.RED).size(dp(15)));
+        composerStopBtn.addView(stopIc, new FrameLayout.LayoutParams(dp(15), dp(15), Gravity.CENTER));
+        composerStopBtn.setOnClickListener(v -> {
+            haptics.dismiss(v);
+            triggerStopTurn();
+        });
+        LinearLayout.LayoutParams stpLp = new LinearLayout.LayoutParams(dp(40), dp(40));
+        stpLp.leftMargin = dp(6);
+        toolbar.addView(composerStopBtn, stpLp);
 
         composerSendBtn = new FrameLayout(this);
         composerSendBtn.setClickable(true);
+        composerSendBtn.setContentDescription("Send message");
         Spring.attachPressSpring(composerSendBtn, 0.88f);
         composerSendIcon = new ImageView(this);
-        composerSendBtn.addView(composerSendIcon, new FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER));
-        composerSendBtn.setOnClickListener(v -> submitComposer());
-        LinearLayout.LayoutParams sbLp2 = new LinearLayout.LayoutParams(dp(32), dp(32));
-        sbLp2.leftMargin = dp(4);
+        composerSendBtn.addView(composerSendIcon, new FrameLayout.LayoutParams(dp(17), dp(17), Gravity.CENTER));
+        composerSendBtn.setOnClickListener(v -> onComposerPrimaryActionClicked());
+        LinearLayout.LayoutParams sbLp2 = new LinearLayout.LayoutParams(dp(40), dp(40));
+        sbLp2.leftMargin = dp(8);
         toolbar.addView(composerSendBtn, sbLp2);
 
+        syncComposerLabels();
+        updateComposerMicVisual();
         updateComposerTargetUi();
         updateComposerSendVisual();
         return screen;
+    }
+
+    private void clearLiveDeltaTarget() {
+        liveDeltaTextView = null;
+        liveDeltaConvId = "";
+        liveDeltaStepIndex = -1;
+    }
+
+    private void updateComposerMicVisual() {
+        if (composerMicBtn == null || theme == null) return;
+        composerMicBtn.setBackground(Theme.hoverBg(
+            voiceAutoSend ? theme.BLUE_SUBTLE : Color.TRANSPARENT, theme.SURFACE_HOVER, dp(10)));
+        if (composerMicBtn.getChildCount() > 0 && composerMicBtn.getChildAt(0) instanceof ImageView) {
+            ((ImageView) composerMicBtn.getChildAt(0)).setImageDrawable(
+                new AgIcons("mic", voiceAutoSend ? theme.BLUE_TEXT : theme.MUTED).size(dp(17)));
+        }
+    }
+
+    private String currentWorkspaceShortLabel() {
+        Models.ConversationItem c = getOpenConversationItem();
+        String path = (c != null && c.cwd != null && !c.cwd.isEmpty()) ? c.cwd : selectedWorkspace;
+        if (path == null || path.trim().isEmpty()) return "";
+        String clean = path.replace('\\', '/').replaceAll("/+$", "");
+        int slash = clean.lastIndexOf('/');
+        return slash >= 0 ? clean.substring(slash + 1) : clean;
+    }
+
+    private void openComposerActionsSheet() {
+        sheets.showComposerActionsSheet(openConvId != null, composerTarget, new SheetsController.ComposerActionsCallback() {
+            @Override public void onAttach() { launchFilePicker(); }
+            @Override public void onBrowseFiles() {
+                sheets.showFilesBrowserSheet(openConvId != null ? openConvId : "_workspace");
+            }
+            @Override public void onInsertSlash() {
+                if (chatInput == null) return;
+                chatInput.setText("/");
+                chatInput.setSelection(1);
+                chatInput.requestFocus();
+                showKeyboard(chatInput);
+            }
+            @Override public void onInsertMention() {
+                if (chatInput == null) return;
+                String cur = chatInput.getText().toString();
+                String next = cur.isEmpty() ? "@" : (cur.endsWith(" ") ? (cur + "@") : (cur + " @"));
+                chatInput.setText(next);
+                chatInput.setSelection(next.length());
+                chatInput.requestFocus();
+                showKeyboard(chatInput);
+            }
+            @Override public void onSetTarget(String target) { setComposerTarget(target); }
+            @Override public void onOpenProviderSettings() { sheets.showProviderSettingsSheet(selectedProvider); }
+        });
+    }
+
+    private static boolean isWaitingDerivedState(String ds) {
+        return "waiting_input".equals(ds) || "waiting_permission".equals(ds) || "waiting_question".equals(ds);
+    }
+
+    private static boolean isNonWorkingDerivedState(String ds) {
+        return isWaitingDerivedState(ds) || "stopping".equals(ds) || "stopped".equals(ds)
+            || "error".equals(ds) || "completed".equals(ds) || "idle".equals(ds);
+    }
+
+    private boolean isSendingForCurrentChat() {
+        return sendingConvIds.contains(currentDraftKey());
+    }
+
+    private boolean isStoppingForCurrentChat() {
+        return openConvId != null && stoppingConvIds.contains(openConvId);
+    }
+
+    private int chatDistanceFromBottomPx() {
+        if (chatScroll == null || chatStreamCol == null) return 0;
+        int maxScroll = Math.max(0, chatStreamCol.getHeight()
+            + chatScroll.getPaddingTop() + chatScroll.getPaddingBottom() - chatScroll.getHeight());
+        return Math.max(0, maxScroll - chatScroll.getScrollY());
+    }
+
+    private void scrollChatToBottom(boolean smooth) {
+        if (chatScroll == null || chatStreamCol == null) return;
+        int targetY = Math.max(0, chatStreamCol.getHeight()
+            + chatScroll.getPaddingTop() + chatScroll.getPaddingBottom() - chatScroll.getHeight());
+        if (smooth) chatScroll.smoothScrollTo(0, targetY);
+        else chatScroll.scrollTo(0, targetY);
+    }
+
+    private boolean canStopActiveTurn() {
+        if (!inChatScreen || openConvId == null || isStoppingForCurrentChat()) return false;
+        Models.ConversationItem conv = activeTranscript != null ? activeTranscript.conversation : null;
+        if (conv == null || !conv.canStop) return false;
+        String ds = activeTranscript != null ? activeTranscript.derivedState : conv.derivedState;
+        if (isNonWorkingDerivedState(ds)) return false;
+        return "running".equals(ds) || conv.isRunning() || (activeTranscript != null && activeTranscript.isWorking);
+    }
+
+    private boolean isComposerInStopMode() {
+        if (isSendingForCurrentChat()) return false;
+        if (chatInput != null && !chatInput.getText().toString().trim().isEmpty()) return false;
+        if (!draftAttachments.isEmpty()) return false;
+        return canStopActiveTurn();
+    }
+
+    private void onComposerPrimaryActionClicked() {
+        if (isComposerInStopMode()) {
+            haptics.dismiss(composerSendBtn);
+            triggerStopTurn();
+            return;
+        }
+        submitComposer();
     }
 
     private void refreshChatContextBar(double pct) {
@@ -2606,46 +3987,39 @@ public class MainActivity extends Activity implements SheetsController.Host {
     private void cycleComposerTarget() {
         String next = "reply".equals(composerTarget) ? "new"
             : ("new".equals(composerTarget) ? "followup" : "reply");
-        if (composerTargetChip != null) {
-            Spring.flipSwap(composerTargetChip, () -> setComposerTarget(next));
-        } else {
-            setComposerTarget(next);
-        }
+        setComposerTarget(next);
     }
 
     private void updateComposerTargetUi() {
         boolean existingChat = (openConvId != null);
+        boolean showNonDefaultTarget = existingChat && !"reply".equals(composerTarget);
+        String curDs = activeTranscript != null ? activeTranscript.derivedState : "";
+        boolean waitingNow = existingChat && "reply".equals(composerTarget) && isWaitingDerivedState(curDs);
+        boolean busyNow = existingChat && "reply".equals(composerTarget) && !waitingNow
+            && activeTranscript != null && activeTranscript.conversation != null
+            && activeTranscript.conversation.isRunning();
+        boolean isDesktopCtx = activeTranscript != null && activeTranscript.conversation != null
+            && !activeTranscript.conversation.isCodex() && !activeTranscript.conversation.isClaude()
+            && !"acp".equalsIgnoreCase(activeTranscript.conversation.source);
+        String nextSig = existingChat + "|" + composerTarget + "|" + waitingNow + "|" + busyNow + "|" + isDesktopCtx;
+        if (nextSig.equals(lastComposerTargetSig)) return;
+        lastComposerTargetSig = nextSig;
+
         if (composerTargetChip != null) {
             FlipAnimator.animateLayoutChange(composerToolbar,
                 FlipAnimator.horizontalConfig(6f, getResources().getDisplayMetrics().density), () -> {
-                    composerTargetChip.setVisibility(existingChat ? View.VISIBLE : View.GONE);
-                    String label = "New chat";
-                    int fg = theme.BLUE_TEXT;
-                    int bg = theme.BLUE_SUBTLE;
-                    if ("reply".equals(composerTarget)) {
-                        label = "Reply here";
-                        fg = theme.GREEN;
-                        bg = theme.GREEN_BG;
-                    } else if ("followup".equals(composerTarget)) {
-                        label = "Follow-up";
-                        fg = theme.MUTED;
-                        bg = theme.CHIP_BG;
+                    composerTargetChip.setVisibility(showNonDefaultTarget ? View.VISIBLE : View.GONE);
+                    if (showNonDefaultTarget) {
+                        String label = "new".equals(composerTarget) ? "New" : "Follow-up";
+                        int fg = "new".equals(composerTarget) ? theme.BLUE_TEXT : theme.MUTED;
+                        int bg = "new".equals(composerTarget) ? theme.BLUE_SUBTLE : theme.CHIP_BG;
+                        composerTargetChip.setText(label);
+                        composerTargetChip.setTextColor(fg);
+                        composerTargetChip.setBackground(Theme.rect(bg, Color.TRANSPARENT, 0, dp(99)));
                     }
-                    composerTargetChip.setText(label);
-                    composerTargetChip.setTextColor(fg);
-                    composerTargetChip.setBackground(Theme.rect(bg, Color.TRANSPARENT, 0, dp(7)));
                 });
         }
         if (chatInput != null) {
-            String curDs = activeTranscript != null ? activeTranscript.derivedState : "";
-            boolean waitingNow = existingChat && "reply".equals(composerTarget)
-                && ("waiting_input".equals(curDs) || "waiting_permission".equals(curDs) || "waiting_question".equals(curDs));
-            boolean busyNow = existingChat && "reply".equals(composerTarget) && !waitingNow
-                && activeTranscript != null && activeTranscript.conversation != null
-                && activeTranscript.conversation.isRunning();
-            boolean isDesktopCtx = activeTranscript != null && activeTranscript.conversation != null
-                && !activeTranscript.conversation.isCodex() && !activeTranscript.conversation.isClaude()
-                && !"acp".equalsIgnoreCase(activeTranscript.conversation.source);
             if (!existingChat || "new".equals(composerTarget)) {
                 chatInput.setHint("Start a new chat (@ files, / actions)\u2026");
             } else if (waitingNow) {
@@ -2664,41 +4038,99 @@ public class MainActivity extends Activity implements SheetsController.Host {
 
     private void updateComposerSendVisual() {
         if (composerSendBtn == null || composerSendIcon == null || chatInput == null) return;
+        boolean sendingNow = isSendingForCurrentChat();
+        boolean stoppingNow = isStoppingForCurrentChat();
         boolean hasText = !chatInput.getText().toString().trim().isEmpty() || !draftAttachments.isEmpty();
-        boolean activeNow = !sendingPrompt && hasText;
+        boolean stopMode = isComposerInStopMode();
+        boolean showDedicatedStop = !stopMode && hasText && canStopActiveTurn();
+        boolean activeNow = !sendingNow && (hasText || stopMode);
+        String curDs = activeTranscript != null ? activeTranscript.derivedState : "";
+        boolean waitingNow = isWaitingDerivedState(curDs)
+            || (activeTranscript != null && activeTranscript.conversation != null && activeTranscript.conversation.isWaiting());
         boolean willQueue = inChatScreen && openConvId != null && "reply".equals(composerTarget)
-            && activeTranscript != null
+            && !waitingNow && activeTranscript != null
             && ((activeTranscript.conversation != null && activeTranscript.conversation.isRunning())
                 || (activeTranscript.queue != null && !activeTranscript.queue.items.isEmpty() && activeTranscript.queue.paused));
-        if (sendingPrompt) {
+        String nextSig = sendingNow + "|" + stoppingNow + "|" + stopMode + "|" + showDedicatedStop + "|" + hasText + "|" + willQueue;
+        if (nextSig.equals(lastComposerSendSig)) {
+            lastComposerSendActive = activeNow;
+            return;
+        }
+        lastComposerSendSig = nextSig;
+
+        if (composerStopBtn != null) {
+            composerStopBtn.setVisibility(showDedicatedStop ? View.VISIBLE : View.GONE);
+        }
+        if (sendingNow || stoppingNow) {
             composerSendBtn.setBackground(Theme.circle(theme.CHIP_BG, Color.TRANSPARENT, 0));
-            composerSendIcon.setImageDrawable(new AgIcons("clock", theme.MUTED).size(dp(15)));
+            composerSendBtn.setContentDescription(stoppingNow ? "Stopping" : "Sending");
+            composerSendIcon.setImageDrawable(new AgIcons("clock", theme.MUTED).size(dp(16)));
+        } else if (stopMode) {
+            composerSendBtn.setBackground(Theme.circle(
+                Theme.withAlpha(theme.RED, theme.lightMode ? 32 : 52), Color.TRANSPARENT, 0));
+            composerSendBtn.setContentDescription("Stop agent");
+            composerSendIcon.setImageDrawable(new AgIcons("stop", theme.RED).size(dp(16)));
         } else if (hasText) {
             composerSendBtn.setBackground(Theme.circle(theme.SEND_BG, Color.TRANSPARENT, 0));
-            composerSendIcon.setImageDrawable(new AgIcons(willQueue ? "clock" : "send_up", theme.SEND_FG).size(dp(16)));
+            composerSendBtn.setContentDescription(willQueue ? "Queue message" : "Send message");
+            composerSendIcon.setImageDrawable(new AgIcons(willQueue ? "clock" : "send_up", theme.SEND_FG).size(dp(17)));
             if (!lastComposerSendActive) Spring.pop(composerSendBtn, 0.84f);
         } else {
             composerSendBtn.setBackground(Theme.circle(theme.CHIP_BG, Color.TRANSPARENT, 0));
-            composerSendIcon.setImageDrawable(new AgIcons("send_up", theme.FAINT).size(dp(16)));
+            composerSendBtn.setContentDescription("Send message");
+            composerSendIcon.setImageDrawable(new AgIcons("send_up", theme.FAINT).size(dp(17)));
         }
         lastComposerSendActive = activeNow;
     }
 
+    private static boolean hasWhitespace(String s, int fromIdx) {
+        if (s == null) return false;
+        for (int i = Math.max(0, fromIdx); i < s.length(); i++) {
+            if (Character.isWhitespace(s.charAt(i))) return true;
+        }
+        return false;
+    }
+
     private void updateAutocompleteMenu(String raw) {
-        if (autocompleteBox == null) return;
+        if (autocompleteBox == null || autocompleteList == null) return;
         boolean wasVis = autocompleteBox.getVisibility() == View.VISIBLE;
+        boolean maybeSlash = raw != null && raw.startsWith("/") && !hasWhitespace(raw, 0);
+        int atIdx = raw != null ? raw.lastIndexOf('@') : -1;
+        boolean maybeAt = raw != null && atIdx >= 0
+            && (atIdx == 0 || Character.isWhitespace(raw.charAt(atIdx - 1)))
+            && !hasWhitespace(raw, atIdx);
+        if (!wasVis && !maybeSlash && !maybeAt) {
+            return;
+        }
         float dens = getResources().getDisplayMetrics().density;
         FlipAnimator.Snapshot snap = chatBottomChrome != null ? FlipAnimator.capture(chatBottomChrome) : null;
-        autocompleteBox.removeAllViews();
+        autocompleteList.removeAllViews();
         if (raw == null || raw.isEmpty()) {
             autocompleteBox.setVisibility(View.GONE);
             if (wasVis && snap != null) FlipAnimator.play(chatBottomChrome, snap, FlipAnimator.listConfig(8f, dens));
             return;
         }
 
-        // "/" slash commands (merged with live provider & Claude SDK skills)
-        if (raw.startsWith("/") && !raw.contains(" ")) {
+        // "/" slash commands (custom prompt macros + live provider & Claude SDK skills)
+        if (maybeSlash) {
             String q = raw.substring(1).toLowerCase(Locale.US);
+            int shown = 0;
+            final String wsLbl = currentWorkspaceShortLabel();
+            for (final Models.PromptMacroItem m : cachedPromptMacros) {
+                if (m == null || m.trigger.isEmpty()) continue;
+                String trig = "/" + m.trigger;
+                if (!q.isEmpty() && !trig.toLowerCase(Locale.US).contains(q)
+                        && !m.title.toLowerCase(Locale.US).contains(q)) continue;
+                View r = acRow("bolt", trig, m.title.isEmpty() ? "Prompt macro" : m.title, v -> {
+                    haptics.tick(v);
+                    String expanded = ShareIntentHelper.expandMacroBody(MainActivity.this, m.body, wsLbl);
+                    chatInput.setText(expanded);
+                    chatInput.setSelection(expanded.length());
+                    autocompleteBox.setVisibility(View.GONE);
+                });
+                autocompleteList.addView(r);
+                if (++shown >= 4) break;
+            }
             List<String[]> cmds = new ArrayList<>();
             if (openConvId != null && openConvId.equals(cachedCommandsConvId) && !cachedConvCommands.isEmpty()) {
                 for (Models.SlashCommand sc : cachedConvCommands) {
@@ -2714,6 +4146,9 @@ public class MainActivity extends Activity implements SheetsController.Host {
                     {"/revert", "Revert Codex thread before an earlier turn"},
                     {"/diff", "Open Git & Agent Diff Review sheet"},
                     {"/files", "Browse workspace and session files"},
+                    {"/terminal", "Open zero-token PC remote shell"},
+                    {"/preview", "Preview PC localhost dev servers"},
+                    {"/macros", "Create or edit custom prompt macros"},
                     {"/find", "Search inside this conversation"},
                     {"/model", "Switch provider, model, or continue in another agent"},
                     {"/usage", "Inspect quota limits and token usage"},
@@ -2721,8 +4156,8 @@ public class MainActivity extends Activity implements SheetsController.Host {
                 };
                 Collections.addAll(cmds, fallbackCmds);
             }
-            int shown = 0;
             for (final String[] c : cmds) {
+                if (shown >= 7) break;
                 if (!q.isEmpty() && !c[0].toLowerCase(Locale.US).contains(q)
                         && !c[1].toLowerCase(Locale.US).contains(q)) continue;
                 View r = acRow("code", c[0], c[1], v -> {
@@ -2732,8 +4167,16 @@ public class MainActivity extends Activity implements SheetsController.Host {
                     chatInput.setSelection(txt.length());
                     autocompleteBox.setVisibility(View.GONE);
                 });
-                autocompleteBox.addView(r);
-                if (++shown >= 7) break;
+                autocompleteList.addView(r);
+                shown++;
+            }
+            if (q.isEmpty() || "macros".contains(q) || "manage".contains(q)) {
+                autocompleteList.addView(acRow("sliders", "Manage prompt macros\u2026", "Add or edit / templates", v -> {
+                    haptics.tick(v);
+                    autocompleteBox.setVisibility(View.GONE);
+                    sheets.showPromptMacrosSheet(wsLbl, MainActivity.this::onInsertMacroText);
+                }));
+                shown++;
             }
             boolean nowVis = shown > 0;
             autocompleteBox.setVisibility(nowVis ? View.VISIBLE : View.GONE);
@@ -2742,19 +4185,22 @@ public class MainActivity extends Activity implements SheetsController.Host {
         }
 
         // "@" mention menu (workspace files + artifacts + recent chats)
-        int at = raw.lastIndexOf('@');
-        if (at >= 0 && (at == 0 || raw.charAt(at - 1) == ' ') && !raw.substring(at).contains(" ")) {
-            final String prefix = raw.substring(0, at);
-            final String q = raw.substring(at + 1).toLowerCase(Locale.US);
+        if (maybeAt) {
+            final String prefix = raw.substring(0, atIdx);
+            final String q = raw.substring(atIdx + 1).toLowerCase(Locale.US);
 
-            if (openConvId != null && (!openConvId.equals(cachedFilesConvId)
-                    || System.currentTimeMillis() - lastFilesFetchMs > 25_000L)) {
+            if (openConvId != null && !openConvId.startsWith("_pending_")
+                    && !openConvId.equals(inFlightFilesConvId)
+                    && (!openConvId.equals(cachedFilesConvId)
+                        || System.currentTimeMillis() - lastFilesFetchMs > 25_000L)) {
                 lastFilesFetchMs = System.currentTimeMillis();
                 final String targetId = openConvId;
+                inFlightFilesConvId = targetId;
                 netExec.execute(() -> {
                     try {
                         ApiClient.FilesListing listing = api.listFiles(targetId, "");
                         main.post(() -> {
+                            if (targetId.equals(inFlightFilesConvId)) inFlightFilesConvId = "";
                             if (destroyed || !targetId.equals(openConvId)) return;
                             cachedFilesConvId = targetId;
                             cachedWorkspaceFiles.clear();
@@ -2762,6 +4208,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
                             if (chatInput != null) updateAutocompleteMenu(chatInput.getText().toString());
                         });
                     } catch (Exception e) {
+                        main.post(() -> { if (targetId.equals(inFlightFilesConvId)) inFlightFilesConvId = ""; });
                         Log.w("CybrRemote", "Autocomplete file list failed for " + targetId + ": " + e.getMessage());
                     }
                 });
@@ -2778,7 +4225,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
                     chatInput.setSelection(next.length());
                     autocompleteBox.setVisibility(View.GONE);
                 });
-                autocompleteBox.addView(r);
+                autocompleteList.addView(r);
                 if (++shown >= 4) break;
             }
 
@@ -2792,7 +4239,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
                         chatInput.setSelection(next.length());
                         autocompleteBox.setVisibility(View.GONE);
                     });
-                    autocompleteBox.addView(r);
+                    autocompleteList.addView(r);
                     if (++shown >= 6) break;
                 }
             }
@@ -2809,7 +4256,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
                             chatInput.setSelection(next.length());
                             autocompleteBox.setVisibility(View.GONE);
                         });
-                    autocompleteBox.addView(r);
+                    autocompleteList.addView(r);
                     if (++shown >= 6) break;
                 }
             }
@@ -2861,29 +4308,43 @@ public class MainActivity extends Activity implements SheetsController.Host {
     }
 
     private void saveCurrentDraft() {
-        if (chatInput == null) return;
-        String t = chatInput.getText().toString();
-        if (t.isEmpty()) draftTexts.remove(currentDraftKey());
-        else draftTexts.put(currentDraftKey(), t);
+        if (!inChatScreen) return;
+        String key = currentDraftKey();
+        if (chatInput != null) {
+            String t = chatInput.getText().toString();
+            if (t.isEmpty()) draftTexts.remove(key);
+            else draftTexts.put(key, t);
+        }
+        if (draftAttachments.isEmpty()) draftAttachmentsByConv.remove(key);
+        else draftAttachmentsByConv.put(key, new ArrayList<>(draftAttachments));
     }
 
     private void restoreDraftForCurrent() {
-        if (chatInput == null) return;
-        String d = draftTexts.get(currentDraftKey());
-        chatInput.setText(d != null ? d : "");
-        if (d != null && !d.isEmpty()) chatInput.setSelection(d.length());
+        String key = currentDraftKey();
+        if (chatInput != null) {
+            String d = draftTexts.get(key);
+            chatInput.setText(d != null ? d : "");
+            if (d != null && !d.isEmpty()) chatInput.setSelection(d.length());
+        }
+        draftAttachments.clear();
+        List<Models.AttachmentDraft> savedAtts = draftAttachmentsByConv.get(key);
+        if (savedAtts != null && !savedAtts.isEmpty()) {
+            draftAttachments.addAll(savedAtts);
+        }
+        if (!key.equals(pendingAutoSendConvKey)) {
+            pendingAutoSend = null;
+            pendingAutoSendConvKey = "";
+        }
+        renderAttachmentStrip();
     }
 
     private void renderAttachmentStrip() {
         populateAttachmentStrip(attachStripScroll, attachStripCol, chatBottomChrome != null ? chatBottomChrome : chatScreen);
-        populateAttachmentStrip(homeAttachStripScroll, homeAttachStripCol, homeBottomChrome != null ? homeBottomChrome : homeScreen);
         updateComposerSendVisual();
-        updateHomeSendVisual();
     }
 
     private void updateDraftProgressVisuals(String draftId) {
         updateProgressInCol(attachStripCol, draftId);
-        updateProgressInCol(homeAttachStripCol, draftId);
     }
 
     private void updateProgressInCol(LinearLayout col, String draftId) {
@@ -2912,9 +4373,10 @@ public class MainActivity extends Activity implements SheetsController.Host {
 
     private void populateAttachmentStrip(HorizontalScrollView scroll, LinearLayout col, ViewGroup parentScreen) {
         if (scroll == null || col == null) return;
-        float dens = getResources().getDisplayMetrics().density;
         boolean wasVis = scroll.getVisibility() == View.VISIBLE;
         boolean willVis = !draftAttachments.isEmpty();
+        if (!wasVis && !willVis) return;
+        float dens = getResources().getDisplayMetrics().density;
         FlipAnimator.Snapshot parentSnap = (wasVis != willVis && parentScreen != null)
             ? FlipAnimator.capture(parentScreen) : null;
         FlipAnimator.Snapshot stripSnap = FlipAnimator.capture(col);
@@ -3009,15 +4471,14 @@ public class MainActivity extends Activity implements SheetsController.Host {
                 }
             });
 
-            ImageView rm = new ImageView(this);
-            rm.setImageDrawable(new AgIcons("close", theme.FAINT).size(dp(12)));
-            rm.setPadding(dp(4), dp(4), dp(4), dp(4));
-            rm.setOnClickListener(v -> {
+            FrameLayout rm = UiWidgets.framelessIconBtn(this, theme, "close", theme.FAINT, 13, 34, "Remove attachment", v -> {
                 haptics.tick(v);
                 if (idx >= 0 && idx < draftAttachments.size()) {
                     Models.AttachmentDraft removed = draftAttachments.remove(idx);
+                    removed.status = "cancelled";
                     if (!removed.id.isEmpty()) attachThumbs.remove(removed.id);
                     renderAttachmentStrip();
+                    maybeFlushPendingAutoSend();
                 }
             });
             chip.addView(rm);
@@ -3044,8 +4505,23 @@ public class MainActivity extends Activity implements SheetsController.Host {
         FlipAnimator.play(col, stripSnap, FlipAnimator.horizontalConfig(12f, dens));
     }
 
+    private void resetSwipeStates() {
+        edgeSwipeState[2] = 0f;
+        edgeSwipeState[3] = 0f;
+        chatBodySwipeState[2] = 0f;
+        if (edgeVt[0] != null) {
+            edgeVt[0].recycle();
+            edgeVt[0] = null;
+        }
+        if (chatBodyVt[0] != null) {
+            chatBodyVt[0].recycle();
+            chatBodyVt[0] = null;
+        }
+    }
+
     private void transitionToChat() {
         final int gen = ++screenTransGen;
+        resetSwipeStates();
         if (homeScreen != null) Spring.cancelAll(homeScreen);
         if (chatScreen != null) Spring.cancelAll(chatScreen);
 
@@ -3057,9 +4533,10 @@ public class MainActivity extends Activity implements SheetsController.Host {
             chatScreen.setScaleX(0.985f);
             chatScreen.setScaleY(0.985f);
             Spring.springAlpha(chatScreen, 1f, 760f, 36f, null);
-            Spring.springTranslate(chatScreen, 0f, 0f, 780f, 36f);
+            Spring.springTranslate(chatScreen, 0f, 0f, 780f, 36f, () -> {
+                if (!destroyed && screenTransGen == gen && inChatScreen) refreshChatBlurs();
+            });
             Spring.springScale(chatScreen, 1f, 780f, 36f);
-            refreshChatBlurs();
         }
         if (homeScreen != null && homeScreen.getVisibility() == View.VISIBLE) {
             Spring.springTranslate(homeScreen, -dp(24), 0f, 780f, 38f);
@@ -3079,16 +4556,20 @@ public class MainActivity extends Activity implements SheetsController.Host {
         if (chatScreen != null) Spring.cancelAll(chatScreen);
 
         if (homeScreen != null) {
+            boolean alreadyPeeking = homeScreen.getVisibility() == View.VISIBLE && homeScreen.getAlpha() > 0.05f;
             homeScreen.setVisibility(View.VISIBLE);
-            homeScreen.setAlpha(0f);
-            homeScreen.setTranslationX(-dp(22));
+            if (!alreadyPeeking) {
+                homeScreen.setAlpha(0f);
+                homeScreen.setTranslationX(-dp(22));
+            }
             Spring.springAlpha(homeScreen, 1f, 760f, 36f, null);
             Spring.springTranslate(homeScreen, 0f, 0f, 780f, 36f);
             refreshHomeBlurs();
         }
         if (chatScreen != null && chatScreen.getVisibility() == View.VISIBLE) {
             float shift = (rootFrame != null && rootFrame.getWidth() > 0) ? rootFrame.getWidth() * 0.16f : dp(54);
-            Spring.springTranslate(chatScreen, shift, 0f, 780f, 38f);
+            float targetShift = Math.max(shift, chatScreen.getTranslationX() + dp(56));
+            Spring.springTranslate(chatScreen, targetShift, 0f, 780f, 38f);
             Spring.springScale(chatScreen, 0.985f, 780f, 38f);
             Spring.springAlpha(chatScreen, 0f, 820f, 38f, () -> {
                 if (screenTransGen == gen && !inChatScreen && chatScreen != null) {
@@ -3107,7 +4588,9 @@ public class MainActivity extends Activity implements SheetsController.Host {
         openConvGen++;
         inChatScreen = true;
         openConvId = null;
+        BridgeMonitorService.foregroundConvId = "";
         activeTranscript = null;
+        lastServerTranscriptRef = null;
         lastRenderedSig = "";
         lastHeaderSig = "";
         lastChecklistSig = "";
@@ -3116,31 +4599,37 @@ public class MainActivity extends Activity implements SheetsController.Host {
         lastPermSig = "";
         cachedPermView = null;
         stoppedBannerView = null;
+        takeoverBannerView = null;
         loadEarlierView = null;
+        liveWorkingStreamRow = null;
+        clearLiveDeltaTarget();
         wasOpenConvRunning = false;
-        lastQueueDockSig = "";
+        chatDotShouldPulse = false;
+        lastBottomPeekSig = "";
+        chatAutoFollowBottom = true;
+        olderPagesExhausted = false;
         toggleChatFind(false, "");
-        if (liveStatusBanner != null) liveStatusBanner.setVisibility(View.GONE);
-        if (queueDockCol != null) queueDockCol.setVisibility(View.GONE);
+        if (bottomPeekStrip != null) bottomPeekStrip.setVisibility(View.GONE);
         olderPrefixItems.clear();
         olderNextCursor = "";
         loadingOlderTurns = false;
         renderedTurnSigs.clear();
+        renderedTurnKeys.clear();
         renderedTurnViews.clear();
         oldestUnmountedIdx = -1;
         chunkScheduledGen = -1L;
         checklistExpanded = false;
         expandedActivitySteps.clear();
         expandedExploreGroups.clear();
+        expandedInlineBlocks.clear();
 
+        ensureSseStream();
         transitionToChat();
         applyPreferredModelForProvider(selectedProvider);
         if (chatStatusDot != null) chatStatusDot.setVisibility(View.GONE);
-        if (chatStopBtn != null) chatStopBtn.setVisibility(View.GONE);
         if (chatTitleTv != null) chatTitleTv.setText("New Conversation");
         if (chatSubtitleTv != null) chatSubtitleTv.setVisibility(View.GONE);
         if (chatOverviewDot != null) chatOverviewDot.setVisibility(View.GONE);
-        if (checklistHost != null) checklistHost.setVisibility(View.GONE);
         if (projectBarRow != null) projectBarRow.setVisibility(View.VISIBLE);
         if (projectBarLabel != null) {
             String wsTxt = (selectedWorkspace != null && !selectedWorkspace.isEmpty()) ? selectedWorkspace : selectedProject;
@@ -3148,7 +4637,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
         }
         syncComposerLabels();
         if (scrollDownBtn != null) scrollDownBtn.setVisibility(View.GONE);
-        refreshChatContextBar(0.0);
+        refreshChatContextBar(0.0, false);
         updateComposerTargetUi();
         restoreDraftForCurrent();
 
@@ -3159,6 +4648,11 @@ public class MainActivity extends Activity implements SheetsController.Host {
 
     private void openConversation(Models.ConversationItem item) {
         if (item == null || item.id.isEmpty()) return;
+        if (inChatScreen && item.id.equals(openConvId) && activeTranscript != null) {
+            fetchTranscript(item.id, false);
+            return;
+        }
+        String prevConvId = openConvId;
         saveCurrentDraft();
         unreadFinishedIds.remove(item.id);
         turnSelectMode = false;
@@ -3166,10 +4660,17 @@ public class MainActivity extends Activity implements SheetsController.Host {
         if (turnSelectBar != null) turnSelectBar.setVisibility(View.GONE);
         promptJumpCursor = -1;
         openConvGen++;
+        final long myGen = openConvGen;
         inChatScreen = true;
         openConvId = item.id;
+        BridgeMonitorService.foregroundConvId = item.id;
+        if (!item.id.equals(prevConvId) && !"reply".equals(composerTarget)) {
+            composerTarget = "reply";
+            prefs.edit().putString("composerTarget", "reply").apply();
+        }
         manualModelConvId = "";
         activeTranscript = null;
+        lastServerTranscriptRef = null;
         lastRenderedSig = "";
         lastHeaderSig = "";
         lastChecklistSig = "";
@@ -3178,25 +4679,48 @@ public class MainActivity extends Activity implements SheetsController.Host {
         lastPermSig = "";
         cachedPermView = null;
         stoppedBannerView = null;
+        takeoverBannerView = null;
         loadEarlierView = null;
+        localOlderBannerView = null;
+        liveWorkingStreamRow = null;
+        clearLiveDeltaTarget();
         wasOpenConvRunning = false;
-        lastQueueDockSig = "";
+        chatDotShouldPulse = false;
+        lastBottomPeekSig = "";
+        lastSwarmStripSig = "";
+        hydratingLocalOlder = false;
+        chatAutoFollowBottom = true;
+        olderPagesExhausted = false;
+        cachedWorkspaceFiles.clear();
+        cachedFilesConvId = "";
+        inFlightFilesConvId = "";
         toggleChatFind(false, "");
-        if (liveStatusBanner != null) liveStatusBanner.setVisibility(View.GONE);
-        if (queueDockCol != null) queueDockCol.setVisibility(View.GONE);
+        if (bottomPeekStrip != null) bottomPeekStrip.setVisibility(View.GONE);
+        if (chatSwarmStripScroll != null) chatSwarmStripScroll.setVisibility(View.GONE);
+        if (chatLiveDock != null) chatLiveDock.setVisibility(View.GONE);
+        if (chatOverviewDot != null) chatOverviewDot.setVisibility(View.GONE);
+        if (scrollDownBtn != null) scrollDownBtn.setVisibility(View.GONE);
         olderPrefixItems.clear();
         olderNextCursor = "";
         loadingOlderTurns = false;
         renderedTurnSigs.clear();
+        renderedTurnKeys.clear();
         renderedTurnViews.clear();
         oldestUnmountedIdx = -1;
         chunkScheduledGen = -1L;
         checklistExpanded = false;
         expandedActivitySteps.clear();
         expandedExploreGroups.clear();
+        expandedInlineBlocks.clear();
 
-        fetchConversationCommands(item.id);
-        startSseStream();
+        lastConvOpenedAtMs = System.currentTimeMillis();
+        final String cmdTargetId = item.id;
+        main.postDelayed(() -> {
+            if (!destroyed && myGen == openConvGen && cmdTargetId.equals(openConvId)) {
+                fetchConversationCommands(cmdTargetId);
+            }
+        }, 350L);
+        ensureSseStream();
         transitionToChat();
         if (item.isCodex() || item.isClaude() || !item.provider.isEmpty()) {
             String p = item.isClaude() ? "claude" : (item.isCodex() ? "codex" : "gemini");
@@ -3218,20 +4742,32 @@ public class MainActivity extends Activity implements SheetsController.Host {
         }
         syncComposerLabels();
         if (projectBarRow != null) projectBarRow.setVisibility(View.GONE);
-        if (checklistHost != null) checklistHost.setVisibility(View.GONE);
         if (chatTitleTv != null) chatTitleTv.setText(item.displayTitle());
         updateChatHeaderState(item, null);
         updateComposerTargetUi();
         restoreDraftForCurrent();
 
-        Models.TranscriptPayload warm = api.getCachedTranscript(item.id);
+        Models.TranscriptPayload warm = api.getCachedTranscriptMemoryOnly(item.id);
         if (warm != null) {
-            activeTranscript = warm;
-            renderTranscriptUI(warm, true);
+            lastServerTranscriptRef = warm;
+            activeTranscript = buildDisplayPayload(warm);
+            renderTranscriptUI(activeTranscript, true);
             fetchTranscript(openConvId, false);
         } else {
             chatStreamCol.removeAllViews();
-            chatStreamCol.addView(UiWidgets.text(this, "Loading conversation\u2026", 13.5f, theme.FAINT, false));
+            chatStreamCol.addView(UiWidgets.buildTranscriptSkeleton(this, theme));
+            final String targetId = item.id;
+            transcriptExec.execute(() -> {
+                Models.TranscriptPayload diskWarm = api.getCachedTranscript(targetId);
+                if (diskWarm != null) {
+                    main.post(() -> {
+                        if (destroyed || myGen != openConvGen || !targetId.equals(openConvId) || activeTranscript != null) return;
+                        lastServerTranscriptRef = diskWarm;
+                        activeTranscript = buildDisplayPayload(diskWarm);
+                        renderTranscriptUI(activeTranscript, true);
+                    });
+                }
+            });
             fetchTranscript(openConvId, true);
         }
         main.removeCallbacks(pollRunnable);
@@ -3243,8 +4779,10 @@ public class MainActivity extends Activity implements SheetsController.Host {
         openConvGen++;
         inChatScreen = false;
         openConvId = null;
+        BridgeMonitorService.foregroundConvId = "";
         manualModelConvId = "";
         activeTranscript = null;
+        lastServerTranscriptRef = null;
         lastRenderedSig = "";
         lastHeaderSig = "";
         lastChecklistSig = "";
@@ -3253,16 +4791,28 @@ public class MainActivity extends Activity implements SheetsController.Host {
         lastPermSig = "";
         cachedPermView = null;
         stoppedBannerView = null;
+        takeoverBannerView = null;
         loadEarlierView = null;
+        localOlderBannerView = null;
+        liveWorkingStreamRow = null;
+        clearLiveDeltaTarget();
         wasOpenConvRunning = false;
-        lastQueueDockSig = "";
+        chatDotShouldPulse = false;
+        lastBottomPeekSig = "";
+        lastSwarmStripSig = "";
+        hydratingLocalOlder = false;
+        chatAutoFollowBottom = true;
+        olderPagesExhausted = false;
+        refreshChatContextBar(0.0, false);
         toggleChatFind(false, "");
-        if (liveStatusBanner != null) liveStatusBanner.setVisibility(View.GONE);
-        if (queueDockCol != null) queueDockCol.setVisibility(View.GONE);
+        if (bottomPeekStrip != null) bottomPeekStrip.setVisibility(View.GONE);
+        if (chatSwarmStripScroll != null) chatSwarmStripScroll.setVisibility(View.GONE);
+        if (chatLiveDock != null) chatLiveDock.setVisibility(View.GONE);
         olderPrefixItems.clear();
         olderNextCursor = "";
         loadingOlderTurns = false;
         renderedTurnSigs.clear();
+        renderedTurnKeys.clear();
         renderedTurnViews.clear();
         oldestUnmountedIdx = -1;
         chunkScheduledGen = -1L;
@@ -3275,6 +4825,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
             }
             giBackdrop.setAgentActive(anyRunning);
         }
+        resetSwipeStates();
         transitionToHome();
         applyPreferredModelForProvider(selectedProvider);
         syncComposerLabels();
@@ -3282,7 +4833,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
         updateHomeConnState();
         updateFilterStrip();
         renderHomeList();
-        startSseStream();
+        ensureSseStream();
         fetchConversations(false);
         main.removeCallbacks(pollRunnable);
         main.postDelayed(pollRunnable, anyHomeConversationActive() ? 1500L : 3500L);
@@ -3290,26 +4841,33 @@ public class MainActivity extends Activity implements SheetsController.Host {
 
     private void updateChatHeaderState(Models.ConversationItem conv, Models.TranscriptPayload payload) {
         if (conv == null) return;
-        String ds = payload != null ? payload.derivedState : conv.derivedState;
-        String sl = payload != null ? payload.statusLabel : conv.statusLabel;
-        String sd = payload != null ? payload.statusDetail : conv.statusDetail;
-        boolean running = "running".equals(ds) || conv.isRunning();
+        String ds = (payload != null && !payload.derivedState.isEmpty()) ? payload.derivedState : conv.derivedState;
+        String sl = (payload != null && !payload.statusLabel.isEmpty()) ? payload.statusLabel : conv.statusLabel;
+        String sd = (payload != null && !payload.statusDetail.isEmpty()) ? payload.statusDetail : conv.statusDetail;
+        boolean waiting = isWaitingDerivedState(ds) || conv.isWaiting();
+        boolean stoppingLocal = conv.id != null && stoppingConvIds.contains(conv.id);
+        boolean stopping = "stopping".equals(ds) || stoppingLocal || conv.isStopping();
         boolean stopped = "stopped".equals(ds);
-        boolean waiting = "waiting_input".equals(ds) || "waiting_permission".equals(ds) || "waiting_question".equals(ds);
+        boolean isErr = "error".equals(ds);
+        boolean running = !waiting && !stopping && !stopped && !isErr && ("running".equals(ds) || (payload != null && payload.isWorking) || conv.isRunning());
+        chatDotShouldPulse = running || waiting || stopping;
+        if (!chatDotShouldPulse && chatStatusDot != null) {
+            chatStatusDot.setAlpha(1f);
+        }
         double ctxPct = (payload != null && payload.context != null) ? payload.context.contextPct : conv.contextPct;
         String activeModelStr = (payload != null && payload.context != null && !payload.context.activeModel.isEmpty())
             ? payload.context.activeModel : conv.activeModel;
         long sinceMs = (payload != null && payload.activeSinceMs > 0L) ? payload.activeSinceMs : conv.activeSinceMs;
         int liveSec = (running && sinceMs > 0L) ? (int) Math.max(0L, (System.currentTimeMillis() - sinceMs) / 1000L) : 0;
         boolean hasBadge = payload != null && (!payload.artifacts.isEmpty() || !payload.filesChanged.isEmpty()
-            || !payload.media.isEmpty() || !payload.subagents.isEmpty());
+            || !payload.media.isEmpty() || !payload.subagents.isEmpty() || !payload.backgroundTasks.isEmpty());
 
         if (giBackdrop != null && inChatScreen) {
             giBackdrop.setAgentActive(running);
         }
         String apprNorm = conv.approvalMode != null && !conv.approvalMode.isEmpty()
             ? Models.normalizeApprovalMode(conv.approvalMode) : "";
-        String hSig = conv.provider + "|" + conv.source + "|" + activeModelStr + "|" + conv.effort + "|" + apprNorm + "|" + ds + "|" + sl + "|" + sd + "|" + (running ? liveSec : 0) + "|" + stoppingTurn + "|" + Math.round(ctxPct) + "|" + hasBadge;
+        String hSig = conv.provider + "|" + conv.source + "|" + activeModelStr + "|" + conv.effort + "|" + apprNorm + "|" + ds + "|" + sl + "|" + sd + "|" + (running ? liveSec : 0) + "|" + stopping + "|" + Math.round(ctxPct) + "|" + hasBadge;
         if (hSig.equals(lastHeaderSig)) {
             refreshLiveStatusUi(conv, payload);
             renderBottomLiveAndQueue(conv, payload);
@@ -3318,210 +4876,349 @@ public class MainActivity extends Activity implements SheetsController.Host {
         lastHeaderSig = hSig;
 
         if (chatStatusDot != null) {
-            chatStatusDot.setVisibility((running || stopped || waiting) ? View.VISIBLE : View.GONE);
-            int c = running ? theme.GREEN : (stopped ? theme.STOPPED : theme.BLUE_TEXT);
+            chatStatusDot.setVisibility((running || waiting || stopping || stopped || isErr) ? View.VISIBLE : View.GONE);
+            int c;
+            if (waiting) {
+                c = "waiting_permission".equals(ds) ? theme.AMBER : theme.BLUE_TEXT;
+            } else if (stopping) {
+                c = theme.AMBER;
+            } else if (isErr) {
+                c = theme.RED;
+            } else if (running) {
+                c = theme.GREEN;
+            } else {
+                c = theme.STOPPED;
+            }
             chatStatusDot.setBackground(Theme.circle(c, Color.TRANSPARENT, 0));
         }
-        if (chatStopBtn != null) {
-            chatStopBtn.setVisibility(running && !stoppingTurn && conv.canStop ? View.VISIBLE : View.GONE);
-        }
         if (chatSubtitleTv != null) {
-            StringBuilder sb = new StringBuilder();
-            if (conv.isCodex()) sb.append("Codex");
-            else if (conv.isClaude()) sb.append("Claude");
-            else if ("acp".equals(conv.source)) sb.append("ACP");
-            if (activeModelStr != null && !activeModelStr.isEmpty()) {
-                if (sb.length() > 0) sb.append(" \u00b7 ");
-                sb.append(Models.formatModelHuman(activeModelStr));
+            SpannableStringBuilder ssb = new SpannableStringBuilder();
+            String statusText = "";
+            int statusCol = theme.MUTED;
+            if (waiting) {
+                statusText = !sl.isEmpty() ? sl : ("waiting_permission".equals(ds) ? "Approval needed" : "Needs input");
+                statusCol = "waiting_permission".equals(ds) ? theme.AMBER : theme.BLUE_TEXT;
+            } else if (stopping) {
+                statusText = "Stopping\u2026";
+                statusCol = theme.AMBER;
+            } else if (isErr) {
+                statusText = !sl.isEmpty() ? sl : "Error";
+                statusCol = theme.RED;
+            } else if (running) {
+                statusText = liveSec > 0 ? ("Working " + Models.formatDuration(liveSec)) : "Working";
+                statusCol = theme.GREEN;
+            } else if (stopped) {
+                statusText = "Stopped";
+                statusCol = theme.STOPPED;
             }
-            if (conv.effort != null && !conv.effort.isEmpty() && (conv.isCodex() || conv.isClaude() || "acp".equals(conv.source))) {
-                sb.append(" (").append(conv.effort).append(')');
+            if (!statusText.isEmpty()) {
+                int st = ssb.length();
+                ssb.append(statusText);
+                ssb.setSpan(new ForegroundColorSpan(statusCol), st, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             }
-            if (!apprNorm.isEmpty() && !"ask".equals(apprNorm)) {
-                if (sb.length() > 0) sb.append(" \u00b7 ");
-                sb.append("yolo".equals(apprNorm) ? "\u26A1 YOLO" : Models.approvalModeShortLabel(apprNorm));
-            }
-            if (!sl.isEmpty() && !"Ready".equalsIgnoreCase(sl) && !"Completed".equalsIgnoreCase(sl)) {
-                if (sb.length() > 0) sb.append(" \u00b7 ");
-                sb.append(running && liveSec > 0 ? (sl + " " + liveSec + "s") : sl);
-            }
-            if (!sd.isEmpty() && !sd.equals(sl)) {
-                if (sb.length() > 0) sb.append(" \u00b7 ");
-                sb.append(sd);
+            String modelName = (activeModelStr != null && !activeModelStr.isEmpty())
+                ? Models.formatModelHuman(activeModelStr)
+                : (conv.isCodex() ? "Codex" : (conv.isClaude() ? "Claude" : "Gemini"));
+            if (!modelName.isEmpty()) {
+                if (ssb.length() > 0) ssb.append(" \u00b7 ");
+                ssb.append(modelName);
             }
             if (ctxPct > 0) {
-                if (sb.length() > 0) sb.append(" \u00b7 ");
-                sb.append(String.format(Locale.US, "%.0f%% ctx", ctxPct));
+                if (ssb.length() > 0) ssb.append(" \u00b7 ");
+                ssb.append(String.format(Locale.US, "%.0f%% ctx", ctxPct));
             }
-            if (sb.length() > 0) {
+            if ("yolo".equals(apprNorm)) {
+                if (ssb.length() > 0) ssb.append(" \u00b7 ");
+                int ySt = ssb.length();
+                ssb.append("YOLO");
+                ssb.setSpan(new ForegroundColorSpan(theme.AMBER), ySt, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            if (ssb.length() > 0) {
                 chatSubtitleTv.setVisibility(View.VISIBLE);
-                chatSubtitleTv.setText(sb.toString());
-                chatSubtitleTv.setTextColor(running ? theme.GREEN : (stopped ? theme.STOPPED : (waiting ? theme.BLUE_TEXT : theme.MUTED)));
+                chatSubtitleTv.setTextColor(theme.MUTED);
+                chatSubtitleTv.setText(ssb);
             } else {
                 chatSubtitleTv.setVisibility(View.GONE);
             }
             refreshChatContextBar(ctxPct, running);
         }
         if (chatOverviewDot != null && payload != null) {
-            boolean wasDot = chatOverviewDot.getVisibility() == View.VISIBLE;
             chatOverviewDot.setVisibility(hasBadge ? View.VISIBLE : View.GONE);
-            if (hasBadge && !wasDot) Spring.pop(chatOverviewDot, 0.2f);
         }
+        updateChatLiveDockData(running, payload != null ? payload.latestFocus : "", sinceMs);
         refreshLiveStatusUi(conv, payload);
         renderBottomLiveAndQueue(conv, payload);
     }
 
-    private void refreshLiveStatusUi(Models.ConversationItem conv, Models.TranscriptPayload payload) {
-        if (conv == null || liveStatusBanner == null) return;
-        String ds = payload != null ? payload.derivedState : conv.derivedState;
-        boolean waiting = "waiting_input".equals(ds) || "waiting_permission".equals(ds) || "waiting_question".equals(ds);
-        boolean stopping = "stopping".equals(ds);
-        boolean running = !waiting && !stopping
-            && ("running".equals(ds) || conv.isRunning() || (payload != null && payload.isWorking));
-        long sinceMs = (payload != null && payload.activeSinceMs > 0L) ? payload.activeSinceMs : conv.activeSinceMs;
-        int sec = (running && sinceMs > 0L) ? (int) Math.max(0L, (System.currentTimeMillis() - sinceMs) / 1000L) : 0;
-
-        if (running || waiting || stopping) {
-            int dotCol = running ? theme.GREEN : (waiting ? theme.BLUE_TEXT : theme.AMBER);
-            liveStatusDot.setBackground(Theme.circle(dotCol, Color.TRANSPARENT, 0));
-            String title = running ? (sec > 0 ? "Working \u00b7 " + sec + "s" : "Working")
-                : (stopping ? "Stopping\u2026"
-                : (!conv.statusLabel.isEmpty() ? conv.statusLabel : "Waiting"));
-            liveStatusTextTv.setText(title);
-            liveStatusTextTv.setTextColor(running ? theme.INK : dotCol);
-            String focus = (payload != null && !payload.latestFocus.isEmpty()) ? payload.latestFocus : conv.currentFocus;
-            if (focus != null && !focus.trim().isEmpty()) {
-                liveStatusSubTv.setText(focus.trim());
-                liveStatusSubTv.setVisibility(View.VISIBLE);
+    private void updateChatLiveDockData(boolean running, String focus, long sinceMs) {
+        if (chatLiveDock == null) return;
+        if (!running) {
+            chatLiveDock.setVisibility(View.GONE);
+            return;
+        }
+        if (chatLiveDockTitle != null) {
+            String f = (focus != null && !focus.trim().isEmpty()) ? focus.trim() : "Working";
+            chatLiveDockTitle.setText(f);
+        }
+        if (chatLiveDockTime != null) {
+            if (sinceMs > 0L) {
+                int sec = (int) Math.max(0L, (System.currentTimeMillis() - sinceMs) / 1000L);
+                chatLiveDockTime.setText(Models.formatDuration(sec));
+                chatLiveDockTime.setTag("live_dur:" + sinceMs);
+                chatLiveDockTime.setVisibility(View.VISIBLE);
             } else {
-                liveStatusSubTv.setVisibility(View.GONE);
+                chatLiveDockTime.setText("");
+                chatLiveDockTime.setTag(null);
+                chatLiveDockTime.setVisibility(View.GONE);
             }
-            if (liveStatusStopBtn != null) {
-                liveStatusStopBtn.setVisibility((running || waiting) && !stoppingTurn && conv.canStop ? View.VISIBLE : View.GONE);
-            }
-            liveStatusBanner.setVisibility(View.VISIBLE);
-        } else {
-            liveStatusBanner.setVisibility(View.GONE);
+        }
+        updateChatLiveDockVisibility(chatDistanceFromBottomPx());
+    }
+
+    private void updateChatLiveDockVisibility(int distFromBottomPx) {
+        if (chatLiveDock == null) return;
+        boolean shouldShow = inChatScreen && openConvId != null && wasOpenConvRunning && distFromBottomPx > dp(160);
+        if (shouldShow && chatLiveDock.getVisibility() != View.VISIBLE) {
+            FlipAnimator.popShow(chatLiveDock, -dp(8));
+        } else if (!shouldShow && chatLiveDock.getVisibility() == View.VISIBLE) {
+            FlipAnimator.popHide(chatLiveDock, -dp(8));
         }
     }
 
+    private void refreshLiveStatusUi(Models.ConversationItem conv, Models.TranscriptPayload payload) {
+        updateComposerSendVisual();
+    }
+
     private void renderBottomLiveAndQueue(final Models.ConversationItem conv, final Models.TranscriptPayload payload) {
-        if (queueDockCol == null) return;
+        renderChatSwarmStrip(conv, payload);
+        renderBottomPeekStrip(conv, payload);
+    }
+
+    private void renderChatSwarmStrip(final Models.ConversationItem conv, final Models.TranscriptPayload payload) {
+        if (chatSwarmStripScroll == null || chatSwarmStripCol == null) return;
         final String convId = conv != null ? conv.id : openConvId;
-        final Models.QueueState qs = payload != null && payload.queue != null ? payload.queue : new Models.QueueState();
-        if (convId == null || qs.items.isEmpty()) {
-            lastQueueDockSig = "";
-            queueDockCol.setVisibility(View.GONE);
-            queueDockCol.removeAllViews();
+        if (convId == null || payload == null) {
+            lastSwarmStripSig = "";
+            chatSwarmStripScroll.setVisibility(View.GONE);
+            chatSwarmStripCol.removeAllViews();
+            return;
+        }
+        List<Models.SubagentItem> liveSubs = new ArrayList<>();
+        if (payload.subagents != null) {
+            for (Models.SubagentItem sa : payload.subagents) {
+                if (sa != null && "running".equalsIgnoreCase(sa.derivedState)) liveSubs.add(sa);
+            }
+        }
+        List<Models.BgTaskItem> liveTasks = new ArrayList<>();
+        if (payload.backgroundTasks != null) {
+            for (Models.BgTaskItem bt : payload.backgroundTasks) {
+                if (bt != null && ("RUNNING".equalsIgnoreCase(bt.status) || "DAEMON".equalsIgnoreCase(bt.status))) {
+                    liveTasks.add(bt);
+                }
+            }
+        }
+        if (liveSubs.isEmpty() && liveTasks.isEmpty()) {
+            if (!lastSwarmStripSig.isEmpty()) {
+                lastSwarmStripSig = "";
+                chatSwarmStripScroll.setVisibility(View.GONE);
+                chatSwarmStripCol.removeAllViews();
+            }
+            return;
+        }
+        StringBuilder sig = new StringBuilder();
+        for (Models.SubagentItem sa : liveSubs) {
+            sig.append("S:").append(sa.id).append(':').append(sa.role).append(':').append(sa.startedMs).append(';');
+        }
+        for (Models.BgTaskItem bt : liveTasks) {
+            sig.append("B:").append(bt.taskId).append(':').append(bt.status).append(':').append(bt.summary).append(';');
+        }
+        String nextSig = sig.toString();
+        if (nextSig.equals(lastSwarmStripSig)) return;
+        lastSwarmStripSig = nextSig;
+
+        chatSwarmStripCol.removeAllViews();
+        for (final Models.SubagentItem sa : liveSubs) {
+            LinearLayout pill = new LinearLayout(this);
+            pill.setOrientation(LinearLayout.HORIZONTAL);
+            pill.setGravity(Gravity.CENTER_VERTICAL);
+            pill.setPadding(dp(10), dp(6), dp(11), dp(6));
+            pill.setBackground(Theme.hoverBorderedBg(theme.GREEN_BG, theme.SURFACE_HOVER,
+                Theme.withAlpha(theme.GREEN, 110), Math.max(1, dp(1)), dp(99)));
+            pill.setClickable(true);
+            Spring.attachPressSpring(pill, 0.94f);
+            pill.setOnClickListener(v -> {
+                haptics.tick(v);
+                sheets.showSubagentSheet(convId, sa);
+            });
+            View dot = new View(this);
+            dot.setBackground(Theme.circle(theme.GREEN, Color.TRANSPARENT, 0));
+            LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(dp(5), dp(5));
+            dLp.rightMargin = dp(6);
+            pill.addView(dot, dLp);
+            String label = (sa.role != null && !sa.role.isEmpty()) ? sa.role : (!sa.typeName.isEmpty() ? sa.typeName : "Subagent");
+            TextView rTv = UiWidgets.text(this, label, 11.5f, theme.INK, true);
+            rTv.setSingleLine(true);
+            rTv.setMaxWidth(dp(135));
+            rTv.setEllipsize(TextUtils.TruncateAt.END);
+            pill.addView(rTv);
+            if (sa.startedMs > 0L) {
+                int sec = (int) Math.max(0L, (System.currentTimeMillis() - sa.startedMs) / 1000L);
+                TextView tTv = UiWidgets.text(this, " \u00b7 " + Models.formatDuration(sec), 11f, theme.GREEN, true);
+                tTv.setFontFeatureSettings("tnum");
+                tTv.setTag("live_dot_dur:" + sa.startedMs);
+                pill.addView(tTv);
+            }
+            LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            pLp.rightMargin = dp(6);
+            chatSwarmStripCol.addView(pill, pLp);
+        }
+        for (final Models.BgTaskItem bt : liveTasks) {
+            LinearLayout pill = new LinearLayout(this);
+            pill.setOrientation(LinearLayout.HORIZONTAL);
+            pill.setGravity(Gravity.CENTER_VERTICAL);
+            pill.setPadding(dp(10), dp(6), dp(11), dp(6));
+            pill.setBackground(Theme.hoverBorderedBg(theme.SURFACE, theme.SURFACE_HOVER,
+                theme.BORDER, Math.max(1, dp(1)), dp(99)));
+            pill.setClickable(true);
+            Spring.attachPressSpring(pill, 0.94f);
+            final String tTitle = (bt.summary != null && !bt.summary.isEmpty()) ? bt.summary : bt.commandLine;
+            pill.setOnClickListener(v -> {
+                haptics.tick(v);
+                if (bt.taskId != null && !bt.taskId.isEmpty()) {
+                    sheets.showLiveLogDrawerSheet(convId, bt.taskId, tTitle);
+                } else {
+                    sheets.showOverviewPanel(payload);
+                }
+            });
+            ImageView tIc = new ImageView(this);
+            tIc.setImageDrawable(new AgIcons("terminal", theme.GREEN).size(dp(12)));
+            LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(dp(12), dp(12));
+            iLp.rightMargin = dp(6);
+            pill.addView(tIc, iLp);
+            TextView rTv = UiWidgets.text(this, tTitle != null && !tTitle.isEmpty() ? tTitle : "Background task", 11.5f, theme.INK, true);
+            rTv.setSingleLine(true);
+            rTv.setMaxWidth(dp(150));
+            rTv.setEllipsize(TextUtils.TruncateAt.END);
+            pill.addView(rTv);
+            if (bt.startedMs > 0L) {
+                int sec = (int) Math.max(0L, (System.currentTimeMillis() - bt.startedMs) / 1000L);
+                TextView tTv = UiWidgets.text(this, " \u00b7 " + Models.formatDuration(sec), 11f, theme.GREEN, true);
+                tTv.setFontFeatureSettings("tnum");
+                tTv.setTag("live_dot_dur:" + bt.startedMs);
+                pill.addView(tTv);
+            }
+            LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            pLp.rightMargin = dp(6);
+            chatSwarmStripCol.addView(pill, pLp);
+        }
+        chatSwarmStripScroll.setVisibility(View.VISIBLE);
+    }
+
+    private void renderBottomPeekStrip(final Models.ConversationItem conv, final Models.TranscriptPayload payload) {
+        if (bottomPeekStrip == null) return;
+        final String convId = conv != null ? conv.id : openConvId;
+        final List<Models.StepItem> steps = (payload != null && payload.activeSteps != null)
+            ? payload.activeSteps : Collections.emptyList();
+        final Models.QueueState qs = (payload != null && payload.queue != null)
+            ? payload.queue : new Models.QueueState();
+        boolean hasTasks = !steps.isEmpty();
+        boolean hasQueue = !qs.items.isEmpty();
+        if (convId == null || (!hasTasks && !hasQueue)) {
+            lastBottomPeekSig = "";
+            bottomPeekStrip.setVisibility(View.GONE);
+            bottomPeekStrip.removeAllViews();
             updateComposerTargetUi();
             updateComposerSendVisual();
             return;
         }
-        StringBuilder sb = new StringBuilder();
-        sb.append(convId).append('|').append(qs.paused).append('|').append(qs.items.size());
-        for (Models.QueuedMessage m : qs.items) {
-            sb.append('|').append(m.id).append(':').append(m.text.hashCode()).append(':').append(m.mode);
+
+        int doneCnt = 0;
+        String curTaskTitle = "";
+        for (Models.StepItem s : steps) {
+            if ("done".equals(s.status)) doneCnt++;
+            else if ("in_progress".equals(s.status) && curTaskTitle.isEmpty()) curTaskTitle = s.title;
         }
-        String qSig = sb.toString();
-        if (qSig.equals(lastQueueDockSig)) return;
-        lastQueueDockSig = qSig;
-
-        queueDockCol.removeAllViews();
-        queueDockCol.setVisibility(View.VISIBLE);
-
-        final boolean supportsSteer = conv != null && conv.isCodex() && conv.isRunning();
-        LinearLayout hdr = new LinearLayout(this);
-        hdr.setOrientation(LinearLayout.HORIZONTAL);
-        hdr.setGravity(Gravity.CENTER_VERTICAL);
-        hdr.setPadding(0, 0, 0, dp(4));
-
-        ImageView qIc = new ImageView(this);
-        qIc.setImageDrawable(new AgIcons("clock", qs.paused ? theme.AMBER : theme.MUTED).size(dp(13)));
-        LinearLayout.LayoutParams qiLp = new LinearLayout.LayoutParams(dp(13), dp(13));
-        qiLp.rightMargin = dp(7);
-        hdr.addView(qIc, qiLp);
-
-        String qTitle = qs.paused ? ("Queue paused \u00b7 " + qs.items.size()) : ("Queued \u00b7 " + qs.items.size());
-        TextView hdrTv = UiWidgets.text(this, qTitle, 12f, qs.paused ? theme.AMBER : theme.INK, true);
-        hdr.addView(hdrTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        TextView pauseBtn = UiWidgets.text(this, qs.paused ? "Resume" : "Pause", 11.5f,
-            qs.paused ? theme.BLUE_TEXT : theme.MUTED, true);
-        pauseBtn.setPadding(dp(7), dp(3), dp(7), dp(3));
-        pauseBtn.setBackground(Theme.hoverBg(Color.TRANSPARENT, theme.SURFACE_HOVER, dp(6)));
-        Spring.attachPressSpring(pauseBtn, 0.94f);
-        pauseBtn.setOnClickListener(v -> {
-            haptics.tick(v);
-            toggleQueuePaused(convId, !qs.paused);
-        });
-        LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        pbLp.rightMargin = dp(2);
-        hdr.addView(pauseBtn, pbLp);
-
-        hdr.addView(UiWidgets.framelessIconBtn(this, theme, "close", theme.FAINT, 13, 24, v -> {
-            haptics.dismiss(v);
-            clearQueueForConv(convId);
-        }));
-        queueDockCol.addView(hdr);
-
-        for (int i = 0; i < qs.items.size(); i++) {
-            final int idx = i;
-            final Models.QueuedMessage qm = qs.items.get(i);
-            queueDockCol.addView(UiWidgets.hairline(this, theme, 0));
-
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(0, dp(5), 0, dp(4));
-
-            TextView idxTv = UiWidgets.text(this, (idx + 1) + ".", 11.5f, theme.FAINT, true);
-            LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            iLp.rightMargin = dp(6);
-            row.addView(idxTv, iLp);
-
-            TextView msgTv = UiWidgets.text(this, qm.text, 12.5f, theme.INK, false);
-            msgTv.setSingleLine(true);
-            msgTv.setEllipsize(TextUtils.TruncateAt.END);
-            msgTv.setClickable(true);
-            msgTv.setOnClickListener(v -> {
-                haptics.tick(v);
-                sheets.showEditQueuedSheet(qm, supportsSteer, new SheetsController.QueuedEditCallback() {
-                    @Override public void onSave(String newText) { updateQueuedText(convId, qm.id, newText); }
-                    @Override public void onSendNow(String mode) { sendQueuedNow(convId, qm.id, mode); }
-                });
-            });
-            row.addView(msgTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-            if (idx > 0) {
-                row.addView(UiWidgets.framelessIconBtn(this, theme, "chevron_up", theme.MUTED, 13, 24, v -> {
-                    haptics.tick(v);
-                    moveQueuedItemUp(convId, qm.id);
-                }));
+        if (curTaskTitle.isEmpty() && !steps.isEmpty()) {
+            for (Models.StepItem s : steps) {
+                if (!"done".equals(s.status)) { curTaskTitle = s.title; break; }
             }
-
-            TextView nowBtn = UiWidgets.text(this, supportsSteer ? "Steer" : "Send", 11.5f, theme.BLUE_TEXT, true);
-            nowBtn.setPadding(dp(7), dp(3), dp(7), dp(3));
-            nowBtn.setBackground(Theme.hoverBg(Color.TRANSPARENT, theme.SURFACE_HOVER, dp(6)));
-            Spring.attachPressSpring(nowBtn, 0.94f);
-            nowBtn.setOnClickListener(v -> {
-                haptics.confirm(v);
-                sendQueuedNow(convId, qm.id, supportsSteer ? "steer" : "send_now");
-            });
-            LinearLayout.LayoutParams nbLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            nbLp.leftMargin = dp(2);
-            nbLp.rightMargin = dp(2);
-            row.addView(nowBtn, nbLp);
-
-            row.addView(UiWidgets.framelessIconBtn(this, theme, "close", theme.FAINT, 12, 22, v -> {
-                haptics.tick(v);
-                removeQueuedItem(convId, qm.id);
-            }));
-
-            queueDockCol.addView(row);
+            if (curTaskTitle.isEmpty()) curTaskTitle = steps.get(steps.size() - 1).title;
         }
+
+        boolean supportsSteerNow = conv != null && conv.isCodex() && conv.isRunning();
+        StringBuilder sig = new StringBuilder();
+        sig.append(convId).append('|').append(doneCnt).append('/').append(steps.size())
+           .append('|').append(curTaskTitle).append('|').append(supportsSteerNow)
+           .append('|').append(qs.paused).append('|').append(qs.items.size());
+        for (Models.StepItem s : steps) {
+            sig.append(';').append(s.status).append(':').append(s.title != null ? s.title.hashCode() : 0);
+        }
+        for (Models.QueuedMessage qm : qs.items) {
+            sig.append('#').append(qm.id).append(':').append(qm.text != null ? qm.text.hashCode() : 0);
+        }
+        String nextSig = sig.toString();
+        if (nextSig.equals(lastBottomPeekSig)) {
+            updateComposerTargetUi();
+            updateComposerSendVisual();
+            return;
+        }
+        lastBottomPeekSig = nextSig;
+
+        bottomPeekStrip.removeAllViews();
+        bottomPeekStrip.setVisibility(View.VISIBLE);
+
+        // Single clean line summarizing active checklist & queued messages
+        String icName = hasQueue ? "clock" : (doneCnt == steps.size() ? "check_circle" : "workflow");
+        int icCol = (hasQueue && qs.paused) ? theme.AMBER
+            : (hasQueue ? theme.BLUE_TEXT : (doneCnt == steps.size() ? theme.GREEN : theme.BLUE_TEXT));
+        ImageView leadIc = new ImageView(this);
+        leadIc.setImageDrawable(new AgIcons(icName, icCol).size(dp(14)));
+        LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(dp(14), dp(14));
+        lLp.rightMargin = dp(8);
+        bottomPeekStrip.addView(leadIc, lLp);
+
+        StringBuilder line = new StringBuilder();
+        if (hasTasks) {
+            line.append(doneCnt).append('/').append(steps.size());
+            if (!curTaskTitle.isEmpty()) line.append(" \u00b7 ").append(curTaskTitle);
+        }
+        if (hasQueue) {
+            if (line.length() > 0) line.append("  \u00b7  ");
+            line.append(qs.paused ? ("Queue paused (" + qs.items.size() + ")")
+                : (qs.items.size() == 1 ? ("1 queued: " + qs.items.get(0).text) : (qs.items.size() + " queued")));
+        }
+        TextView summaryTv = UiWidgets.text(this, line.toString(), 12.2f, theme.INK, false);
+        summaryTv.setFontFeatureSettings("tnum");
+        summaryTv.setSingleLine(true);
+        summaryTv.setEllipsize(TextUtils.TruncateAt.END);
+        bottomPeekStrip.addView(summaryTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        ImageView chev = new ImageView(this);
+        chev.setImageDrawable(new AgIcons("chevron_right", theme.FAINT).size(dp(13)));
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(dp(13), dp(13));
+        cLp.leftMargin = dp(6);
+        bottomPeekStrip.addView(chev, cLp);
+
+        bottomPeekStrip.setOnClickListener(v -> {
+            haptics.tick(v);
+            Models.TranscriptPayload curP = activeTranscript;
+            Models.ConversationItem curC = curP != null ? curP.conversation : conv;
+            List<Models.StepItem> curSteps = (curP != null && curP.activeSteps != null) ? curP.activeSteps : steps;
+            Models.QueueState curQs = (curP != null && curP.queue != null) ? curP.queue : qs;
+            boolean curSteer = curC != null && curC.isCodex() && curC.isRunning();
+            sheets.showTasksAndQueueSheet(curSteps, curQs, curSteer, new SheetsController.QueueSheetCallback() {
+                @Override public void onTogglePause(boolean paused) { toggleQueuePaused(convId, paused); }
+                @Override public void onClearAll() { clearQueueForConv(convId); }
+                @Override public void onUpdateText(String qid, String newText) { updateQueuedText(convId, qid, newText); }
+                @Override public void onMoveUp(String qid) { moveQueuedItemUp(convId, qid); }
+                @Override public void onSendNow(String qid, String mode) { sendQueuedNow(convId, qid, mode, null); }
+                @Override public void onSendNow(String qid, String mode, String editedText) { sendQueuedNow(convId, qid, mode, editedText); }
+                @Override public void onRemove(String qid) { removeQueuedItem(convId, qid); }
+            });
+        });
+
         updateComposerTargetUi();
         updateComposerSendVisual();
     }
@@ -3534,14 +5231,19 @@ public class MainActivity extends Activity implements SheetsController.Host {
                 chatFindInput.setText(initialQuery);
                 chatFindInput.setSelection(initialQuery.length());
             } else {
-                chatFindInput.requestFocus();
-                showKeyboard(chatFindInput);
+                chatFindInput.post(() -> {
+                    if (chatFindInput != null && chatFindBar != null && chatFindBar.getVisibility() == View.VISIBLE) {
+                        chatFindInput.requestFocus();
+                        showKeyboard(chatFindInput);
+                    }
+                });
                 performChatFind(chatFindInput.getText().toString());
             }
         } else {
             chatFindQuery = "";
             chatFindMatchIndices.clear();
             chatFindCursor = 0;
+            chatFindInput.setText("");
             if (chatFindCountTv != null) chatFindCountTv.setText("");
             hideKeyboard(chatFindInput);
             chatFindBar.setVisibility(View.GONE);
@@ -3597,15 +5299,27 @@ public class MainActivity extends Activity implements SheetsController.Host {
             chatFindCountTv.setText((chatFindCursor + 1) + "/" + chatFindMatchIndices.size());
         }
         int itemIdx = chatFindMatchIndices.get(chatFindCursor);
-        if (itemIdx >= 0 && itemIdx < renderedTurnViews.size() && chatScroll != null) {
-            View v = renderedTurnViews.get(itemIdx);
-            if (v != null && v.getParent() != null) {
-                chatScroll.smoothScrollTo(0, Math.max(0, v.getTop() - dp(80)));
-                Spring.pop(v, 0.985f);
-            } else {
-                chatScroll.smoothScrollTo(0, 0);
-                toast("Match in earlier turn (" + (chatFindCursor + 1) + "/" + chatFindMatchIndices.size() + ")");
+        jumpToTurnItemIndex(itemIdx);
+    }
+
+    private void jumpToTurnItemIndex(final int targetIdx) {
+        if (activeTranscript == null || chatScroll == null || targetIdx < 0 || targetIdx >= activeTranscript.items.size()) return;
+        if (targetIdx < renderedTurnViews.size() && renderedTurnViews.get(targetIdx) != null) {
+            View v = renderedTurnViews.get(targetIdx);
+            if (v.getParent() != null) {
+                chatAutoFollowBottom = false;
+                chatScroll.smoothScrollTo(0, Math.max(0, v.getTop() - dp(16)));
+                return;
             }
+        }
+        if (oldestUnmountedIdx >= targetIdx && openConvId != null) {
+            int needed = (oldestUnmountedIdx - targetIdx) + 1;
+            hydrateOlderTurnsBatch(openConvId, openConvGen, needed, () -> {
+                if (targetIdx < renderedTurnViews.size() && renderedTurnViews.get(targetIdx) != null && chatScroll != null) {
+                    chatAutoFollowBottom = false;
+                    chatScroll.smoothScrollTo(0, Math.max(0, renderedTurnViews.get(targetIdx).getTop() - dp(16)));
+                }
+            });
         }
     }
 
@@ -3617,93 +5331,151 @@ public class MainActivity extends Activity implements SheetsController.Host {
         center.setOrientation(LinearLayout.VERTICAL);
         center.setGravity(Gravity.CENTER_HORIZONTAL);
         center.setClipChildren(false);
-        center.setPadding(dp(12), dp(54), dp(12), dp(24));
+        center.setPadding(dp(12), dp(62), dp(12), dp(24));
 
         ImageView mark = new ImageView(this);
-        mark.setImageDrawable(new AgIcons("brand", theme.FAINT).size(dp(38)));
-        center.addView(mark, new LinearLayout.LayoutParams(dp(38), dp(38)));
+        mark.setImageDrawable(new AgIcons("brand", theme.FAINT).size(dp(34)));
+        center.addView(mark, new LinearLayout.LayoutParams(dp(34), dp(34)));
 
-        TextView hi = UiWidgets.text(this, "What are we building?", 19f, theme.INK, true);
+        String wsTitle = (selectedWorkspace != null && !selectedWorkspace.isEmpty())
+            ? selectedWorkspace
+            : (selectedProject != null && !selectedProject.isEmpty() ? selectedProject : "New Conversation");
+        TextView hi = UiWidgets.text(this, wsTitle, 18f, theme.INK, true);
+        hi.setSingleLine(true);
+        hi.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        hLp.topMargin = dp(14);
-        hLp.bottomMargin = dp(24);
+        hLp.topMargin = dp(12);
+        hLp.bottomMargin = dp(16);
         center.addView(hi, hLp);
 
-        String[][] starters = {
-            {"Check workspace status", "Check git status across active projects and summarize uncommitted changes."},
-            {"Run tests & diagnose", "Run the test suite in the current project and explain any failures."},
-            {"Review recent changes", "Review the most recent commits and edits for bugs or regressions."}
+        // Clean 1-tap Provider Selector (Gemini / Codex / Claude)
+        LinearLayout provRow = new LinearLayout(this);
+        provRow.setOrientation(LinearLayout.HORIZONTAL);
+        provRow.setGravity(Gravity.CENTER);
+        String[][] provs = {
+            {"gemini", "Gemini"}, {"codex", "Codex"}, {"claude", "Claude"}
         };
-        for (final String[] st : starters) {
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(14), dp(11), dp(12), dp(11));
-            row.setBackground(Theme.hoverBorderedBg(theme.SURFACE_ALT, theme.SURFACE_HOVER,
-                theme.BORDER, Math.max(1, dp(1)), dp(10)));
-            row.setClickable(true);
-            Spring.attachPressSpring(row, 0.975f);
-            row.setOnClickListener(v -> {
+        for (int i = 0; i < provs.length; i++) {
+            final String pKey = provs[i][0];
+            final String pName = provs[i][1];
+            boolean sel = pKey.equalsIgnoreCase(selectedProvider);
+            int pCol = "codex".equals(pKey) ? theme.GREEN : ("claude".equals(pKey) ? theme.AMBER : theme.BLUE_TEXT);
+            LinearLayout chip = new LinearLayout(this);
+            chip.setOrientation(LinearLayout.HORIZONTAL);
+            chip.setGravity(Gravity.CENTER_VERTICAL);
+            chip.setPadding(dp(12), dp(7), dp(13), dp(7));
+            chip.setBackground(Theme.hoverBorderedBg(
+                sel ? theme.SURFACE_HOVER : theme.SURFACE,
+                theme.SURFACE_HOVER,
+                sel ? theme.BORDER : Color.TRANSPARENT,
+                sel ? Math.max(1, dp(1)) : 0, dp(99)));
+            chip.setClickable(true);
+            Spring.attachPressSpring(chip, 0.94f);
+            chip.setOnClickListener(v -> {
                 haptics.tick(v);
-                chatInput.setText(st[1]);
-                chatInput.setSelection(st[1].length());
-                chatInput.requestFocus();
+                setSelectedProvider(pKey);
+                renderEmptyChatCanvas();
             });
-            row.addView(UiWidgets.text(this, st[0], 13.5f, theme.MUTED, false),
-                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            ImageView ch = new ImageView(this);
-            ch.setImageDrawable(new AgIcons("chevron_right", theme.FAINT).size(dp(14)));
-            row.addView(ch, new LinearLayout.LayoutParams(dp(14), dp(14)));
-
-            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            rLp.bottomMargin = dp(8);
-            center.addView(row, rLp);
+            ImageView pIc = new ImageView(this);
+            pIc.setImageDrawable(new AgIcons(pKey, sel ? pCol : theme.FAINT).size(dp(13)));
+            chip.addView(pIc, new LinearLayout.LayoutParams(dp(13), dp(13)));
+            TextView pTv = UiWidgets.text(this, pName, 12.5f, sel ? theme.INK : theme.MUTED, sel);
+            LinearLayout.LayoutParams ptLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            ptLp.leftMargin = dp(6);
+            chip.addView(pTv, ptLp);
+            LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (i > 0) cLp.leftMargin = dp(8);
+            provRow.addView(chip, cLp);
         }
+        LinearLayout.LayoutParams prLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        prLp.bottomMargin = dp(22);
+        center.addView(provRow, prLp);
 
+        // Utilitarian Session Configuration Card (Workspace, Model & Permissions — zero cliché starter prompts)
+        LinearLayout cfgCard = new LinearLayout(this);
+        cfgCard.setOrientation(LinearLayout.VERTICAL);
+        cfgCard.setBackground(Theme.rect(theme.SURFACE, theme.BORDER_SUBTLE, Math.max(1, dp(1)), dp(14)));
+        LinearLayout.LayoutParams ccLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cfgCard.setLayoutParams(ccLp);
+
+        cfgCard.addView(buildEmptySessionRow("folder", "Workspace",
+            (selectedWorkspace != null && !selectedWorkspace.isEmpty()) ? selectedWorkspace : "Default Scratch",
+            theme.MUTED, v -> { haptics.tick(v); sheets.showWorkspacePickerSheet(false); }));
+        cfgCard.addView(UiWidgets.hairline(this, theme, 12));
+
+        String mDisp = (selectedModelLabel != null && !selectedModelLabel.isEmpty())
+            ? selectedModelLabel : Models.formatModelHuman(selectedModelId);
+        if (selectedEffort != null && !selectedEffort.isEmpty()) mDisp += " \u00b7 " + selectedEffort;
+        cfgCard.addView(buildEmptySessionRow("sliders", "Model", mDisp, theme.INK, v -> {
+            haptics.tick(v);
+            sheets.showModelPicker(false);
+        }));
+        cfgCard.addView(UiWidgets.hairline(this, theme, 12));
+
+        String apprNorm = Models.normalizeApprovalMode(selectedApprovalMode);
+        String permVal = Models.approvalModeHumanLabel(apprNorm);
+        if ("gemini".equalsIgnoreCase(selectedProvider)) {
+            permVal += "acp".equalsIgnoreCase(chatEngine) ? " (ACP)" : " (Desktop)";
+        }
+        cfgCard.addView(buildEmptySessionRow("yolo".equals(apprNorm) ? "bolt" : "lock", "Permissions",
+            permVal, "yolo".equals(apprNorm) ? theme.AMBER : theme.MUTED, v -> {
+                haptics.tick(v);
+                sheets.showModelPicker(false);
+            }));
+
+        center.addView(cfgCard);
         chatStreamCol.addView(center);
-        FlipAnimator.staggerIn(center, 18, 0f, dp(12), 0.95f);
+    }
+
+    private View buildEmptySessionRow(String icon, String label, String value, int valueColor, View.OnClickListener onClick) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(13), dp(11), dp(12), dp(11));
+        row.setBackground(Theme.hoverBg(Color.TRANSPARENT, theme.SURFACE_HOVER, dp(10)));
+        row.setClickable(true);
+        Spring.attachPressSpring(row, 0.985f);
+        row.setOnClickListener(onClick);
+
+        ImageView iv = new ImageView(this);
+        iv.setImageDrawable(new AgIcons(icon, theme.FAINT).size(dp(14)));
+        row.addView(iv, new LinearLayout.LayoutParams(dp(14), dp(14)));
+
+        TextView lTv = UiWidgets.text(this, label, 12.5f, theme.MUTED, false);
+        LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lLp.leftMargin = dp(9);
+        lLp.rightMargin = dp(10);
+        row.addView(lTv, lLp);
+
+        TextView vTv = UiWidgets.text(this, value, 12.5f, valueColor, true);
+        vTv.setGravity(Gravity.END);
+        vTv.setSingleLine(true);
+        vTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        row.addView(vTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        ImageView ch = new ImageView(this);
+        ch.setImageDrawable(new AgIcons("chevron_right", theme.FAINT).size(dp(13)));
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(dp(13), dp(13));
+        cLp.leftMargin = dp(6);
+        row.addView(ch, cLp);
+        return row;
     }
 
     private void renderChecklistStrip(Models.TranscriptPayload payload) {
-        if (checklistHost == null) return;
-        StringBuilder chkSig = new StringBuilder();
-        chkSig.append(checklistExpanded);
-        if (payload != null) {
-            chkSig.append('|').append(payload.activeSteps.size());
-            for (Models.StepItem s : payload.activeSteps) {
-                chkSig.append('|').append(s.status).append(':').append(s.title);
-            }
-        }
-        String newChkSig = chkSig.toString();
-        if (newChkSig.equals(lastChecklistSig)) return;
-        lastChecklistSig = newChkSig;
-
-        checklistHost.removeAllViews();
-        if (payload == null || payload.activeSteps.isEmpty()) {
-            checklistHost.setVisibility(View.GONE);
-            return;
-        }
-        View strip = UiWidgets.buildChecklistStrip(this, theme, payload.activeSteps, checklistExpanded, v -> {
-            haptics.tick(v);
-            float d = getResources().getDisplayMetrics().density;
-            ViewGroup host = chatBottomChrome != null ? chatBottomChrome : checklistHost;
-            FlipAnimator.morph(host, () -> {
-                checklistExpanded = !checklistExpanded;
-                renderChecklistStrip(activeTranscript);
-            }, FlipAnimator.listConfig(8f, d));
-        });
-        if (strip != null) {
-            checklistHost.setVisibility(View.VISIBLE);
-            checklistHost.addView(strip);
-            Spring.pop(strip, 0.985f);
-        } else {
-            checklistHost.setVisibility(View.GONE);
-        }
+        // Unified into renderBottomPeekStrip(conv, payload)
     }
 
     private void renderTranscriptUI(final Models.TranscriptPayload payload, boolean scrollOnInitial) {
+        renderTranscriptUI(payload, scrollOnInitial, true);
+    }
+
+    private void renderTranscriptUI(final Models.TranscriptPayload payload, boolean scrollOnInitial, boolean allowAutoScroll) {
         if (payload == null || chatStreamCol == null) return;
         final Models.ConversationItem conv = payload.conversation;
         final String convId = conv != null ? conv.id : (openConvId != null ? openConvId : "");
@@ -3714,25 +5486,83 @@ public class MainActivity extends Activity implements SheetsController.Host {
         renderChecklistStrip(payload);
         renderBottomLiveAndQueue(conv, payload);
 
-        boolean isWaitingState = "waiting_input".equals(payload.derivedState)
-            || "waiting_permission".equals(payload.derivedState)
-            || "waiting_question".equals(payload.derivedState);
+        boolean isWaitingState = isWaitingDerivedState(payload.derivedState);
         if (!isWaitingState && !convId.isEmpty()) {
             lastQuestionAnswerByConvId.remove(convId);
         }
-        boolean isWorkingNow = !isWaitingState && !"stopping".equals(payload.derivedState)
+        boolean isWorkingNow = !isNonWorkingDerivedState(payload.derivedState)
             && ("running".equals(payload.derivedState) || payload.isWorking
             || (conv != null && conv.isRunning()));
+        wasOpenConvRunning = isWorkingNow;
+
+        // Filter out already-resolved permission cards until server catches up, and prune stale resolved IDs
+        List<Models.PermissionRequestItem> visiblePerms = new ArrayList<>();
+        if (payload.pendingPermissions != null && !payload.pendingPermissions.isEmpty()) {
+            Set<String> serverPermIds = new HashSet<>();
+            for (Models.PermissionRequestItem pr : payload.pendingPermissions) {
+                if (pr != null && pr.requestId != null) {
+                    serverPermIds.add(pr.requestId);
+                    if (!resolvedPermIds.contains(pr.requestId)) {
+                        visiblePerms.add(pr);
+                    }
+                }
+            }
+            resolvedPermIds.retainAll(serverPermIds);
+        } else if (!resolvedPermIds.isEmpty()) {
+            resolvedPermIds.clear();
+        }
+
         int itemCnt = payload.items.size();
-        String tailSig = "";
-        if (itemCnt > 0) {
-            Models.TimelineItem tail = payload.items.get(itemCnt - 1);
-            int stepCnt = tail.activity != null ? tail.activity.steps.size() : 0;
-            String lastSt = stepCnt > 0 ? tail.activity.steps.get(stepCnt - 1).status : "";
-            int lastOutHash = stepCnt > 0 && tail.activity.steps.get(stepCnt - 1).output != null
-                ? tail.activity.steps.get(stepCnt - 1).output.hashCode() : 0;
-            tailSig = tail.kind + ":" + tail.isLive + ":" + (tail.text != null ? tail.text.length() : 0)
-                + ":" + stepCnt + ":" + lastSt + ":" + lastOutHash;
+        StringBuilder itemsSigSb = new StringBuilder();
+        for (int tiIdx = 0; tiIdx < itemCnt; tiIdx++) {
+            Models.TimelineItem ti = payload.items.get(tiIdx);
+            int stepCnt = ti.activity != null ? ti.activity.steps.size() : 0;
+            int thoughtCnt = ti.activity != null ? ti.activity.thoughts.size() : 0;
+            int evCnt = ti.activity != null ? ti.activity.events.size() : 0;
+            int lastThHash = (thoughtCnt > 0 && ti.activity.thoughts.get(thoughtCnt - 1) != null)
+                ? ti.activity.thoughts.get(thoughtCnt - 1).hashCode() : 0;
+            itemsSigSb.append('|').append(ti.kind).append(':').append(ti.stepIndex)
+                .append(':').append(ti.isLive).append(':').append(ti.wasStopped)
+                .append(':').append(ti.text != null ? (ti.text.length() + ":" + ti.text.hashCode()) : "0")
+                .append(':').append(ti.filesChanged.size()).append(':').append(ti.artifacts.size())
+                .append(':').append(ti.media.size()).append(':').append(ti.turnInputTokens)
+                .append(':').append(ti.turnOutputTokens)
+                .append(':').append(thoughtCnt).append(':').append(lastThHash)
+                .append(':').append(evCnt).append(':').append(stepCnt)
+                .append(':').append(ti.activity != null ? ti.activity.durationSec : 0);
+            if (ti.activity != null) {
+                for (Models.ToolCallItem st : ti.activity.steps) {
+                    itemsSigSb.append(';').append(st.status).append(':').append(st.logMtimeMs)
+                        .append(':').append(st.exitCode != null ? st.exitCode : -999)
+                        .append(':').append(st.lastOutputLine != null ? st.lastOutputLine.hashCode() : 0)
+                        .append(':').append(st.output != null ? st.output.hashCode() : 0);
+                }
+            }
+        }
+        StringBuilder permSigSb = new StringBuilder();
+        for (Models.PermissionRequestItem pr : visiblePerms) {
+            permSigSb.append(pr.requestId).append(':').append(pr.kind).append(',');
+        }
+        int liveAgentCount = 0;
+        StringBuilder subSigSb = new StringBuilder();
+        for (Models.SubagentItem sa : payload.subagents) {
+            if ("running".equalsIgnoreCase(sa.derivedState)) liveAgentCount++;
+            subSigSb.append(sa.id).append(':').append(sa.derivedState).append(':').append(sa.stepCount)
+                .append(':').append(sa.recentSteps.size())
+                .append(':').append(sa.focus.hashCode()).append(':').append(sa.activeTool.hashCode())
+                .append(':').append(sa.replySnippet.hashCode()).append(',');
+        }
+        int liveBgCount = 0;
+        long newestBgLogMtimeMs = 0L;
+        StringBuilder bgSigSb = new StringBuilder();
+        for (Models.BgTaskItem bt : payload.backgroundTasks) {
+            boolean bgLive = "RUNNING".equalsIgnoreCase(bt.status) || "DAEMON".equalsIgnoreCase(bt.status) || bt.isDaemon;
+            if (bgLive) {
+                liveBgCount++;
+                if (bt.logMtimeMs > newestBgLogMtimeMs) newestBgLogMtimeMs = bt.logMtimeMs;
+            }
+            bgSigSb.append(bt.taskId).append(':').append(bt.status).append(':').append(bt.logMtimeMs)
+                .append(':').append(bt.exitCode != null ? bt.exitCode : -999).append(',');
         }
         StringBuilder sig = new StringBuilder();
         sig.append(convId).append('|').append(payload.totalSteps).append('|')
@@ -3740,32 +5570,37 @@ public class MainActivity extends Activity implements SheetsController.Host {
            .append(payload.derivedState).append('|')
            .append(payload.statusDetail).append('|')
            .append(payload.latestFocus).append('|')
-           .append(tailSig).append('|')
+           .append(payload.activeSinceMs).append('|')
+           .append(olderPagesExhausted).append('|').append(olderNextCursor).append('|')
+           .append(itemsSigSb).append('|')
            .append(payload.context != null ? payload.context.totalDurationSec : 0).append('|')
-           .append(payload.backgroundTasks.size()).append('|')
-           .append(payload.pendingPermissions.size()).append('|')
+           .append(bgSigSb).append('|')
+           .append(permSigSb).append('|').append(resolvedPermIds.size()).append('|')
            .append(answeredQuestionSigs.size()).append('|')
            .append(lastQuestionAnswerByConvId.containsKey(convId) ? 1 : 0).append('|')
            .append(payload.media.size()).append('|')
            .append(payload.artifacts.size()).append('|')
-           .append(payload.subagents.size()).append('|')
+           .append(subSigSb).append('|')
            .append(payload.queue != null ? payload.queue.items.size() : 0).append('|')
+           .append(turnSelectMode).append('|').append(selectedTurnIndices.size()).append('|')
            .append(showThinking).append('|')
            .append(showTools).append('|')
+           .append(fullProgressMode).append('|')
            .append(expandedActivitySteps.toString()).append('|')
-           .append(expandedExploreGroups.toString());
+           .append(expandedExploreGroups.toString()).append('|')
+           .append(expandedInlineBlocks.toString());
         String newSig = sig.toString();
         if (newSig.equals(lastRenderedSig)) return;
 
         boolean wasNearBottom = true;
         if (chatScroll != null && !scrollOnInitial) {
-            int diff = chatStreamCol.getHeight() - (chatScroll.getScrollY() + chatScroll.getHeight());
-            wasNearBottom = diff < dp(180);
+            wasNearBottom = chatDistanceFromBottomPx() < dp(180);
         }
         lastRenderedSig = newSig;
 
         if (payload.items.isEmpty()) {
             renderedTurnSigs.clear();
+            renderedTurnKeys.clear();
             renderedTurnViews.clear();
             oldestUnmountedIdx = -1;
             chunkScheduledGen = -1L;
@@ -3774,11 +5609,16 @@ public class MainActivity extends Activity implements SheetsController.Host {
             lastPermSig = "";
             cachedPermView = null;
             stoppedBannerView = null;
+            takeoverBannerView = null;
+            loadEarlierView = null;
             liveWorkingStreamRow = null;
             chatStreamCol.removeAllViews();
             if (isWorkingNow) {
+                long sinceMs = payload.activeSinceMs > 0L ? payload.activeSinceMs : (conv != null ? conv.activeSinceMs : 0L);
                 liveWorkingStreamRow = UiWidgets.buildTurnLiveIndicator(this, theme,
-                    "Working", payload.latestFocus);
+                    "Working", payload.latestFocus, sinceMs, liveAgentCount, liveBgCount, newestBgLogMtimeMs,
+                    () -> sheets.showOverviewPanel(payload));
+                FlipAnimator.tag(liveWorkingStreamRow, "banner:live");
                 chatStreamCol.addView(liveWorkingStreamRow);
             } else {
                 chatStreamCol.addView(UiWidgets.text(this, "Waiting for agent response\u2026", 13.5f, theme.FAINT, false));
@@ -3801,10 +5641,12 @@ public class MainActivity extends Activity implements SheetsController.Host {
         }
         liveWorkingStreamRow = null;
         String cursorToLoad = !olderNextCursor.isEmpty() ? olderNextCursor : payload.nextCursor;
-        boolean showOlderBtn = !cursorToLoad.isEmpty() && (payload.hasMoreOlder || !olderNextCursor.isEmpty());
+        boolean showOlderBtn = !olderPagesExhausted && !cursorToLoad.isEmpty()
+            && (payload.hasMoreOlder || !olderNextCursor.isEmpty());
         if (showOlderBtn) {
             final String curTok = cursorToLoad;
             loadEarlierView = UiWidgets.buildLoadEarlierPill(this, theme, v -> loadOlderTranscriptPage(convId, curTok));
+            FlipAnimator.tag(loadEarlierView, "banner:older");
             if (loadEarlierView instanceof TextView && loadingOlderTurns) {
                 ((TextView) loadEarlierView).setText("Loading earlier turns\u2026");
             }
@@ -3827,11 +5669,60 @@ public class MainActivity extends Activity implements SheetsController.Host {
         final int lastAssistantIdx = env.lastAssistantIdx;
         final String lastUserText = env.lastUserText;
 
+        // Reconcile sliding window shifts by stable turn key (kind:stepIndex) while preserving scroll anchor
+        if (!renderedTurnViews.isEmpty() && renderedTurnKeys.size() == renderedTurnViews.size() && !payload.items.isEmpty()) {
+            String firstNewKey = payload.items.get(0).kind + ":" + payload.items.get(0).stepIndex;
+            if (!firstNewKey.equals(renderedTurnKeys.get(0))) {
+                int shiftIdx = renderedTurnKeys.indexOf(firstNewKey);
+                if (shiftIdx > 0) {
+                    View shiftAnchor = null;
+                    for (int aIdx = shiftIdx; aIdx < renderedTurnViews.size(); aIdx++) {
+                        View cand = renderedTurnViews.get(aIdx);
+                        if (cand != null && cand.getParent() == chatStreamCol) {
+                            shiftAnchor = cand;
+                            break;
+                        }
+                    }
+                    final View anchorRef = shiftAnchor;
+                    final int prevAnchorTop = anchorRef != null ? anchorRef.getTop() : 0;
+                    final int prevShiftScrollY = chatScroll != null ? chatScroll.getScrollY() : 0;
+                    for (int k = 0; k < shiftIdx; k++) {
+                        View rem = renderedTurnViews.remove(0);
+                        renderedTurnSigs.remove(0);
+                        renderedTurnKeys.remove(0);
+                        if (rem != null) chatStreamCol.removeView(rem);
+                    }
+                    if (oldestUnmountedIdx >= 0) oldestUnmountedIdx = Math.max(-1, oldestUnmountedIdx - shiftIdx);
+                    if (anchorRef != null && chatScroll != null && !wasNearBottom) {
+                        final ViewTreeObserver svto = chatScroll.getViewTreeObserver();
+                        if (svto.isAlive()) {
+                            svto.addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+                                @Override
+                                public boolean onPreDraw() {
+                                    ViewTreeObserver cur = chatScroll.getViewTreeObserver();
+                                    if (cur.isAlive()) cur.removeOnPreDrawListener(this);
+                                    if (chatScroll != null && anchorRef.getParent() == chatStreamCol) {
+                                        int delta = anchorRef.getTop() - prevAnchorTop;
+                                        if (delta != 0) {
+                                            chatScroll.setScrollY(Math.max(0, prevShiftScrollY + delta));
+                                            return false;
+                                        }
+                                    }
+                                    return true;
+                                }
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
         // Prune excess trailing turn boxes if history shrank
         while (renderedTurnViews.size() > payload.items.size()) {
             int last = renderedTurnViews.size() - 1;
             View rem = renderedTurnViews.remove(last);
             renderedTurnSigs.remove(last);
+            if (last < renderedTurnKeys.size()) renderedTurnKeys.remove(last);
             if (rem != null) chatStreamCol.removeView(rem);
         }
         if (oldestUnmountedIdx >= renderedTurnViews.size()) {
@@ -3839,11 +5730,13 @@ public class MainActivity extends Activity implements SheetsController.Host {
         }
 
         int initialStart = 0;
-        if (renderedTurnViews.isEmpty() && payload.items.size() > 8) {
-            initialStart = payload.items.size() - 8;
+        if (renderedTurnViews.isEmpty() && payload.items.size() > 6) {
+            initialStart = payload.items.size() - 6;
             for (int k = 0; k < initialStart; k++) {
+                Models.TimelineItem sk = payload.items.get(k);
                 renderedTurnViews.add(null);
                 renderedTurnSigs.add("");
+                renderedTurnKeys.add(sk.kind + ":" + sk.stepIndex);
             }
             oldestUnmountedIdx = initialStart - 1;
         }
@@ -3854,6 +5747,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
                 continue;
             }
             Models.TimelineItem item = payload.items.get(i);
+            String tKey = item.kind + ":" + item.stepIndex;
             String tSig = computeTurnItemSignature(item, i == env.lastAssistantIdx, env.convIdle, payload.latestFocus, env.subagentMap);
             if (i < renderedTurnViews.size() && tSig.equals(renderedTurnSigs.get(i))) {
                 continue;
@@ -3867,6 +5761,8 @@ public class MainActivity extends Activity implements SheetsController.Host {
             if (i < renderedTurnViews.size()) {
                 View old = renderedTurnViews.set(i, turnBox);
                 renderedTurnSigs.set(i, tSig);
+                if (i < renderedTurnKeys.size()) renderedTurnKeys.set(i, tKey);
+                else renderedTurnKeys.add(tKey);
                 int childIdx = chatStreamCol.indexOfChild(old);
                 if (childIdx >= 0) {
                     chatStreamCol.removeViewAt(childIdx);
@@ -3877,6 +5773,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
             } else {
                 renderedTurnViews.add(turnBox);
                 renderedTurnSigs.add(tSig);
+                renderedTurnKeys.add(tKey);
                 int qChildIdx = cachedQuestionView != null ? chatStreamCol.indexOfChild(cachedQuestionView) : -1;
                 int pChildIdx = cachedPermView != null ? chatStreamCol.indexOfChild(cachedPermView) : -1;
                 int insertIdx = -1;
@@ -3887,14 +5784,13 @@ public class MainActivity extends Activity implements SheetsController.Host {
                 } else {
                     chatStreamCol.addView(turnBox);
                 }
-                if (!scrollOnInitial) Spring.pop(turnBox, 0.985f);
             }
         }
 
         boolean overlayNewlyCreated = false;
-        boolean hasPermCards = payload.pendingPermissions != null && !payload.pendingPermissions.isEmpty();
+        boolean hasPermCards = !visiblePerms.isEmpty();
 
-        // Interactive ask_question card on unanswered waiting_input turn (when not already covered by pendingPermissions)
+        // Interactive ask_question card on unanswered waiting turn (when not already covered by pendingPermissions)
         List<Models.QuestionSpec> pendingQs = null;
         int qStepIndex = -1;
         boolean hasLaterUserTurn = false;
@@ -3913,7 +5809,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
                 for (int s = lastTurn.activity.steps.size() - 1; s >= 0; s--) {
                     Models.ToolCallItem tc = lastTurn.activity.steps.get(s);
                     if ("question".equals(tc.kind) && !tc.questions.isEmpty()) {
-                        if ("waiting_input".equals(payload.derivedState)
+                        if (isWaitingDerivedState(payload.derivedState)
                             || (!"DONE".equalsIgnoreCase(tc.status)
                                 && !"ERROR".equalsIgnoreCase(tc.status)
                                 && !"STOPPED".equalsIgnoreCase(tc.status))) {
@@ -3939,17 +5835,23 @@ public class MainActivity extends Activity implements SheetsController.Host {
                 final Models.ConversationItem desktopConvRef = isDesktopThread ? conv : null;
                 UiWidgets.QuestionSubmitListener acpTakeoverListener = isDesktopThread
                     ? (formattedAnswer, answersMap, cb) -> {
-                        if (!qSig.isEmpty()) answeredQuestionSigs.add(qSig);
                         if (formattedAnswer != null && !formattedAnswer.trim().isEmpty()) {
                             lastQuestionAnswerByConvId.put(convId, formattedAnswer.trim());
                         }
-                        lastRenderedSig = "";
-                        onTakeoverInAcpWithPrompt(desktopConvRef, formattedAnswer, cb);
+                        onTakeoverInAcpWithPrompt(desktopConvRef, formattedAnswer, (ok, msg) -> {
+                            if (ok && !qSig.isEmpty()) {
+                                answeredQuestionSigs.add(qSig);
+                                lastRenderedSig = "";
+                                if (activeTranscript != null) renderTranscriptUI(activeTranscript, false, false);
+                            }
+                            if (cb != null) cb.onComplete(ok, msg);
+                        });
                     }
                     : null;
                 cachedQuestionView = UiWidgets.buildQuestionCard(this, theme, pendingQs,
                     (formattedAnswer, answersMap, cb) -> submitQuestionCardAnswer(convId, qIdxForSubmit, qSig, formattedAnswer, answersMap, cb),
                     acpTakeoverListener, haptics);
+                FlipAnimator.tag(cachedQuestionView, "banner:question");
                 overlayNewlyCreated = true;
             }
             if (cachedQuestionView != null && cachedQuestionView.getParent() != chatStreamCol) {
@@ -3965,9 +5867,9 @@ public class MainActivity extends Activity implements SheetsController.Host {
 
         // Interactive Approval / User Input card (ACP, Codex, Claude Code)
         if (hasPermCards) {
-            Models.PermissionRequestItem perm = payload.pendingPermissions.get(0);
+            Models.PermissionRequestItem perm = visiblePerms.get(0);
             String pSig = convId + ":" + perm.requestId + ":" + perm.kind + ":" + perm.title + ":"
-                + perm.options.size() + ":" + perm.questions.size() + ":" + payload.pendingPermissions.size();
+                + perm.options.size() + ":" + perm.questions.size() + ":" + visiblePerms.size();
             if (!pSig.equals(lastPermSig) || cachedPermView == null) {
                 if (cachedPermView != null && cachedPermView.getParent() == chatStreamCol) {
                     chatStreamCol.removeView(cachedPermView);
@@ -3976,6 +5878,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
                 cachedPermView = UiWidgets.buildPermissionCard(this, theme, perm,
                     (reqId, optId, cancelled, answers, cb) -> resolvePermissionCardAction(convId, reqId, optId, cancelled, answers, cb),
                     haptics);
+                FlipAnimator.tag(cachedPermView, "banner:perm");
                 overlayNewlyCreated = true;
             }
             if (cachedPermView != null && cachedPermView.getParent() != chatStreamCol) {
@@ -3994,10 +5897,13 @@ public class MainActivity extends Activity implements SheetsController.Host {
             Models.TimelineItem lastItem = payload.items.get(payload.items.size() - 1);
             boolean hasLiveCard = "assistant".equals(lastItem.kind) && lastItem.isLive
                 && ((lastItem.text != null && !lastItem.text.trim().isEmpty())
-                || (lastItem.activity != null && !lastItem.activity.steps.isEmpty()));
-            if (!hasLiveCard) {
+                || (lastItem.activity != null && (!lastItem.activity.steps.isEmpty() || !lastItem.activity.thoughts.isEmpty())));
+            if (!hasLiveCard || liveAgentCount > 0 || liveBgCount > 0) {
+                long sinceMs = payload.activeSinceMs > 0L ? payload.activeSinceMs : (conv != null ? conv.activeSinceMs : 0L);
                 liveWorkingStreamRow = UiWidgets.buildTurnLiveIndicator(this, theme,
-                    "Working", payload.latestFocus);
+                    "Working", payload.latestFocus, sinceMs, liveAgentCount, liveBgCount, newestBgLogMtimeMs,
+                    () -> sheets.showOverviewPanel(payload));
+                FlipAnimator.tag(liveWorkingStreamRow, "banner:live");
                 chatStreamCol.addView(liveWorkingStreamRow);
             }
         }
@@ -4014,6 +5920,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
                         sendDirectInCurrentChat(convId, "Retry the previous step.");
                     }
                 }, haptics);
+            FlipAnimator.tag(stoppedBannerView, "banner:stopped");
             chatStreamCol.addView(stoppedBannerView);
         } else {
             stoppedBannerView = null;
@@ -4023,7 +5930,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
         boolean questionCleared = (pendingQs == null || pendingQs.isEmpty())
             || answeredQuestionSigs.contains(nextQuestionSig);
         boolean isDesktopWait = isDesktopThread
-            && "waiting_input".equals(payload.derivedState) && !hasPermCards
+            && isWaitingDerivedState(payload.derivedState) && !hasPermCards
             && questionCleared && !convId.isEmpty();
         if (isDesktopWait) {
             final Models.ConversationItem convRef = conv;
@@ -4031,28 +5938,44 @@ public class MainActivity extends Activity implements SheetsController.Host {
             takeoverBannerView = UiWidgets.buildDesktopTakeoverBanner(
                 this, theme, payload.latestFocus, queuedAnswer,
                 () -> onTakeoverInAcpWithPrompt(convRef, queuedAnswer, null), haptics);
+            FlipAnimator.tag(takeoverBannerView, "banner:takeover");
             chatStreamCol.addView(takeoverBannerView);
         } else {
             takeoverBannerView = null;
         }
 
-        if (scrollOnInitial || wasNearBottom || overlayNewlyCreated) {
-            final boolean smooth = !scrollOnInitial;
-            chatScroll.post(() -> {
-                if (chatScroll == null) return;
-                if (smooth && chatStreamCol != null) {
-                    chatScroll.smoothScrollTo(0, Math.max(0, chatStreamCol.getBottom()));
-                } else {
-                    chatScroll.fullScroll(View.FOCUS_DOWN);
+        if (scrollOnInitial || (allowAutoScroll && (wasNearBottom || chatAutoFollowBottom || overlayNewlyCreated))) {
+            final boolean smooth = !scrollOnInitial && !isWorkingNow;
+            final View.OnLayoutChangeListener[] lcRef = new View.OnLayoutChangeListener[1];
+            lcRef[0] = (v, l, t, r, b, ol, ot, or, ob) -> {
+                v.removeOnLayoutChangeListener(lcRef[0]);
+                if (chatScroll != null) {
+                    scrollChatToBottom(smooth);
+                    refreshChatBlurs();
                 }
+            };
+            chatStreamCol.addOnLayoutChangeListener(lcRef[0]);
+            chatScroll.post(() -> {
+                if (chatStreamCol != null) chatStreamCol.removeOnLayoutChangeListener(lcRef[0]);
+                if (chatScroll == null) return;
+                scrollChatToBottom(smooth);
                 refreshChatBlurs();
             });
         } else {
             refreshChatBlurs();
         }
-        if (oldestUnmountedIdx >= 0 && chunkScheduledGen != openConvGen) {
-            chunkScheduledGen = openConvGen;
-            scheduleOlderTurnChunk(convId, openConvGen, 28L);
+        syncLocalOlderBanner(convId);
+        if (oldestUnmountedIdx >= 0 && chatScroll != null) {
+            final long myGenForFill = openConvGen;
+            chatScroll.post(() -> {
+                if (!destroyed && myGenForFill == openConvGen && convId.equals(openConvId)
+                        && oldestUnmountedIdx >= 0 && !hydratingLocalOlder && chatStreamCol != null && chatScroll != null) {
+                    // Only pre-hydrate if the initial 6 turns don't fill the screen yet
+                    if (chatStreamCol.getHeight() < chatScroll.getHeight() + dp(240)) {
+                        hydrateOlderTurnsBatch(convId, myGenForFill, 4, null);
+                    }
+                }
+            });
         }
     }
 
@@ -4115,10 +6038,21 @@ public class MainActivity extends Activity implements SheetsController.Host {
                 onOpenImageGallery(convId, gallery, index);
             }
             @Override public void onSubagentClick(String subagentConvId, String title) {
-                Models.SubagentItem sa = new Models.SubagentItem();
-                sa.id = subagentConvId;
-                sa.role = title;
-                onOpenSubagent(sa);
+                Models.SubagentItem sa = subagentMap.get(subagentConvId);
+                if (sa == null) {
+                    sa = new Models.SubagentItem();
+                    sa.id = subagentConvId;
+                    sa.role = title;
+                }
+                sheets.showSubagentSheet(sa);
+            }
+            @Override public void onInspectSubagent(Models.SubagentItem subagent) {
+                if (subagent != null) sheets.showSubagentSheet(subagent);
+            }
+            @Override public void onTaskLogClick(String taskId, String title) {
+                if (taskId != null && !taskId.isEmpty() && convId != null && !convId.isEmpty()) {
+                    sheets.showLiveLogDrawerSheet(convId, taskId, title);
+                }
             }
         };
         UiWidgets.ArtifactClickListener artListener = new UiWidgets.ArtifactClickListener() {
@@ -4167,8 +6101,8 @@ public class MainActivity extends Activity implements SheetsController.Host {
         Runnable toggleRefresh = () -> {
             FlipAnimator.morph(chatStreamCol, () -> {
                 lastRenderedSig = "";
-                if (activeTranscript != null) renderTranscriptUI(activeTranscript, false);
-            }, FlipAnimator.listConfig(8f, dens));
+                if (activeTranscript != null) renderTranscriptUI(activeTranscript, false, false);
+            }, FlipAnimator.listConfig(8f, dens).animateNew(false));
         };
         return new TurnRenderEnv(dens, convIdle, lastAssistantIdx, lastUserText, subagentMap,
             toolListener, stepActionListener, artListener, richCb, quoteListener, toggleRefresh);
@@ -4184,107 +6118,190 @@ public class MainActivity extends Activity implements SheetsController.Host {
                 break;
             }
         }
-        return computeTurnSignature(item, showProceedAny, item.isLive ? latestFocus : "", subagentMap);
+        return computeTurnSignature(item, isLastAssistant, showProceedAny, item.isLive ? latestFocus : "", subagentMap);
     }
 
-    private void scheduleOlderTurnChunk(final String convId, final long reqGen, long delayMs) {
-        main.postDelayed(() -> {
-            if (destroyed || reqGen != openConvGen || !convId.equals(openConvId)
-                    || activeTranscript == null || chatStreamCol == null || chatScroll == null
-                    || oldestUnmountedIdx < 0) {
-                if (reqGen == chunkScheduledGen) chunkScheduledGen = -1L;
-                return;
-            }
-            Models.TranscriptPayload p = activeTranscript;
-            TurnRenderEnv env = createTurnRenderEnv(convId, p.conversation, p);
-            if (oldestUnmountedIdx >= p.items.size()) {
-                oldestUnmountedIdx = p.items.size() - 1;
-            }
-            if (oldestUnmountedIdx < 0) {
-                chunkScheduledGen = -1L;
-                refreshChatBlurs();
-                return;
-            }
+    private void syncLocalOlderBanner(final String convId) {
+        if (chatStreamCol == null) return;
+        if (localOlderBannerView != null && localOlderBannerView.getParent() == chatStreamCol) {
+            chatStreamCol.removeView(localOlderBannerView);
+        }
+        if (oldestUnmountedIdx < 0) {
+            localOlderBannerView = null;
+            return;
+        }
+        int remaining = oldestUnmountedIdx + 1;
+        TextView tv = UiWidgets.text(this, remaining + (remaining == 1 ? " earlier turn" : " earlier turns") + " \u00b7 tap or scroll up", 12f, theme.MUTED, true);
+        tv.setGravity(Gravity.CENTER);
+        tv.setPadding(dp(14), dp(8), dp(14), dp(8));
+        tv.setBackground(Theme.hoverBorderedBg(theme.SURFACE, theme.SURFACE_HOVER, theme.BORDER_SUBTLE, Math.max(1, dp(1)), dp(99)));
+        tv.setClickable(true);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.CENTER_HORIZONTAL;
+        lp.topMargin = dp(4);
+        lp.bottomMargin = dp(10);
+        tv.setLayoutParams(lp);
+        final long myGen = openConvGen;
+        tv.setOnClickListener(v -> {
+            haptics.tick(v);
+            hydrateOlderTurnsBatch(convId, myGen, 6, null);
+        });
+        localOlderBannerView = tv;
+        int insertAt = (loadEarlierView != null && loadEarlierView.getParent() == chatStreamCol) ? 1 : 0;
+        chatStreamCol.addView(tv, insertAt);
+    }
 
-            final int prevScrollY = chatScroll.getScrollY();
-            final int prevColH = chatStreamCol.getHeight();
-            int built = 0;
-            while (oldestUnmountedIdx >= 0 && built < 2) {
-                int idx = oldestUnmountedIdx--;
-                if (idx >= renderedTurnViews.size() || renderedTurnViews.get(idx) != null) continue;
-                Models.TimelineItem item = p.items.get(idx);
-                String tSig = computeTurnItemSignature(item, idx == env.lastAssistantIdx, env.convIdle, p.latestFocus, env.subagentMap);
-                LinearLayout turnBox = buildTurnBox(
-                    convId, item, idx == env.lastAssistantIdx, env.convIdle,
-                    item.isLive ? p.latestFocus : "", env.dens,
-                    env.toolListener, env.stepActionListener, env.artListener, env.richCb, env.quoteListener, env.toggleRefresh, env.subagentMap);
-                renderedTurnViews.set(idx, turnBox);
-                renderedTurnSigs.set(idx, tSig);
-                chatStreamCol.addView(turnBox, 0);
-                built++;
-            }
+    private void hydrateOlderTurnsBatch(final String convId, final long reqGen, int maxCount, final Runnable onComplete) {
+        if (destroyed || reqGen != openConvGen || !convId.equals(openConvId)
+                || activeTranscript == null || chatStreamCol == null || chatScroll == null
+                || oldestUnmountedIdx < 0 || hydratingLocalOlder) {
+            if (onComplete != null) onComplete.run();
+            return;
+        }
+        hydratingLocalOlder = true;
+        Models.TranscriptPayload p = activeTranscript;
+        TurnRenderEnv env = createTurnRenderEnv(convId, p.conversation, p);
+        if (oldestUnmountedIdx >= p.items.size()) {
+            oldestUnmountedIdx = p.items.size() - 1;
+        }
+        if (oldestUnmountedIdx < 0) {
+            hydratingLocalOlder = false;
+            syncLocalOlderBanner(convId);
+            if (onComplete != null) onComplete.run();
+            return;
+        }
 
-            if (built > 0 && prevColH > 0) {
-                final ViewTreeObserver vto = chatScroll.getViewTreeObserver();
+        View anchorView = null;
+        for (int a = Math.max(0, oldestUnmountedIdx + 1); a < renderedTurnViews.size(); a++) {
+            View cand = renderedTurnViews.get(a);
+            if (cand != null && cand.getParent() == chatStreamCol) {
+                anchorView = cand;
+                break;
+            }
+        }
+        final View anchorRef = anchorView;
+        final int prevAnchorTop = anchorRef != null ? anchorRef.getTop() : 0;
+        final int prevScrollY = chatScroll.getScrollY();
+        final int prevColH = chatStreamCol.getHeight();
+        final boolean wasFollowingBottom = chatAutoFollowBottom && chatDistanceFromBottomPx() <= dp(60);
+
+        if (localOlderBannerView != null && localOlderBannerView.getParent() == chatStreamCol) {
+            chatStreamCol.removeView(localOlderBannerView);
+        }
+        int insertBase = (loadEarlierView != null && loadEarlierView.getParent() == chatStreamCol) ? 1 : 0;
+        int built = 0;
+        int limit = Math.max(1, maxCount);
+        while (oldestUnmountedIdx >= 0 && built < limit) {
+            int idx = oldestUnmountedIdx--;
+            if (idx >= renderedTurnViews.size() || renderedTurnViews.get(idx) != null) continue;
+            Models.TimelineItem item = p.items.get(idx);
+            String tSig = computeTurnItemSignature(item, idx == env.lastAssistantIdx, env.convIdle, p.latestFocus, env.subagentMap);
+            LinearLayout turnBox = buildTurnBox(
+                convId, item, idx == env.lastAssistantIdx, env.convIdle,
+                item.isLive ? p.latestFocus : "", env.dens,
+                env.toolListener, env.stepActionListener, env.artListener, env.richCb, env.quoteListener, env.toggleRefresh, env.subagentMap);
+            renderedTurnViews.set(idx, turnBox);
+            renderedTurnSigs.set(idx, tSig);
+            if (idx < renderedTurnKeys.size()) renderedTurnKeys.set(idx, item.kind + ":" + item.stepIndex);
+            chatStreamCol.addView(turnBox, insertBase);
+            built++;
+        }
+        syncLocalOlderBanner(convId);
+
+        if (built > 0) {
+            final ViewTreeObserver vto = chatScroll.getViewTreeObserver();
+            if (vto.isAlive()) {
                 vto.addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
                     @Override
                     public boolean onPreDraw() {
                         ViewTreeObserver curVto = chatScroll.getViewTreeObserver();
                         if (curVto.isAlive()) curVto.removeOnPreDrawListener(this);
-                        if (chatStreamCol != null) {
-                            int deltaH = chatStreamCol.getHeight() - prevColH;
-                            if (deltaH > 0) {
-                                chatScroll.setScrollY(prevScrollY + deltaH);
+                        boolean adjusted = false;
+                        if (chatScroll != null && chatStreamCol != null) {
+                            if (wasFollowingBottom || prevColH == 0) {
+                                scrollChatToBottom(false);
+                                adjusted = true;
+                            } else if (anchorRef != null && anchorRef.getParent() == chatStreamCol) {
+                                int delta = anchorRef.getTop() - prevAnchorTop;
+                                if (delta != 0) {
+                                    chatScroll.setScrollY(Math.max(0, prevScrollY + delta));
+                                    adjusted = true;
+                                }
+                            } else {
+                                int deltaH = chatStreamCol.getHeight() - prevColH;
+                                if (deltaH > 0) {
+                                    chatScroll.setScrollY(prevScrollY + deltaH);
+                                    adjusted = true;
+                                }
                             }
                         }
-                        return true;
+                        hydratingLocalOlder = false;
+                        refreshChatBlurs();
+                        if (onComplete != null) onComplete.run();
+                        return !adjusted;
                     }
                 });
+                return;
             }
-
-            if (oldestUnmountedIdx >= 0) {
-                scheduleOlderTurnChunk(convId, reqGen, 20L);
-            } else {
-                chunkScheduledGen = -1L;
-                refreshChatBlurs();
-            }
-        }, delayMs);
+        }
+        hydratingLocalOlder = false;
+        refreshChatBlurs();
+        if (onComplete != null) onComplete.run();
     }
 
-    private String computeTurnSignature(Models.TimelineItem item, boolean showProceed, String focusIfLive,
+    private String computeTurnSignature(Models.TimelineItem item, boolean isLastAssistant,
+                                        boolean showProceed, String focusIfLive,
                                         Map<String, Models.SubagentItem> subagentMap) {
         StringBuilder sb = new StringBuilder();
         sb.append(item.stepIndex).append('|').append(item.kind).append('|')
           .append(item.text != null ? item.text.length() + ":" + item.text.hashCode() : "0").append('|')
           .append(item.isLive).append('|').append(item.wasStopped).append('|')
+          .append(turnSelectMode).append(':').append(selectedTurnIndices.contains(item.stepIndex)).append('|')
           .append(item.media.size()).append(':').append(item.media.isEmpty() ? 0 : item.media.get(0).urlPath.hashCode()).append('|')
           .append(item.artifacts.size()).append('|')
           .append(item.filesChanged.size()).append('|').append(showProceed).append('|')
-          .append(focusIfLive).append('|').append(showThinking).append('|').append(showTools);
+          .append(focusIfLive).append('|').append(showThinking).append('|').append(showTools)
+          .append('|').append(fullProgressMode)
+          .append('|').append(item.turnInputTokens).append(':').append(item.turnOutputTokens)
+          .append(':').append(Math.round(item.turnEstCostUsd * 10000.0));
         if (item.activity != null) {
             int sCnt = item.activity.steps.size();
-            String lastStatus = sCnt > 0 ? item.activity.steps.get(sCnt - 1).status : "";
-            sb.append('|').append(item.activity.thoughts.size()).append('|').append(sCnt)
-              .append('|').append(lastStatus).append('|').append(item.activity.durationSec);
-            if (item.isLive) {
-                for (Models.ToolCallItem st : item.activity.steps) {
-                    if ("RUNNING".equalsIgnoreCase(st.status) || "DAEMON".equalsIgnoreCase(st.status)) {
-                        sb.append('|').append(st.output != null ? st.output.hashCode() : 0);
-                    }
-                    if (subagentMap != null && !st.subagentConvId.isEmpty()) {
-                        Models.SubagentItem sa = subagentMap.get(st.subagentConvId);
-                        if (sa != null) {
-                            sb.append('|').append(sa.derivedState).append(':').append(sa.focus).append(':').append(sa.stepCount);
-                        }
+            int tCnt = item.activity.thoughts.size();
+            int lastThHash = (tCnt > 0 && item.activity.thoughts.get(tCnt - 1) != null)
+                ? item.activity.thoughts.get(tCnt - 1).hashCode() : 0;
+            sb.append('|').append(tCnt).append(':').append(lastThHash).append('|').append(sCnt)
+              .append('|').append(item.activity.events.size())
+              .append('|').append(item.activity.durationSec);
+            for (Models.ToolCallItem st : item.activity.steps) {
+                sb.append('|').append(st.status).append(':').append(st.logMtimeMs)
+                  .append(':').append(st.exitCode != null ? st.exitCode : -999)
+                  .append(':').append(st.lastOutputLine != null ? st.lastOutputLine.hashCode() : 0)
+                  .append(':').append(st.output != null ? st.output.hashCode() : 0);
+                if (subagentMap != null && !st.subagentConvId.isEmpty()) {
+                    Models.SubagentItem sa = subagentMap.get(st.subagentConvId);
+                    if (sa != null) {
+                        sb.append('|').append(sa.derivedState).append(':').append(sa.focus)
+                          .append(':').append(sa.activeTool).append(':').append(sa.stepCount)
+                          .append(':').append(sa.recentSteps.size()).append(':').append(sa.replySnippet.hashCode());
                     }
                 }
             }
         }
-        sb.append('|').append(expandedActivitySteps.contains(item.stepIndex));
-        if (expandedActivitySteps.contains(item.stepIndex) || item.isLive) {
+        String liveCloseKey = "turn_live_closed:" + item.stepIndex;
+        boolean defaultOpen = fullProgressMode ? (item.isLive || isLastAssistant) : item.isLive;
+        boolean isExpanded = fullProgressMode
+            ? (defaultOpen ? !expandedActivitySteps.contains(item.stepIndex) : expandedActivitySteps.contains(item.stepIndex))
+            : (item.isLive ? !expandedInlineBlocks.contains(liveCloseKey) : expandedActivitySteps.contains(item.stepIndex));
+        sb.append('|').append(isLastAssistant).append('|').append(isExpanded);
+        if (isExpanded) {
             String prefix = item.stepIndex + ":";
             for (String ek : expandedExploreGroups) {
                 if (ek.startsWith(prefix)) sb.append(',').append(ek);
+            }
+            String inTok = ":" + item.stepIndex + ":";
+            for (String ik : expandedInlineBlocks) {
+                if (ik.contains(inTok) || ik.equals(liveCloseKey)) sb.append(';').append(ik);
             }
         }
         return sb.toString();
@@ -4300,6 +6317,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
                                       Runnable toggleRefresh,
                                       Map<String, Models.SubagentItem> subagentMap) {
         LinearLayout box = new LinearLayout(this);
+        FlipAnimator.tag(box, "turn:" + item.kind + ":" + item.stepIndex);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setLayoutParams(new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -4345,12 +6363,30 @@ public class MainActivity extends Activity implements SheetsController.Host {
             this, theme, api, convId, item, focus,
             showThinking, showTools,
             expandedActivitySteps, expandedExploreGroups,
-            toggleRefresh, toolListener, stepActionListener, haptics, subagentMap);
+            toggleRefresh, toolListener, stepActionListener, haptics, subagentMap,
+            fullProgressMode, expandedInlineBlocks, isLastAssistant);
         if (actView != null) {
             box.addView(actView);
         }
 
-        if (item.text != null && !item.text.isEmpty()) {
+        if (item.isLive && isLastAssistant) {
+            TextView streamTv = new TextView(this);
+            streamTv.setText(item.text != null ? item.text : "");
+            streamTv.setTextColor(theme.INK);
+            streamTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+            streamTv.setLineSpacing(0f, 1.42f);
+            streamTv.setTextIsSelectable(true);
+            streamTv.setPadding(0, dp(4), 0, dp(4));
+            streamTv.setVisibility((item.text == null || item.text.isEmpty()) ? View.GONE : View.VISIBLE);
+            box.addView(streamTv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            liveDeltaTextView = streamTv;
+            liveDeltaConvId = convId != null ? convId : "";
+            liveDeltaStepIndex = item.stepIndex;
+        } else if (item.text != null && !item.text.isEmpty()) {
+            if (isLastAssistant && convId != null && convId.equals(liveDeltaConvId)) {
+                clearLiveDeltaTarget();
+            }
             LinearLayout mdHost = new LinearLayout(this);
             mdHost.setOrientation(LinearLayout.VERTICAL);
             MarkdownRenderer.renderInto(this, mdHost, convId, api, item.text, theme, dens, haptics, richCb);
@@ -4358,13 +6394,6 @@ public class MainActivity extends Activity implements SheetsController.Host {
         }
 
         if (!item.media.isEmpty()) {
-            if (item.isLive) {
-                for (Models.MediaItem mi : item.media) {
-                    String mUrl = (mi.urlPath != null && !mi.urlPath.isEmpty())
-                        ? mi.urlPath : MarkdownRenderer.resolveImageUrl(convId, mi.path);
-                    api.invalidateBitmapUrl(mUrl);
-                }
-            }
             View turnMedia = UiWidgets.buildInlineMediaStrip(this, theme, api, convId,
                 item.media, 128, 90, stepActionListener, haptics);
             if (turnMedia != null) box.addView(turnMedia);
@@ -4382,7 +6411,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
         }
 
         if (!item.isLive && item.text != null && !item.text.isEmpty()) {
-            box.addView(UiWidgets.buildTurnFooter(this, theme, item.timestamp, item.text, quoteListener, haptics));
+            box.addView(UiWidgets.buildTurnFooter(this, theme, item.timestamp, item.text, item, quoteListener, haptics));
         }
         return box;
     }
@@ -4392,11 +6421,9 @@ public class MainActivity extends Activity implements SheetsController.Host {
             Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
             intent.putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to Antigravity");
-            if (intent.resolveActivity(getPackageManager()) != null) {
-                startActivityForResult(intent, REQ_VOICE);
-            } else {
-                toast("Voice dictation unavailable on this device");
-            }
+            startActivityForResult(intent, REQ_VOICE);
+        } catch (ActivityNotFoundException e) {
+            toast("Voice dictation unavailable on this device");
         } catch (Exception e) {
             toast("Voice dictation unavailable");
         }
@@ -4417,6 +6444,8 @@ public class MainActivity extends Activity implements SheetsController.Host {
             i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
             startActivityForResult(i, REQ_ATTACH_FILE);
         } catch (Exception e) {
+            pendingUploadConvId = null;
+            pendingUploadWorkspace = "";
             pendingUploadCallback = null;
             toast("Cannot open file picker");
         }
@@ -4429,53 +6458,61 @@ public class MainActivity extends Activity implements SheetsController.Host {
     private void handlePickedAttachmentUri(final Uri uri, final String targetConvOverride,
                                            final String workspaceOverride, final boolean intoComposer,
                                            final Runnable onDone) {
-        final String fileName = MainIoAndExport.queryUriDisplayName(getContentResolver(), uri);
-        final long knownSize = MainIoAndExport.queryUriSize(getContentResolver(), uri);
-        if (knownSize > MAX_UPLOAD_BYTES) {
-            toast(fileName + " exceeds 48 MB upload limit");
-            if (onDone != null) main.post(onDone);
-            return;
-        }
-        String detMime = getContentResolver().getType(uri);
-        final String mime = (detMime != null && !detMime.isEmpty()) ? detMime : "application/octet-stream";
+        final String curOpen = (openConvId != null && !openConvId.startsWith("_pending_")) ? openConvId : null;
         final String convForUpload = (targetConvOverride != null)
-            ? targetConvOverride
-            : ((inChatScreen && openConvId != null && !"new".equals(composerTarget)) ? openConvId : null);
+            ? (targetConvOverride.startsWith("_pending_") ? null : targetConvOverride)
+            : ((inChatScreen && curOpen != null && !"new".equals(composerTarget)) ? curOpen : null);
 
-        final Models.AttachmentDraft draft = new Models.AttachmentDraft();
-        draft.id = UUID.randomUUID().toString();
-        draft.name = fileName;
-        draft.mimeType = mime;
-        draft.sizeBytes = Math.max(0L, knownSize);
-        draft.localUri = uri.toString();
-        draft.status = "uploading";
-        draft.progressPct = 4;
+        netExec.execute(() -> {
+            final String fileName = MainIoAndExport.queryUriDisplayName(getContentResolver(), uri);
+            final long knownSize = MainIoAndExport.queryUriSize(getContentResolver(), uri);
+            String detMime = null;
+            try { detMime = getContentResolver().getType(uri); } catch (Exception ignored) {}
+            final String mime = (detMime != null && !detMime.isEmpty()) ? detMime : "application/octet-stream";
 
-        if (intoComposer) {
-            draftAttachments.add(draft);
-            if (!inChatScreen && homeScreen != null && homeInput != null) {
-                homeInput.requestFocus();
-            }
-            renderAttachmentStrip();
-        } else {
-            toast("Uploading " + fileName + "\u2026");
-        }
+            main.post(() -> {
+                if (destroyed) return;
+                if (knownSize > MAX_UPLOAD_BYTES) {
+                    toast(fileName + " exceeds 48 MB upload limit");
+                    if (onDone != null) onDone.run();
+                    return;
+                }
 
-        if (mime.startsWith("image/")) {
-            netExec.execute(() -> {
-                Bitmap thumb = MainIoAndExport.decodeLocalThumb(getContentResolver(), uri);
-                if (thumb != null) {
-                    main.post(() -> {
-                        if (!destroyed && draftAttachments.contains(draft)) {
-                            attachThumbs.put(draft.id, thumb);
-                            renderAttachmentStrip();
+                final Models.AttachmentDraft draft = new Models.AttachmentDraft();
+                draft.id = UUID.randomUUID().toString();
+                draft.name = fileName;
+                draft.mimeType = mime;
+                draft.sizeBytes = Math.max(0L, knownSize);
+                draft.localUri = uri.toString();
+                draft.status = "uploading";
+                draft.progressPct = 4;
+
+                if (intoComposer) {
+                    draftAttachments.add(draft);
+                    renderAttachmentStrip();
+                } else {
+                    toast("Uploading " + fileName + "\u2026");
+                }
+
+                if (mime.startsWith("image/")) {
+                    netExec.execute(() -> {
+                        Bitmap thumb = MainIoAndExport.decodeLocalThumb(getContentResolver(), uri);
+                        if (thumb != null) {
+                            main.post(() -> {
+                                if (!destroyed && !"cancelled".equals(draft.status) && draftAttachments.contains(draft)) {
+                                    attachThumbs.put(draft.id, thumb);
+                                    renderAttachmentStrip();
+                                } else {
+                                    thumb.recycle();
+                                }
+                            });
                         }
                     });
                 }
-            });
-        }
 
-        uploadDraftWorker(draft, uri, convForUpload, workspaceOverride, intoComposer, onDone);
+                uploadDraftWorker(draft, uri, convForUpload, workspaceOverride, intoComposer, onDone);
+            });
+        });
     }
 
     private void retryAttachmentDraft(final Models.AttachmentDraft draft) {
@@ -4484,15 +6521,16 @@ public class MainActivity extends Activity implements SheetsController.Host {
         draft.progressPct = 4;
         draft.error = "";
         renderAttachmentStrip();
-        final String convForUpload = (inChatScreen && openConvId != null && !"new".equals(composerTarget))
-            ? openConvId : null;
+        final String curOpen = (openConvId != null && !openConvId.startsWith("_pending_")) ? openConvId : null;
+        final String convForUpload = (inChatScreen && curOpen != null && !"new".equals(composerTarget))
+            ? curOpen : null;
         uploadDraftWorker(draft, Uri.parse(draft.localUri), convForUpload, "", true, null);
     }
 
     private void uploadDraftWorker(final Models.AttachmentDraft draft, final Uri uri, final String convForUpload,
                                    final String workspaceOverride, final boolean intoComposer, final Runnable onDone) {
-        final long knownSize = draft.sizeBytes > 0 ? draft.sizeBytes : MainIoAndExport.queryUriSize(getContentResolver(), uri);
         netExec.execute(() -> {
+            final long knownSize = draft.sizeBytes > 0 ? draft.sizeBytes : MainIoAndExport.queryUriSize(getContentResolver(), uri);
             try {
                 final Models.AttachmentDraft uploaded = api.uploadAttachmentStream(
                     convForUpload,
@@ -4504,14 +6542,14 @@ public class MainActivity extends Activity implements SheetsController.Host {
                     (sent, total) -> {
                         int pct = total > 0 ? (int) Math.min(99L, (sent * 100L) / total) : 50;
                         main.post(() -> {
-                            if (destroyed || !intoComposer) return;
+                            if (destroyed || !intoComposer || "cancelled".equals(draft.status)) return;
                             draft.progressPct = Math.max(5, pct);
                             updateDraftProgressVisuals(draft.id);
                         });
                     }
                 );
                 main.post(() -> {
-                    if (destroyed) return;
+                    if (destroyed || "cancelled".equals(draft.status)) return;
                     draft.name = uploaded.name;
                     draft.path = uploaded.path;
                     draft.mimeType = uploaded.mimeType;
@@ -4532,7 +6570,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
                 });
             } catch (Exception e) {
                 main.post(() -> {
-                    if (destroyed) return;
+                    if (destroyed || "cancelled".equals(draft.status)) return;
                     draft.status = "failed";
                     draft.error = e.getMessage() != null ? e.getMessage() : "Upload failed";
                     if (intoComposer) {
@@ -4563,8 +6601,10 @@ public class MainActivity extends Activity implements SheetsController.Host {
     private void maybeFlushPendingAutoSend() {
         if (pendingAutoSend != null && !hasUploadingAttachments()) {
             Runnable r = pendingAutoSend;
+            String expectedKey = pendingAutoSendConvKey;
             pendingAutoSend = null;
-            if (!hasFailedAttachments()) r.run();
+            pendingAutoSendConvKey = "";
+            if (!hasFailedAttachments() && currentDraftKey().equals(expectedKey)) r.run();
         }
     }
 
@@ -4651,11 +6691,12 @@ public class MainActivity extends Activity implements SheetsController.Host {
         stoppedBannerView = null;
         loadEarlierView = null;
         wasOpenConvRunning = true;
-        lastQueueDockSig = "";
+        lastBottomPeekSig = "";
         olderPrefixItems.clear();
         olderNextCursor = "";
         loadingOlderTurns = false;
         renderedTurnSigs.clear();
+        renderedTurnKeys.clear();
         renderedTurnViews.clear();
         oldestUnmountedIdx = -1;
         chunkScheduledGen = -1L;
@@ -4664,6 +6705,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
         opt.conversation = temp;
         opt.isWorking = true;
         opt.derivedState = "running";
+        opt.activeSinceMs = System.currentTimeMillis();
         opt.latestFocus = "Starting session\u2026";
         Models.TimelineItem uItem = new Models.TimelineItem();
         uItem.kind = "user";
@@ -4671,6 +6713,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
         uItem.text = promptText != null && !promptText.isEmpty() ? promptText : cleanTitle;
         uItem.timestamp = nowIso;
         opt.items.add(uItem);
+        lastServerTranscriptRef = null;
         activeTranscript = opt;
 
         if (!alreadyInChat) {
@@ -4678,7 +6721,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
         }
         syncComposerLabels();
         if (projectBarRow != null) projectBarRow.setVisibility(View.GONE);
-        if (checklistHost != null) checklistHost.setVisibility(View.GONE);
+        if (bottomPeekStrip != null) bottomPeekStrip.setVisibility(View.GONE);
         if (chatTitleTv != null) chatTitleTv.setText(temp.displayTitle());
         updateChatHeaderState(temp, opt);
         updateComposerTargetUi();
@@ -4706,14 +6749,22 @@ public class MainActivity extends Activity implements SheetsController.Host {
         upsertConversationTop(created);
         recentLocalConvs.put(created.id, created);
         recentLocalConvExpiry.put(created.id, System.currentTimeMillis() + 6500L);
-        if (activeTranscript != null && !activeTranscript.items.isEmpty()) {
-            optimisticTurnConvId = created.id;
-            optimisticTurnMinItems = activeTranscript.items.size();
-            optimisticTurnUntilMs = System.currentTimeMillis() + 6500L;
-        }
+
+        Models.TimelineItem optU = new Models.TimelineItem();
+        optU.kind = "user";
+        optU.stepIndex = 0;
+        optU.text = !temp.summary.isEmpty() ? temp.summary : temp.title;
+        optU.timestamp = !temp.createTime.isEmpty() ? temp.createTime : java.time.Instant.now().toString();
+        optimisticTurnConvId = created.id;
+        optimisticUserItem = optU;
+        optimisticPrevTotalSteps = 0;
+        optimisticPrevLastStepIndex = -1;
+        optimisticPrevItemCount = 0;
+        optimisticTurnUntilMs = System.currentTimeMillis() + 10_000L;
 
         if (inChatScreen && temp.id.equals(openConvId)) {
             openConvId = created.id;
+            BridgeMonitorService.foregroundConvId = created.id;
             manualModelConvId = "";
             if (activeTranscript != null) {
                 activeTranscript.conversation = created;
@@ -4729,82 +6780,6 @@ public class MainActivity extends Activity implements SheetsController.Host {
             main.postDelayed(pollRunnable, 750L);
         }
         fetchConversations(false);
-    }
-
-    private void submitHomeQuickComposer() {
-        if (sendingPrompt || homeInput == null) return;
-        String raw = homeInput.getText().toString().trim();
-        if (raw.isEmpty() && draftAttachments.isEmpty()) {
-            openNewChatCanvas();
-            return;
-        }
-        if (raw.equals("/btw") || raw.startsWith("/btw ")) {
-            String q = raw.length() > 4 ? raw.substring(4).trim() : "";
-            homeInput.setText("");
-            hideKeyboard(homeInput);
-            sheets.showBtwSheet(null, q);
-            return;
-        }
-        if (hasFailedAttachments()) {
-            haptics.dismiss(homeSendBtn);
-            toast("Tap failed upload to retry or remove it");
-            return;
-        }
-        if (hasUploadingAttachments()) {
-            pendingAutoSend = this::submitHomeQuickComposer;
-            toast("Waiting for upload to finish\u2026");
-            return;
-        }
-        final String displayRaw = raw.isEmpty() ? "Inspect attached file(s)." : raw;
-        final String prompt = MainIoAndExport.composeFinalPrompt(displayRaw, draftAttachments);
-        final List<Models.AttachmentDraft> atts = new ArrayList<>(draftAttachments);
-        final String prov = selectedProvider;
-        final String mdl = selectedModelId;
-        final String eff = selectedEffort;
-        final String appr = selectedApprovalMode;
-        final String ws = selectedWorkspace;
-        final String mode = ("gemini".equals(prov) && "acp".equals(chatEngine)) ? "acp" : "";
-        haptics.confirm(homeSendBtn);
-        hideKeyboard(homeInput);
-
-        homeInput.setText("");
-        draftAttachments.clear();
-        attachThumbs.clear();
-        renderAttachmentStrip();
-        sendingPrompt = true;
-        updateHomeSendVisual();
-        final Models.ConversationItem tempConv = beginOptimisticNewChat(displayRaw, prompt, prov, mdl, eff, appr, selectedProject);
-
-        netExec.execute(() -> {
-            try {
-                final Models.ConversationItem created = api.createConversation(
-                    "", selectedProject, ws, prov, mdl, eff, appr, prompt, atts, mode);
-                main.post(() -> {
-                    if (destroyed) return;
-                    sendingPrompt = false;
-                    updateHomeSendVisual();
-                    haptics.connected(rootFrame);
-                    finishOptimisticNewChat(tempConv, created);
-                });
-            } catch (Exception e) {
-                main.post(() -> handleHomeQuickSendFailure(tempConv, displayRaw, e));
-            }
-        });
-    }
-
-    private void handleHomeQuickSendFailure(Models.ConversationItem tempConv, String displayRaw, Exception e) {
-        sendingPrompt = false;
-        updateHomeSendVisual();
-        removeConversationById(tempConv.id);
-        renderHomeList();
-        if (inChatScreen && tempConv.id.equals(openConvId)) {
-            closeChatToHome();
-            if (homeInput != null && homeInput.getText().toString().isEmpty()) {
-                homeInput.setText(displayRaw);
-                homeInput.setSelection(displayRaw.length());
-            }
-        }
-        toast("Send failed: " + e.getMessage());
     }
 
     private void dismissComposerSlashInput(boolean removeDraft) {
@@ -4834,6 +6809,23 @@ public class MainActivity extends Activity implements SheetsController.Host {
         if (raw.equals("/files")) {
             dismissComposerSlashInput(false);
             sheets.showFilesBrowserSheet(openConvId != null ? openConvId : "_workspace");
+            return true;
+        }
+        if (raw.equals("/terminal") || raw.equals("/sh")) {
+            dismissComposerSlashInput(true);
+            Models.ConversationItem c = getOpenConversationItem();
+            String cwd = (c != null && c.cwd != null && !c.cwd.isEmpty()) ? c.cwd : selectedWorkspace;
+            sheets.showTerminalSheet(cwd);
+            return true;
+        }
+        if (raw.equals("/preview") || raw.equals("/localhost")) {
+            dismissComposerSlashInput(true);
+            sheets.showDevPreviewSheet(0);
+            return true;
+        }
+        if (raw.equals("/macros")) {
+            dismissComposerSlashInput(true);
+            sheets.showPromptMacrosSheet(currentWorkspaceShortLabel(), this::onInsertMacroText);
             return true;
         }
         if (raw.equals("/model")) {
@@ -4889,54 +6881,155 @@ public class MainActivity extends Activity implements SheetsController.Host {
         return false;
     }
 
+    private Models.TranscriptPayload shallowCopyTranscript(Models.TranscriptPayload src) {
+        Models.TranscriptPayload copy = new Models.TranscriptPayload();
+        if (src == null) return copy;
+        copy.conversation = src.conversation != null ? src.conversation.copy() : null;
+        copy.latestFocus = src.latestFocus;
+        copy.totalSteps = src.totalSteps;
+        copy.nextCursor = src.nextCursor;
+        copy.hasMoreOlder = src.hasMoreOlder;
+        copy.isWorking = src.isWorking;
+        copy.activeSinceMs = src.activeSinceMs;
+        copy.derivedState = src.derivedState;
+        copy.statusLabel = src.statusLabel;
+        copy.statusDetail = src.statusDetail;
+        copy.context = src.context;
+        if (src.queue != null) {
+            copy.queue = new Models.QueueState();
+            copy.queue.paused = src.queue.paused;
+            copy.queue.items.addAll(src.queue.items);
+        } else {
+            copy.queue = null;
+        }
+        copy.activeSteps.addAll(src.activeSteps);
+        copy.filesChanged.addAll(src.filesChanged);
+        copy.artifacts.addAll(src.artifacts);
+        copy.media.addAll(src.media);
+        copy.links.addAll(src.links);
+        copy.subagents.addAll(src.subagents);
+        copy.backgroundTasks.addAll(src.backgroundTasks);
+        copy.pendingPermissions.addAll(src.pendingPermissions);
+        copy.items.addAll(src.items);
+        return copy;
+    }
+
+    private boolean serverPayloadHasOptimisticTurn(Models.TranscriptPayload serverPayload, Models.TimelineItem optItem) {
+        if (serverPayload == null || optItem == null) return false;
+        if (serverPayload.totalSteps > optimisticPrevTotalSteps) return true;
+        if (!serverPayload.items.isEmpty()) {
+            Models.TimelineItem last = serverPayload.items.get(serverPayload.items.size() - 1);
+            if (last.stepIndex > optimisticPrevLastStepIndex && optimisticPrevLastStepIndex >= 0) return true;
+            String needle = optItem.text != null ? optItem.text.trim() : "";
+            if (!needle.isEmpty()) {
+                int startIdx = Math.max(0, optimisticPrevItemCount);
+                for (int i = serverPayload.items.size() - 1; i >= startIdx; i--) {
+                    Models.TimelineItem ti = serverPayload.items.get(i);
+                    if ("user".equals(ti.kind) && ti.text != null && ti.text.trim().equals(needle)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private Models.TranscriptPayload buildDisplayPayload(Models.TranscriptPayload serverPayload) {
+        Models.TranscriptPayload out = shallowCopyTranscript(serverPayload);
+        if (!olderPrefixItems.isEmpty()) {
+            Set<String> seenKeys = new HashSet<>();
+            List<Models.TimelineItem> combined = new ArrayList<>(olderPrefixItems.size() + out.items.size());
+            for (Models.TimelineItem ti : olderPrefixItems) {
+                String k = ti.kind + ":" + ti.stepIndex;
+                if (seenKeys.add(k)) combined.add(ti);
+            }
+            for (Models.TimelineItem ti : out.items) {
+                String k = ti.kind + ":" + ti.stepIndex;
+                if (seenKeys.add(k)) combined.add(ti);
+            }
+            out.items.clear();
+            out.items.addAll(combined);
+            if (!olderNextCursor.isEmpty()) {
+                out.nextCursor = olderNextCursor;
+                out.hasMoreOlder = true;
+            } else if (olderPagesExhausted) {
+                out.nextCursor = "";
+                out.hasMoreOlder = false;
+            }
+        }
+        String convId = (out.conversation != null && !out.conversation.id.isEmpty()) ? out.conversation.id : openConvId;
+        if (convId != null && convId.equals(optimisticTurnConvId) && optimisticUserItem != null) {
+            boolean stillSending = sendingConvIds.contains(convId);
+            if (serverPayloadHasOptimisticTurn(serverPayload, optimisticUserItem)
+                    || (!stillSending && System.currentTimeMillis() >= optimisticTurnUntilMs)) {
+                optimisticTurnConvId = "";
+                optimisticUserItem = null;
+            } else {
+                out.items.add(optimisticUserItem);
+                out.isWorking = true;
+                out.derivedState = "running";
+                if (out.activeSinceMs <= 0L) out.activeSinceMs = System.currentTimeMillis();
+                if (out.latestFocus == null || out.latestFocus.isEmpty()) out.latestFocus = "Sending\u2026";
+                if (out.conversation != null) {
+                    out.conversation.runState = "RUN_STATE_RUNNING";
+                    out.conversation.derivedState = "running";
+                    out.conversation.isWorking = true;
+                    out.conversation.activeSinceMs = out.activeSinceMs;
+                }
+            }
+        }
+        return out;
+    }
+
     private Models.TimelineItem createOptimisticUserTurn(String currentConv, String prompt) {
-        if (activeTranscript == null) {
-            activeTranscript = new Models.TranscriptPayload();
+        Models.TranscriptPayload base = lastServerTranscriptRef != null ? lastServerTranscriptRef : activeTranscript;
+        if (base == null) {
+            base = new Models.TranscriptPayload();
             for (Models.ConversationItem c : conversations) {
                 if (currentConv.equals(c.id)) {
-                    activeTranscript.conversation = c;
+                    base.conversation = c.copy();
                     break;
                 }
             }
         }
-        Models.TimelineItem optimisticUserItem = new Models.TimelineItem();
-        optimisticUserItem.kind = "user";
-        optimisticUserItem.stepIndex = activeTranscript.items.size() + 1;
-        optimisticUserItem.text = prompt;
-        optimisticUserItem.timestamp = java.time.Instant.now().toString();
-        activeTranscript.items.add(optimisticUserItem);
-        activeTranscript.isWorking = true;
-        activeTranscript.derivedState = "running";
-        activeTranscript.latestFocus = "Sending\u2026";
-        if (activeTranscript.conversation != null) {
-            activeTranscript.conversation.runState = "RUN_STATE_RUNNING";
-            activeTranscript.conversation.derivedState = "running";
-            activeTranscript.conversation.isWorking = true;
-            activeTranscript.conversation.updateTime = optimisticUserItem.timestamp;
-        }
+        optimisticPrevTotalSteps = base.totalSteps;
+        optimisticPrevLastStepIndex = !base.items.isEmpty() ? base.items.get(base.items.size() - 1).stepIndex : -1;
+        optimisticPrevItemCount = base.items.size();
+        Models.TimelineItem optItem = new Models.TimelineItem();
+        optItem.kind = "user";
+        optItem.stepIndex = Math.max(base.items.size() + 1, optimisticPrevLastStepIndex + 1);
+        optItem.text = prompt;
+        optItem.timestamp = java.time.Instant.now().toString();
+        optimisticTurnConvId = currentConv;
+        optimisticUserItem = optItem;
+        optimisticTurnUntilMs = System.currentTimeMillis() + 10_000L;
+
         for (Models.ConversationItem hc : conversations) {
             if (currentConv.equals(hc.id)) {
                 hc.runState = "RUN_STATE_RUNNING";
                 hc.derivedState = "running";
                 hc.isWorking = true;
-                hc.updateTime = optimisticUserItem.timestamp;
+                hc.activeSinceMs = System.currentTimeMillis();
+                hc.updateTime = optItem.timestamp;
                 break;
             }
         }
         renderHomeList();
+        activeTranscript = buildDisplayPayload(base);
         lastRenderedSig = "";
-        optimisticTurnConvId = currentConv;
-        optimisticTurnMinItems = activeTranscript.items.size();
-        optimisticTurnUntilMs = System.currentTimeMillis() + 6500L;
         renderTranscriptUI(activeTranscript, true);
-        return optimisticUserItem;
+        return optItem;
     }
 
     private void handleComposerSendFailure(Exception e, String currentConv, String prompt,
                                          String mdl, String eff, String appr, List<Models.AttachmentDraft> atts,
                                          Models.ConversationItem tempConvRef, Models.TimelineItem optItemRef,
-                                         String restoreRawText) {
-        sendingPrompt = false;
+                                         String restoreRawText, String sendMode, Models.QueuedMessage optQueuedRef,
+                                         String composerMode, boolean wasQueueSend) {
+        if (destroyed) return;
+        sendingConvIds.remove(currentConv != null ? currentConv : "__new__");
+        sendingConvIds.remove("__new__");
+        if (tempConvRef != null) sendingConvIds.remove(tempConvRef.id);
         updateComposerSendVisual();
         String errMsg = e.getMessage() != null ? e.getMessage() : "Network error";
         String errLow = errMsg.toLowerCase(Locale.US);
@@ -4946,40 +7039,101 @@ public class MainActivity extends Activity implements SheetsController.Host {
             || errLow.contains("connect") || errLow.contains("refused")
             || errLow.contains("timeout") || errLow.contains("timed out")
             || errLow.contains("socket"));
+        if (optItemRef != null && optItemRef == optimisticUserItem) {
+            optimisticTurnConvId = "";
+            optimisticUserItem = null;
+        }
+        if (optQueuedRef != null && activeTranscript != null && activeTranscript.queue != null
+                && currentConv != null && currentConv.equals(openConvId)) {
+            activeTranscript.queue.items.remove(optQueuedRef);
+            if (activeTranscript.conversation != null) {
+                activeTranscript.conversation.queuedCount = activeTranscript.queue.items.size();
+            }
+            lastBottomPeekSig = "";
+            renderBottomLiveAndQueue(activeTranscript.conversation, activeTranscript);
+        }
         if (tempConvRef != null) {
             removeConversationById(tempConvRef.id);
             renderHomeList();
             if (inChatScreen && tempConvRef.id.equals(openConvId)) {
                 openConvId = null;
+                BridgeMonitorService.foregroundConvId = "";
+                activeTranscript = null;
+                lastServerTranscriptRef = null;
+                renderedTurnViews.clear();
+                renderedTurnSigs.clear();
+                renderedTurnKeys.clear();
+                oldestUnmountedIdx = -1;
+                chunkScheduledGen = -1L;
                 lastRenderedSig = "";
+                lastHeaderSig = "";
+                lastBottomPeekSig = "";
+                wasOpenConvRunning = false;
+                chatDotShouldPulse = false;
+                if (projectBarRow != null) projectBarRow.setVisibility(View.VISIBLE);
+                if (chatTitleTv != null) chatTitleTv.setText("New Conversation");
+                if (chatSubtitleTv != null) chatSubtitleTv.setVisibility(View.GONE);
+                if (chatStatusDot != null) chatStatusDot.setVisibility(View.GONE);
+                if (bottomPeekStrip != null) bottomPeekStrip.setVisibility(View.GONE);
+                refreshChatContextBar(0.0, false);
+                updateComposerTargetUi();
                 renderEmptyChatCanvas();
             }
-        } else if (optItemRef != null && activeTranscript != null && currentConv != null && currentConv.equals(openConvId)) {
-            activeTranscript.items.remove(optItemRef);
+        } else if (optItemRef != null && currentConv != null && currentConv.equals(openConvId)) {
+            if (lastServerTranscriptRef != null) {
+                activeTranscript = buildDisplayPayload(lastServerTranscriptRef);
+            } else if (activeTranscript != null) {
+                activeTranscript.items.remove(optItemRef);
+            }
             lastRenderedSig = "";
-            renderTranscriptUI(activeTranscript, false);
+            if (activeTranscript != null) renderTranscriptUI(activeTranscript, false, false);
         }
+        boolean canOfflineReplay = "reply".equals(composerMode) && !wasQueueSend
+            && currentConv != null && !currentConv.isEmpty() && atts.isEmpty();
         if (ambiguousDelivery && currentConv != null && !currentConv.isEmpty()) {
-            toast("Connection dropped after send — refreshing chat");
-            if (currentConv.equals(openConvId)) fetchTranscript(currentConv, true);
+            toast("Connection dropped after send \u2014 refreshing chat");
+            if (currentConv.equals(openConvId)) fetchTranscript(currentConv, false);
             fetchConversations(false);
-        } else if (transientNet && currentConv != null && !currentConv.isEmpty() && atts.isEmpty()) {
-            pendingOfflineDrafts.add(new String[]{currentConv, prompt, mdl, eff, appr});
-            if (chatInput != null) chatInput.setText("");
-            draftTexts.remove(currentDraftKey());
+        } else if (transientNet && canOfflineReplay) {
+            pendingOfflineDrafts.add(new String[]{currentConv, prompt, mdl, eff, appr, sendMode != null ? sendMode : "send"});
+            if (inChatScreen && currentConv.equals(openConvId)) {
+                if (chatInput != null) chatInput.setText("");
+                draftTexts.remove(currentDraftKey());
+            } else {
+                draftTexts.remove(currentConv);
+            }
             updateOfflineReplayBanner();
-            toast("Bridge offline — saved draft to replay on reconnect");
+            toast("Bridge offline \u2014 saved draft to replay on reconnect");
         } else {
-            if (chatInput != null && chatInput.getText().toString().isEmpty() && !restoreRawText.isEmpty()) {
-                chatInput.setText(restoreRawText);
-                chatInput.setSelection(restoreRawText.length());
+            String targetKey = (tempConvRef != null) ? "__new__" : (currentConv != null ? currentConv : "__new__");
+            boolean viewingSameTarget = inChatScreen && targetKey.equals(currentDraftKey());
+            if (viewingSameTarget) {
+                if (chatInput != null && chatInput.getText().toString().isEmpty() && !restoreRawText.isEmpty()) {
+                    chatInput.setText(restoreRawText);
+                    chatInput.setSelection(restoreRawText.length());
+                }
+                if (atts != null && !atts.isEmpty() && draftAttachments.isEmpty()) {
+                    draftAttachments.addAll(atts);
+                    renderAttachmentStrip();
+                }
+            } else {
+                if (!restoreRawText.isEmpty() && !draftTexts.containsKey(targetKey)) {
+                    draftTexts.put(targetKey, restoreRawText);
+                }
+                if (atts != null && !atts.isEmpty() && !draftAttachmentsByConv.containsKey(targetKey)) {
+                    draftAttachmentsByConv.put(targetKey, new ArrayList<>(atts));
+                }
             }
             toast("Send failed: " + errMsg);
         }
     }
 
     private void submitComposer() {
-        if (sendingPrompt || chatInput == null) return;
+        if (isSendingForCurrentChat() || chatInput == null) return;
+        if (openConvId != null && openConvId.startsWith("_pending_")) {
+            toast("Starting session\u2026");
+            return;
+        }
         String raw = chatInput.getText().toString().trim();
         if (raw.isEmpty() && draftAttachments.isEmpty()) return;
         if (tryHandleComposerSlashCommand(raw)) return;
@@ -5004,6 +7158,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
         }
         if (hasUploadingAttachments()) {
             pendingAutoSend = this::submitComposer;
+            pendingAutoSendConvKey = currentDraftKey();
             toast("Waiting for upload to finish\u2026");
             return;
         }
@@ -5012,7 +7167,8 @@ public class MainActivity extends Activity implements SheetsController.Host {
         haptics.confirm(composerSendBtn);
         hideKeyboard(chatInput);
         if (autocompleteBox != null) autocompleteBox.setVisibility(View.GONE);
-        sendingPrompt = true;
+        final String sendKey = openConvId != null ? openConvId : "__new__";
+        sendingConvIds.add(sendKey);
         updateComposerSendVisual();
 
         final String currentConv = openConvId;
@@ -5024,7 +7180,10 @@ public class MainActivity extends Activity implements SheetsController.Host {
         final String eff = selectedEffort;
         final String appr = selectedApprovalMode;
         final String engineMode = ("gemini".equals(prov) && "acp".equals(chatEngine)) ? "acp" : "";
-        final boolean convBusy = currentConv != null && activeTranscript != null
+        final String curDs = activeTranscript != null ? activeTranscript.derivedState : "";
+        final boolean waitingNow = isWaitingDerivedState(curDs)
+            || (activeTranscript != null && activeTranscript.conversation != null && activeTranscript.conversation.isWaiting());
+        final boolean convBusy = currentConv != null && activeTranscript != null && !waitingNow
             && ((activeTranscript.conversation != null && activeTranscript.conversation.isRunning())
                 || (activeTranscript.queue != null && !activeTranscript.queue.items.isEmpty() && activeTranscript.queue.paused));
         final boolean shouldQueue = (currentConv != null && "reply".equals(mode) && !explicitSteer && (explicitQueue || convBusy));
@@ -5033,22 +7192,45 @@ public class MainActivity extends Activity implements SheetsController.Host {
         final boolean isNewOrFollowup = ("new".equals(mode) || ("followup".equals(mode) && currentConv != null)) && !shouldQueue;
         final String displayRaw = cleanRaw.isEmpty() ? "Inspect attached file(s)." : cleanRaw;
         draftTexts.remove(currentDraftKey());
+        draftAttachmentsByConv.remove(currentDraftKey());
         if (chatInput != null) chatInput.setText("");
+        for (Models.AttachmentDraft d : atts) {
+            if (!d.id.isEmpty()) attachThumbs.remove(d.id);
+        }
         draftAttachments.clear();
-        attachThumbs.clear();
         renderAttachmentStrip();
 
         Models.ConversationItem tempConv = null;
-        Models.TimelineItem optimisticUserItem = null;
+        Models.TimelineItem optItem = null;
+        Models.QueuedMessage optQueued = null;
         if (isNewOrFollowup) {
             tempConv = beginOptimisticNewChat(displayRaw, prompt, prov, mdl, eff, appr, proj);
+            if (tempConv != null) {
+                sendingConvIds.remove(sendKey);
+                sendingConvIds.add(tempConv.id);
+                updateComposerSendVisual();
+            }
+        } else if (shouldQueue && currentConv != null && activeTranscript != null) {
+            if (activeTranscript.queue == null) activeTranscript.queue = new Models.QueueState();
+            optQueued = new Models.QueuedMessage();
+            optQueued.id = "_opt_q_" + System.currentTimeMillis();
+            optQueued.text = displayRaw;
+            optQueued.mode = "send";
+            activeTranscript.queue.items.add(optQueued);
+            if (activeTranscript.conversation != null) {
+                activeTranscript.conversation.queuedCount = activeTranscript.queue.items.size();
+            }
+            lastBottomPeekSig = "";
+            renderBottomLiveAndQueue(activeTranscript.conversation, activeTranscript);
         } else if (!shouldQueue && currentConv != null) {
-            optimisticUserItem = createOptimisticUserTurn(currentConv, prompt);
+            optItem = createOptimisticUserTurn(currentConv, prompt);
         }
 
         final Models.ConversationItem tempConvRef = tempConv;
-        final Models.TimelineItem optItemRef = optimisticUserItem;
+        final Models.TimelineItem optItemRef = optItem;
+        final Models.QueuedMessage optQueuedRef = optQueued;
         final String restoreRawText = cleanRaw;
+        final String sendMode = isLiveCodexSteer ? "steer" : "send";
 
         netExec.execute(() -> {
             try {
@@ -5061,19 +7243,20 @@ public class MainActivity extends Activity implements SheetsController.Host {
                 } else if ("followup".equals(mode) && currentConv != null) {
                     opened = api.sendFollowup(currentConv, prompt, mdl, eff, appr, atts);
                 } else if (currentConv != null) {
-                    api.sendMessageInChat(currentConv, prompt, mdl, eff, appr, atts, isLiveCodexSteer ? "steer" : "send");
+                    api.sendMessageInChat(currentConv, prompt, mdl, eff, appr, atts, sendMode);
                 }
                 final Models.ConversationItem resConv = opened;
                 final Models.QueueState resQueue = updatedQueue;
                 main.post(() -> {
                     if (destroyed) return;
-                    sendingPrompt = false;
+                    sendingConvIds.remove(sendKey);
+                    if (tempConvRef != null) sendingConvIds.remove(tempConvRef.id);
                     updateComposerSendVisual();
                     haptics.connected(rootFrame);
                     if (resQueue != null && activeTranscript != null && currentConv.equals(openConvId)) {
                         activeTranscript.queue = resQueue;
                         if (activeTranscript.conversation != null) activeTranscript.conversation.queuedCount = resQueue.items.size();
-                        lastQueueDockSig = "";
+                        lastBottomPeekSig = "";
                         renderBottomLiveAndQueue(activeTranscript.conversation, activeTranscript);
                         toast("Queued (#" + resQueue.items.size() + ")");
                     }
@@ -5092,7 +7275,8 @@ public class MainActivity extends Activity implements SheetsController.Host {
                 });
             } catch (Exception e) {
                 main.post(() -> handleComposerSendFailure(
-                    e, currentConv, prompt, mdl, eff, appr, atts, tempConvRef, optItemRef, restoreRawText));
+                    e, currentConv, prompt, mdl, eff, appr, atts, tempConvRef, optItemRef,
+                    restoreRawText, sendMode, optQueuedRef, mode, shouldQueue));
             }
         });
     }
@@ -5109,7 +7293,10 @@ public class MainActivity extends Activity implements SheetsController.Host {
         netExec.execute(() -> {
             try {
                 final Models.PermissionResult res = api.resolvePermission(
-                    convId, reqId, "accept", false, answersMap, true, formattedAnswer);
+                    convId, reqId, "accept", false, answersMap, false, formattedAnswer);
+                if (res == null || !res.ok || !res.resolvedPopup || res.queuedMessage) {
+                    throw new IllegalStateException("The answer was not confirmed. Check the chat before retrying.");
+                }
                 main.post(() -> {
                     if (destroyed) return;
                     if (qSig != null && !qSig.isEmpty()) answeredQuestionSigs.add(qSig);
@@ -5122,10 +7309,6 @@ public class MainActivity extends Activity implements SheetsController.Host {
                         toast(res.notice);
                     }
                     if (convId.equals(openConvId)) {
-                        lastRenderedSig = "";
-                        if (activeTranscript != null) {
-                            renderTranscriptUI(activeTranscript, false);
-                        }
                         fetchTranscript(convId, true);
                         fetchConversations(false);
                         main.removeCallbacks(pollRunnable);
@@ -5155,12 +7338,24 @@ public class MainActivity extends Activity implements SheetsController.Host {
                 final Models.PermissionResult res = api.resolvePermission(convId, reqId, optId, cancelled, answers);
                 main.post(() -> {
                     if (destroyed) return;
+                    if (reqId != null && !reqId.isEmpty()) resolvedPermIds.add(reqId);
                     haptics.connected(rootFrame);
                     if (callback != null) callback.onComplete(true, res != null ? res.notice : "");
                     if (res != null && res.notice != null && !res.notice.isEmpty()) {
                         toast(res.notice);
                     }
                     if (convId.equals(openConvId)) {
+                        if (activeTranscript != null) {
+                            activeTranscript.pendingPermissions.removeIf(p -> reqId != null && reqId.equals(p.requestId));
+                            if (activeTranscript.pendingPermissions.isEmpty() && !cancelled) {
+                                activeTranscript.derivedState = "running";
+                                activeTranscript.isWorking = true;
+                                activeTranscript.latestFocus = "Resuming\u2026";
+                                if (activeTranscript.activeSinceMs <= 0L) activeTranscript.activeSinceMs = System.currentTimeMillis();
+                            }
+                            lastRenderedSig = "";
+                            renderTranscriptUI(activeTranscript, false);
+                        }
                         fetchTranscript(convId, false);
                         fetchConversations(false);
                         main.removeCallbacks(pollRunnable);
@@ -5179,27 +7374,55 @@ public class MainActivity extends Activity implements SheetsController.Host {
     }
 
     private void sendDirectInCurrentChat(final String convId, final String rawPrompt) {
-        if (convId == null || convId.isEmpty() || sendingPrompt) return;
+        if (convId == null || convId.isEmpty()) return;
+        if (sendingConvIds.contains(convId)) {
+            toast("Still sending previous message\u2026");
+            return;
+        }
         final String prompt = rawPrompt != null ? rawPrompt.trim() : "";
         if (prompt.isEmpty()) return;
-        sendingPrompt = true;
+        sendingConvIds.add(convId);
         updateComposerSendVisual();
-        toast("Sending to agent\u2026");
+        final Models.TimelineItem optRef = convId.equals(openConvId) ? createOptimisticUserTurn(convId, prompt) : null;
+        final String mdl = selectedModelId;
+        final String eff = selectedEffort;
+        final String appr = selectedApprovalMode;
 
         netExec.execute(() -> {
             try {
-                api.sendMessageInChat(convId, prompt, null);
+                api.sendMessageInChat(convId, prompt, mdl, eff, appr, null, "send");
                 main.post(() -> {
                     if (destroyed) return;
-                    sendingPrompt = false;
+                    sendingConvIds.remove(convId);
                     updateComposerSendVisual();
                     haptics.connected(rootFrame);
-                    if (convId.equals(openConvId)) fetchTranscript(convId, true);
+                    fetchConversations(false);
+                    if (convId.equals(openConvId)) {
+                        fetchTranscript(convId, true);
+                        main.removeCallbacks(pollRunnable);
+                        main.postDelayed(pollRunnable, 700L);
+                    }
                 });
             } catch (Exception e) {
                 main.post(() -> {
-                    sendingPrompt = false;
+                    if (destroyed) return;
+                    sendingConvIds.remove(convId);
                     updateComposerSendVisual();
+                    if (optRef != null && optRef == optimisticUserItem) {
+                        optimisticTurnConvId = "";
+                        optimisticUserItem = null;
+                        if (convId.equals(openConvId)) {
+                            if (lastServerTranscriptRef != null) {
+                                activeTranscript = buildDisplayPayload(lastServerTranscriptRef);
+                                lastRenderedSig = "";
+                                renderTranscriptUI(activeTranscript, false, false);
+                            } else if (activeTranscript != null) {
+                                activeTranscript.items.remove(optRef);
+                                lastRenderedSig = "";
+                                renderTranscriptUI(activeTranscript, false, false);
+                            }
+                        }
+                    }
                     toast("Send failed: " + e.getMessage());
                 });
             }
@@ -5207,22 +7430,35 @@ public class MainActivity extends Activity implements SheetsController.Host {
     }
 
     private void triggerStopTurn() {
-        final String convId = openConvId;
-        if (convId == null || convId.isEmpty() || stoppingTurn) return;
-        stoppingTurn = true;
-        if (chatStopBtn != null) chatStopBtn.setVisibility(View.GONE);
+        stopSpecificConversation(openConvId);
+    }
+
+    private void stopSpecificConversation(final String convId) {
+        if (convId == null || convId.isEmpty() || convId.startsWith("_pending_") || stoppingConvIds.contains(convId)) return;
+        stoppingConvIds.add(convId);
+        if (convId.equals(openConvId)) updateComposerSendVisual();
+        else renderHomeList(false);
         toast("Sending stop signal\u2026");
         netExec.execute(() -> {
             try {
                 api.stopConversation(convId);
                 main.post(() -> {
-                    stoppingTurn = false;
+                    if (destroyed) return;
+                    stoppingConvIds.remove(convId);
+                    if (convId.equals(openConvId)) {
+                        updateComposerSendVisual();
+                        fetchTranscript(convId, false);
+                    } else {
+                        fetchConversations(false);
+                    }
                     toast("Stop requested");
-                    if (convId.equals(openConvId)) fetchTranscript(convId, false);
                 });
             } catch (Exception e) {
                 main.post(() -> {
-                    stoppingTurn = false;
+                    if (destroyed) return;
+                    stoppingConvIds.remove(convId);
+                    if (convId.equals(openConvId)) updateComposerSendVisual();
+                    else renderHomeList(false);
                     toast("Stop signal failed: " + e.getMessage());
                 });
             }
@@ -5255,11 +7491,12 @@ public class MainActivity extends Activity implements SheetsController.Host {
                         }
                     }
                     for (String prevRunId : prevRunningIds) {
+                        if (api.isActiveFeedPartial()) continue;
                         if (!nowRunningIds.contains(prevRunId) && (!inChatScreen || !prevRunId.equals(openConvId))) {
                             unreadFinishedIds.add(prevRunId);
                         }
                     }
-                    prevRunningIds.clear();
+                    if (!api.isActiveFeedPartial()) prevRunningIds.clear();
                     prevRunningIds.addAll(nowRunningIds);
                     flushPendingOfflineDrafts();
 
@@ -5268,8 +7505,9 @@ public class MainActivity extends Activity implements SheetsController.Host {
                     for (Models.ConversationItem c : active) {
                         if (c.id != null) activeIds.add(c.id);
                     }
+                    List<Models.ConversationItem> pendingLocal = conversationsCopyPendingOnly();
                     conversations.clear();
-                    for (Models.ConversationItem c : conversationsCopyPendingOnly()) {
+                    for (Models.ConversationItem c : pendingLocal) {
                         conversations.add(c);
                     }
                     java.util.Iterator<Map.Entry<String, Long>> it = recentLocalConvExpiry.entrySet().iterator();
@@ -5286,8 +7524,9 @@ public class MainActivity extends Activity implements SheetsController.Host {
                     conversations.addAll(active);
                     sortConversationsList(conversations);
                     if ("archived".equals(listFilter)) {
+                        List<Models.ConversationItem> archSnapshot = new ArrayList<>(arch);
                         archivedConversations.clear();
-                        for (Models.ConversationItem c : arch) {
+                        for (Models.ConversationItem c : archSnapshot) {
                             if (c.archived) archivedConversations.add(c);
                         }
                         sortConversationsList(archivedConversations);
@@ -5295,6 +7534,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
                     updateHomeConnState();
                     updateFilterStrip();
                     renderHomeList();
+                    CybrWidgetProvider.updateSnapshot(MainActivity.this, conversations, api.getActiveLabel());
                     if (!startupMetaLoaded) {
                         startupMetaLoaded = true;
                         if (resumed && activeSse == null) {
@@ -5312,7 +7552,16 @@ public class MainActivity extends Activity implements SheetsController.Host {
                                     Log.w("CybrRemote", "Initial model preload failed: " + e.getMessage());
                                 }
                             }
+                            try {
+                                final List<Models.PromptMacroItem> loadedMacros = api.listPromptMacros();
+                                main.post(() -> {
+                                    if (!destroyed) onMacrosUpdated(loadedMacros);
+                                });
+                            } catch (Exception e) {
+                                Log.w("CybrRemote", "Initial macros preload failed: " + e.getMessage());
+                            }
                             loadProviderSettings(null);
+                            refreshHomeCreditBadge(false);
                         });
                     }
                     if (listFetchQueued) {
@@ -5346,18 +7595,29 @@ public class MainActivity extends Activity implements SheetsController.Host {
     }
 
     private void fetchTranscript(final String convId, final boolean scrollOnInitial) {
+        if (destroyed || convId == null || convId.isEmpty() || convId.startsWith("_pending_")) return;
         final long reqGen = openConvGen;
-        if (!transcriptFetchInFlight.compareAndSet(false, true)) {
-            transcriptFetchQueuedId = convId;
-            if (scrollOnInitial) transcriptScrollQueued = true;
+        if (transcriptFetchInFlight.get() && convId.equals(transcriptFetchInFlightConvId)) {
+            if (!convId.equals(transcriptFetchQueuedId)) {
+                transcriptFetchQueuedId = convId;
+                transcriptScrollQueued = scrollOnInitial;
+            } else if (scrollOnInitial) {
+                transcriptScrollQueued = true;
+            }
             return;
         }
+        transcriptFetchInFlight.set(true);
+        transcriptFetchInFlightConvId = convId;
         transcriptExec.execute(() -> {
             try {
                 final Models.TranscriptPayload payload = api.getTranscript(convId, -1);
                 main.post(() -> {
-                    transcriptFetchInFlight.set(false);
-                    if (destroyed || reqGen != openConvGen || !convId.equals(openConvId)) {
+                    if (convId.equals(transcriptFetchInFlightConvId)) {
+                        transcriptFetchInFlight.set(false);
+                        transcriptFetchInFlightConvId = null;
+                    }
+                    if (destroyed) return;
+                    if (reqGen != openConvGen || !convId.equals(openConvId)) {
                         String qId = transcriptFetchQueuedId;
                         boolean qScroll = transcriptScrollQueued;
                         transcriptFetchQueuedId = null;
@@ -5366,62 +7626,45 @@ public class MainActivity extends Activity implements SheetsController.Host {
                         return;
                     }
                     listError = "";
-                    final boolean sameCachedObj = (payload == activeTranscript);
-                    if (convId.equals(optimisticTurnConvId)
-                            && System.currentTimeMillis() < optimisticTurnUntilMs
-                            && payload.items.size() < optimisticTurnMinItems
-                            && activeTranscript != null && !activeTranscript.items.isEmpty()) {
-                        if (payload.conversation != null) {
-                            activeTranscript.conversation = payload.conversation;
-                            refreshLiveStatusUi(payload.conversation, activeTranscript);
-                        }
-                        updateHomeConnState();
+                    final boolean sameCachedObj = (payload == lastServerTranscriptRef);
+                    if (!sameCachedObj) {
+                        lastServerTranscriptRef = payload;
+                    }
+                    boolean hasActiveOpt = convId.equals(optimisticTurnConvId) && optimisticUserItem != null;
+                    Models.TranscriptPayload display = buildDisplayPayload(payload);
+                    activeTranscript = display;
+                    if (hasActiveOpt && convId.equals(optimisticTurnConvId) && optimisticUserItem != null) {
                         main.removeCallbacks(pollRunnable);
-                        main.postDelayed(pollRunnable, 450L);
-                        return;
+                        main.postDelayed(pollRunnable, 550L);
                     }
-                    if (convId.equals(optimisticTurnConvId) && payload.items.size() >= optimisticTurnMinItems) {
-                        optimisticTurnConvId = "";
-                    }
-                    if (!sameCachedObj && !olderPrefixItems.isEmpty()) {
-                        List<Models.TimelineItem> combined = new ArrayList<>(olderPrefixItems.size() + payload.items.size());
-                        combined.addAll(olderPrefixItems);
-                        combined.addAll(payload.items);
-                        payload.items.clear();
-                        payload.items.addAll(combined);
-                        if (!olderNextCursor.isEmpty()) {
-                            payload.nextCursor = olderNextCursor;
-                            payload.hasMoreOlder = true;
-                        }
-                    }
-                    activeTranscript = payload;
-                    if (payload.context != null && !payload.context.activeModel.isEmpty()
+                    if (display.context != null && !display.context.activeModel.isEmpty()
                             && !convId.equals(manualModelConvId)
                             && !(convId.equals(lastManualModelConvId) && (System.currentTimeMillis() - lastManualModelChangeAtMs) < 12000L)) {
-                        String txProv = (payload.conversation != null)
-                            ? Models.normalizeProviderKey(payload.conversation.provider)
+                        String txProv = (display.conversation != null)
+                            ? Models.normalizeProviderKey(display.conversation.provider)
                             : selectedProvider;
-                        if (Models.isModelCompatibleWithProvider(payload.context.activeModel, txProv)
-                                && !payload.context.activeModel.contains("-tiered-")
-                                && !payload.context.activeModel.equals(selectedModelId) && "reply".equals(composerTarget)) {
-                            selectedModelId = payload.context.activeModel;
-                            selectedModelLabel = formatCatalogOrHumanLabel(txProv, payload.context.activeModel);
+                        if (Models.isModelCompatibleWithProvider(display.context.activeModel, txProv)
+                                && !display.context.activeModel.contains("-tiered-")
+                                && !display.context.activeModel.equals(selectedModelId) && "reply".equals(composerTarget)) {
+                            selectedModelId = display.context.activeModel;
+                            selectedModelLabel = formatCatalogOrHumanLabel(txProv, display.context.activeModel);
                             syncComposerLabels();
                         }
                     }
-                    boolean nowRunning = (payload.conversation != null && payload.conversation.isRunning()) || payload.isWorking;
+                    boolean nowRunning = !isNonWorkingDerivedState(display.derivedState)
+                        && ((display.conversation != null && display.conversation.isRunning()) || display.isWorking);
                     if (notifyOnComplete && wasOpenConvRunning && !nowRunning && !scrollOnInitial
-                            && ("idle".equals(payload.derivedState) || "completed".equals(payload.derivedState))) {
+                            && ("idle".equals(display.derivedState) || "completed".equals(display.derivedState))) {
                         haptics.confirm(rootFrame);
                     }
                     wasOpenConvRunning = nowRunning;
-                    syncOpenConvToHomeList(payload);
+                    syncOpenConvToHomeList(display);
                     updateHomeConnState();
-                    if (!sameCachedObj || renderedTurnViews.isEmpty()) {
-                        renderTranscriptUI(payload, scrollOnInitial);
+                    if (!sameCachedObj || hasActiveOpt || renderedTurnViews.isEmpty()) {
+                        renderTranscriptUI(display, scrollOnInitial);
                     } else {
-                        refreshLiveStatusUi(payload.conversation, payload);
-                        renderBottomLiveAndQueue(payload.conversation, payload);
+                        refreshLiveStatusUi(display.conversation, display);
+                        renderBottomLiveAndQueue(display.conversation, display);
                     }
                     String qId = transcriptFetchQueuedId;
                     boolean qScroll = transcriptScrollQueued;
@@ -5433,14 +7676,21 @@ public class MainActivity extends Activity implements SheetsController.Host {
                 });
             } catch (Exception e) {
                 main.post(() -> {
-                    transcriptFetchInFlight.set(false);
-                    if (destroyed || reqGen != openConvGen || !convId.equals(openConvId)) {
+                    if (convId.equals(transcriptFetchInFlightConvId)) {
+                        transcriptFetchInFlight.set(false);
+                        transcriptFetchInFlightConvId = null;
+                    }
+                    if (destroyed) return;
+                    if (reqGen != openConvGen || !convId.equals(openConvId)) {
+                        String qId = transcriptFetchQueuedId;
+                        boolean qScroll = transcriptScrollQueued;
                         transcriptFetchQueuedId = null;
                         transcriptScrollQueued = false;
+                        if (qId != null && qId.equals(openConvId)) fetchTranscript(qId, qScroll);
                         return;
                     }
                     updateHomeConnState();
-                    if (scrollOnInitial && chatStreamCol != null) {
+                    if (scrollOnInitial && activeTranscript == null && chatStreamCol != null) {
                         chatStreamCol.removeAllViews();
                         chatStreamCol.addView(UiWidgets.text(MainActivity.this,
                             "Failed to load conversation: " + e.getMessage(), 13.5f, theme.RED, false));
@@ -5474,10 +7724,12 @@ public class MainActivity extends Activity implements SheetsController.Host {
         target.derivedState = !payload.derivedState.isEmpty() ? payload.derivedState : updated.derivedState;
         target.statusLabel = !payload.statusLabel.isEmpty() ? payload.statusLabel : updated.statusLabel;
         target.statusDetail = !payload.statusDetail.isEmpty() ? payload.statusDetail : updated.statusDetail;
-        target.isWorking = payload.isWorking || updated.isRunning();
+        boolean nonWork = isNonWorkingDerivedState(target.derivedState);
+        target.isWorking = !nonWork && (payload.isWorking || "running".equals(target.derivedState) || updated.isRunning());
         target.runState = target.isWorking ? "RUN_STATE_RUNNING"
             : ("stopping".equals(target.derivedState) ? "RUN_STATE_CANCELLING" : "RUN_STATE_IDLE");
-        if (payload.activeSinceMs > 0L) target.activeSinceMs = payload.activeSinceMs;
+        if (payload.activeSinceMs > 0L && target.isWorking) target.activeSinceMs = payload.activeSinceMs;
+        else if (!target.isWorking) target.activeSinceMs = 0L;
         if (!payload.latestFocus.isEmpty()) target.currentFocus = payload.latestFocus;
         else if (!updated.currentFocus.isEmpty()) target.currentFocus = updated.currentFocus;
         else if (!target.isWorking) target.currentFocus = "";
@@ -5508,37 +7760,58 @@ public class MainActivity extends Activity implements SheetsController.Host {
                 main.post(() -> {
                     loadingOlderTurns = false;
                     if (destroyed || reqGen != openConvGen || !convId.equals(openConvId) || activeTranscript == null) return;
-                    int prevHeight = chatStreamCol != null ? chatStreamCol.getHeight() : 0;
-                    int prevScrollY = chatScroll != null ? chatScroll.getScrollY() : 0;
 
-                    olderPrefixItems.addAll(0, older.items);
-                    olderNextCursor = older.nextCursor != null ? older.nextCursor : "";
-
-                    List<Models.TimelineItem> merged = new ArrayList<>(older.items.size() + activeTranscript.items.size());
-                    merged.addAll(older.items);
-                    merged.addAll(activeTranscript.items);
-                    activeTranscript.items.clear();
-                    activeTranscript.items.addAll(merged);
-                    activeTranscript.nextCursor = olderNextCursor;
-                    activeTranscript.hasMoreOlder = !olderNextCursor.isEmpty();
-
-                    renderedTurnViews.clear();
-                    renderedTurnSigs.clear();
-                    oldestUnmountedIdx = -1;
-                    lastRenderedSig = "";
-                    renderTranscriptUI(activeTranscript, false);
-
-                    if (chatScroll != null && chatStreamCol != null) {
-                        chatStreamCol.post(() -> {
-                            if (chatScroll == null || chatStreamCol == null) return;
-                            int delta = Math.max(0, chatStreamCol.getHeight() - prevHeight);
-                            chatScroll.scrollTo(0, prevScrollY + delta);
-                        });
+                    Set<String> existingKeys = new HashSet<>();
+                    for (Models.TimelineItem ti : olderPrefixItems) existingKeys.add(ti.kind + ":" + ti.stepIndex);
+                    for (Models.TimelineItem ti : activeTranscript.items) existingKeys.add(ti.kind + ":" + ti.stepIndex);
+                    List<Models.TimelineItem> dedupedOlder = new ArrayList<>();
+                    for (Models.TimelineItem ti : older.items) {
+                        String k = ti.kind + ":" + ti.stepIndex;
+                        if (existingKeys.add(k)) dedupedOlder.add(ti);
                     }
+
+                    olderNextCursor = older.nextCursor != null ? older.nextCursor : "";
+                    olderPagesExhausted = olderNextCursor.isEmpty();
+                    activeTranscript.nextCursor = olderNextCursor;
+                    activeTranscript.hasMoreOlder = !olderPagesExhausted;
+
+                    if (!dedupedOlder.isEmpty()) {
+                        olderPrefixItems.addAll(0, dedupedOlder);
+                        List<Models.TimelineItem> merged = new ArrayList<>(dedupedOlder.size() + activeTranscript.items.size());
+                        merged.addAll(dedupedOlder);
+                        merged.addAll(activeTranscript.items);
+                        activeTranscript.items.clear();
+                        activeTranscript.items.addAll(merged);
+
+                        int addedCnt = dedupedOlder.size();
+                        List<View> newViews = new ArrayList<>(addedCnt + renderedTurnViews.size());
+                        List<String> newSigs = new ArrayList<>(addedCnt + renderedTurnSigs.size());
+                        List<String> newKeys = new ArrayList<>(addedCnt + renderedTurnKeys.size());
+                        for (Models.TimelineItem ti : dedupedOlder) {
+                            newViews.add(null);
+                            newSigs.add("");
+                            newKeys.add(ti.kind + ":" + ti.stepIndex);
+                        }
+                        newViews.addAll(renderedTurnViews);
+                        newSigs.addAll(renderedTurnSigs);
+                        newKeys.addAll(renderedTurnKeys);
+                        renderedTurnViews.clear();
+                        renderedTurnViews.addAll(newViews);
+                        renderedTurnSigs.clear();
+                        renderedTurnSigs.addAll(newSigs);
+                        renderedTurnKeys.clear();
+                        renderedTurnKeys.addAll(newKeys);
+                        oldestUnmountedIdx = Math.max(oldestUnmountedIdx + addedCnt, addedCnt - 1);
+                        chunkScheduledGen = -1L;
+                        chatAutoFollowBottom = false;
+                    }
+                    lastRenderedSig = "";
+                    renderTranscriptUI(activeTranscript, false, false);
                 });
             } catch (Exception e) {
                 main.post(() -> {
                     loadingOlderTurns = false;
+                    if (destroyed) return;
                     if (loadEarlierView instanceof TextView) {
                         ((TextView) loadEarlierView).setText("Load earlier turns");
                     }
@@ -5561,8 +7834,9 @@ public class MainActivity extends Activity implements SheetsController.Host {
             for (Models.ConversationItem c : conversations) {
                 if (!c.archived && c.isRunning()) runCt++;
             }
-            homeConnLabel.setText(runCt > 0 ? (ep + " \u00b7 " + runCt + " running") : ep);
-            homeConnLabel.setTextColor(runCt > 0 ? theme.GREEN : theme.FAINT);
+            homeConnLabel.setText(api.isActiveFeedPartial() ? ep + " \u00b7 Syncing" :
+                (runCt > 0 ? (ep + " \u00b7 " + runCt + " running") : ep));
+            homeConnLabel.setTextColor(api.isActiveFeedPartial() ? theme.AMBER : (runCt > 0 ? theme.GREEN : theme.FAINT));
         } else if (connecting) {
             homeConnLabel.setText(conversations.isEmpty() ? "Connecting\u2026" : "Cached \u00b7 Connecting\u2026");
             homeConnLabel.setTextColor(theme.FAINT);
@@ -5581,20 +7855,31 @@ public class MainActivity extends Activity implements SheetsController.Host {
         pulseAnim.addUpdateListener(a -> {
             float v = (Float) a.getAnimatedValue();
             if (chatStatusDot != null && chatStatusDot.getVisibility() == View.VISIBLE) {
-                chatStatusDot.setAlpha(v);
+                chatStatusDot.setAlpha(chatDotShouldPulse ? v : 1f);
             }
-            if (liveStatusDot != null && liveStatusBanner != null && liveStatusBanner.getVisibility() == View.VISIBLE) {
-                liveStatusDot.setAlpha(v);
+            if (liveWorkingStreamRow != null && liveWorkingStreamRow.getParent() != null) {
+                View pDot = liveWorkingStreamRow.findViewWithTag("pulse_dot");
+                if (pDot != null) pDot.setAlpha(v);
             }
-            if (liveWorkingStreamRow instanceof ViewGroup && liveWorkingStreamRow.getParent() != null
-                    && ((ViewGroup) liveWorkingStreamRow).getChildCount() > 0) {
-                ((ViewGroup) liveWorkingStreamRow).getChildAt(0).setAlpha(v);
+            if (chatLiveDockDot != null && chatLiveDock != null && chatLiveDock.getVisibility() == View.VISIBLE) {
+                chatLiveDockDot.setAlpha(v);
             }
-            if (inChatScreen && wasOpenConvRunning && chatStreamCol != null) {
-                long nowMs = System.currentTimeMillis();
-                if (nowMs - lastLiveTimerTickMs >= 950L) {
-                    lastLiveTimerTickMs = nowMs;
+            long nowMs = System.currentTimeMillis();
+            if (nowMs - lastLiveTimerTickMs >= 950L) {
+                lastLiveTimerTickMs = nowMs;
+                if (inChatScreen && wasOpenConvRunning && chatStreamCol != null) {
                     UiWidgets.updateLiveTimers(chatStreamCol);
+                    if (chatLiveDock != null && chatLiveDock.getVisibility() == View.VISIBLE) {
+                        UiWidgets.updateLiveTimers(chatLiveDock);
+                    }
+                    if (chatSwarmStripCol != null && chatSwarmStripScroll != null && chatSwarmStripScroll.getVisibility() == View.VISIBLE) {
+                        UiWidgets.updateLiveTimers(chatSwarmStripCol);
+                    }
+                    if (activeTranscript != null && activeTranscript.conversation != null) {
+                        updateChatHeaderState(activeTranscript.conversation, activeTranscript);
+                    }
+                } else if (!inChatScreen && homeListCol != null) {
+                    UiWidgets.updateLiveTimers(homeListCol);
                 }
             }
         });
@@ -5610,7 +7895,23 @@ public class MainActivity extends Activity implements SheetsController.Host {
         }
         if (sheets != null && sheets.closeTopmost()) return;
         if (inChatScreen) {
+            if (autocompleteBox != null && autocompleteBox.getVisibility() == View.VISIBLE) {
+                autocompleteBox.setVisibility(View.GONE);
+                return;
+            }
+            if (chatFindBar != null && chatFindBar.getVisibility() == View.VISIBLE) {
+                toggleChatFind(false, "");
+                return;
+            }
+            if (turnSelectMode) {
+                toggleTurnSelectMode(false);
+                return;
+            }
             closeChatToHome();
+            return;
+        }
+        if (homeSelectMode) {
+            toggleHomeSelectMode(false);
             return;
         }
         if (searchVisible) {
@@ -5645,6 +7946,31 @@ public class MainActivity extends Activity implements SheetsController.Host {
         showTools = v;
         prefs.edit().putBoolean("showToolCalls", v).apply();
     }
+    @Override public boolean isFullProgressMode() { return fullProgressMode; }
+    @Override public void setFullProgressMode(boolean full) {
+        fullProgressMode = full;
+        prefs.edit().putBoolean("fullProgressMode", full).apply();
+        expandedActivitySteps.clear();
+        lastRenderedSig = "";
+        if (inChatScreen && activeTranscript != null) {
+            renderTranscriptUI(activeTranscript, false, false);
+        }
+    }
+    @Override public void onOpenFindInChat() {
+        if (inChatScreen) toggleChatFind(true, "");
+    }
+    @Override public void onOpenManageCurrentConversation() {
+        if (activeTranscript != null && activeTranscript.conversation != null) {
+            sheets.showManageConversationSheet(activeTranscript.conversation);
+        } else {
+            sheets.showSettingsSheet();
+        }
+    }
+    @Override public void loadFullStepDetail(final String convId, final String stepId, final SheetsController.FullStepCallback cb) {
+        runBridgeCall(() -> api.getFullStepDetail(convId, stepId),
+            detail -> { if (cb != null) cb.onLoaded(detail, null); },
+            err -> { if (cb != null) cb.onLoaded(null, err); });
+    }
     @Override public boolean isNotifyOnComplete() { return notifyOnComplete; }
     @Override public void setNotifyOnComplete(boolean v) {
         notifyOnComplete = v;
@@ -5656,6 +7982,25 @@ public class MainActivity extends Activity implements SheetsController.Host {
     public void loadSubagentTranscript(final String convId, final String subagentId, final SheetsController.SubagentTranscriptCallback cb) {
         runBridgeCall(() -> api.getSubagentTranscript(convId, subagentId),
             p -> cb.onLoaded(p, null), err -> cb.onLoaded(null, err));
+    }
+
+    @Override
+    public void onSendMessageToSubagent(final String subagentConvId, final String text, final Runnable onSent) {
+        if (subagentConvId == null || subagentConvId.isEmpty() || text == null || text.trim().isEmpty()) {
+            if (onSent != null) onSent.run();
+            return;
+        }
+        runBridgeCall(() -> {
+            api.sendMessageInChat(subagentConvId, text.trim(), null);
+            return null;
+        }, ignored -> {
+            haptics.connected(rootFrame);
+            toast("Sent to subagent");
+            if (onSent != null) onSent.run();
+        }, err -> {
+            toast("Subagent message failed: " + err);
+            if (onSent != null) onSent.run();
+        });
     }
 
     @Override
@@ -5679,12 +8024,21 @@ public class MainActivity extends Activity implements SheetsController.Host {
     @Override
     public void onForkConversationWithPrompt(final String convId, final String prompt) {
         if (convId == null || convId.isEmpty()) return;
+        if (forkOrHandoffInFlight) {
+            toast("Already in progress\u2026");
+            return;
+        }
+        forkOrHandoffInFlight = true;
         toast("Forking branch with prompt\u2026");
         runBridgeCall(() -> api.sendFollowup(convId, prompt, selectedModelId, selectedEffort, selectedApprovalMode, null),
             forked -> {
+                forkOrHandoffInFlight = false;
                 fetchConversations(false);
                 if (forked != null && !forked.id.isEmpty()) openConversation(forked);
-            }, "Fork failed: ");
+            }, err -> {
+                forkOrHandoffInFlight = false;
+                toast("Fork failed: " + err);
+            });
     }
 
     @Override
@@ -5719,7 +8073,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
         if (q == null || !convId.equals(openConvId) || activeTranscript == null) return;
         activeTranscript.queue = q;
         if (activeTranscript.conversation != null) activeTranscript.conversation.queuedCount = q.items.size();
-        lastQueueDockSig = "";
+        lastBottomPeekSig = "";
         renderBottomLiveAndQueue(activeTranscript.conversation, activeTranscript);
         fetchConversations(false);
     }
@@ -5744,8 +8098,8 @@ public class MainActivity extends Activity implements SheetsController.Host {
             q -> applyQueueResult(convId, q), "Move failed: ");
     }
 
-    private void sendQueuedNow(final String convId, final String qid, final String action) {
-        runBridgeCall(() -> api.sendQueuedItemNow(convId, qid, action),
+    private void sendQueuedNow(final String convId, final String qid, final String action, final String editedText) {
+        runBridgeCall(() -> api.sendQueuedItemNow(convId, qid, action, editedText),
             q -> {
                 applyQueueResult(convId, q);
                 if (convId.equals(openConvId)) {
@@ -5811,18 +8165,17 @@ public class MainActivity extends Activity implements SheetsController.Host {
         float barBlur = "subtle".equals(glassMode) ? 16f : 34f;
         float lensBlur = "subtle".equals(glassMode) ? 8f : 14f;
         if (homeTopBlur != null) homeTopBlur.setBlurRadiusPx(barBlur);
-        if (homeBottomBlur != null) homeBottomBlur.setBlurRadiusPx(barBlur);
         if (chatTopBlur != null) chatTopBlur.setBlurRadiusPx(barBlur);
         if (chatBottomBlur != null) chatBottomBlur.setBlurRadiusPx(barBlur);
         if (homeQuickLens != null) homeQuickLens.setBlurRadiusPx(lensBlur);
+        if (homeRefreshLens != null) homeRefreshLens.setBlurRadiusPx(lensBlur);
         if (chatComposerLens != null) chatComposerLens.setBlurRadiusPx(lensBlur);
+        if (chatScrollOrbLens != null) chatScrollOrbLens.setBlurRadiusPx(lensBlur);
+        if (sheets != null) sheets.onGlassModeChanged(glassMode);
         lastBlurPx = -1f;
         onBackdropBlurProgress((sheets != null && sheets.isAnyOpen()) ? 1f : 0f);
     }
     private void syncComposerLabels() {
-        String provDisp = "claude".equalsIgnoreCase(selectedProvider) || "claude-code".equalsIgnoreCase(selectedProvider)
-            ? "Claude"
-            : ("codex".equalsIgnoreCase(selectedProvider) ? "Codex" : "Gemini");
         String modelDisp = selectedModelLabel != null && !selectedModelLabel.isEmpty()
             ? selectedModelLabel : Models.formatModelHuman(selectedModelId);
         boolean showEffInChip = "codex".equalsIgnoreCase(selectedProvider)
@@ -5832,30 +8185,31 @@ public class MainActivity extends Activity implements SheetsController.Host {
                 && "acp".equalsIgnoreCase(activeTranscript.conversation.source));
         String effDisp = (selectedEffort != null && !selectedEffort.isEmpty() && showEffInChip)
             ? (" (" + selectedEffort + ")") : "";
-        String fullLabel = provDisp + " \u00b7 " + modelDisp + effDisp;
+        String normMode = Models.normalizeApprovalMode(selectedApprovalMode);
+        boolean isYolo = "yolo".equals(normMode);
+        String modeSuffix = isYolo ? " \u00b7 YOLO"
+            : ("auto".equals(normMode) ? " \u00b7 Auto" : "");
+        String pillLabel = modelDisp + effDisp + modeSuffix;
+        String ic = "claude".equalsIgnoreCase(selectedProvider) ? "claude"
+            : ("codex".equalsIgnoreCase(selectedProvider) ? "codex" : "gemini");
+        int pvCol = "claude".equalsIgnoreCase(selectedProvider) ? theme.AMBER
+            : ("codex".equalsIgnoreCase(selectedProvider) ? theme.GREEN : theme.BLUE_TEXT);
+
         if (composerModelLabel != null) {
-            composerModelLabel.setText(fullLabel);
+            composerModelLabel.setText(pillLabel);
+            composerModelLabel.setTextColor(isYolo ? theme.AMBER : theme.INK);
         }
-        if (homeModelChipLabel != null) {
-            homeModelChipLabel.setText(fullLabel);
+        if (composerModelIcon != null) {
+            composerModelIcon.setImageDrawable(new AgIcons(isYolo ? "bolt" : ic, isYolo ? theme.AMBER : pvCol).size(dp(12)));
         }
-        if (homeModelChipIcon != null) {
-            String ic = "claude".equalsIgnoreCase(selectedProvider) ? "claude"
-                : ("codex".equalsIgnoreCase(selectedProvider) ? "codex" : "gemini");
-            int col = "claude".equalsIgnoreCase(selectedProvider) ? theme.AMBER
-                : ("codex".equalsIgnoreCase(selectedProvider) ? theme.GREEN : theme.BLUE_TEXT);
-            homeModelChipIcon.setImageDrawable(new AgIcons(ic, col).size(dp(12)));
+        if (composerModelPill != null) {
+            int pillBg = isYolo ? theme.AMBER_BG : theme.SURFACE_ALT;
+            int pillBd = isYolo ? Theme.withAlpha(theme.AMBER, 110) : theme.BORDER_SUBTLE;
+            composerModelPill.setBackground(Theme.hoverBorderedBg(pillBg, theme.SURFACE_HOVER,
+                pillBd, Math.max(1, dp(1)), dp(99)));
         }
-        updateModeChipVisual(homeModeChipTv, selectedApprovalMode);
-        updateModeChipVisual(composerModeChipTv, selectedApprovalMode);
-        if (homeWorkspaceLabel != null) {
-            String wsDisp = "Workspace";
-            if (selectedWorkspace != null && !selectedWorkspace.isEmpty()) {
-                int slash = Math.max(selectedWorkspace.lastIndexOf('/'), selectedWorkspace.lastIndexOf('\\'));
-                wsDisp = (slash >= 0 && slash + 1 < selectedWorkspace.length())
-                    ? selectedWorkspace.substring(slash + 1) : selectedWorkspace;
-            }
-            homeWorkspaceLabel.setText(wsDisp);
+        if (homeFabProviderIcon != null) {
+            homeFabProviderIcon.setImageDrawable(new AgIcons(ic, pvCol).size(dp(15)));
         }
         if (projectBarLabel != null && openConvId == null) {
             String pDisp = (selectedWorkspace != null && !selectedWorkspace.isEmpty()) ? selectedWorkspace : selectedProject;
@@ -5934,43 +8288,38 @@ public class MainActivity extends Activity implements SheetsController.Host {
             .putString("preferredModel_" + p, selectedModelId)
             .apply();
         syncComposerLabels();
-        if (composerModelLabel != null) Spring.pop(composerModelLabel, 0.94f);
-        syncActiveChatModelToHeaderAndBridge();
+        syncActiveChatModelToHeaderAndBridge(true);
         pushSingleProviderSettingToBridge(p, "gemini".equals(p) ? chatEngine : "",
             selectedModelId, getProviderEffort(p), getProviderApprovalMode(p));
-    }
-
-    private void updateModeChipVisual(TextView tv, String rawMode) {
-        if (tv == null) return;
-        String m = Models.normalizeApprovalMode(rawMode);
-        String label = "yolo".equals(m) ? "\u26A1 YOLO" : Models.approvalModeShortLabel(m);
-        int fg = "yolo".equals(m) ? Color.WHITE
-            : ("auto".equals(m) ? theme.BLUE_TEXT : theme.MUTED);
-        int bg = "yolo".equals(m) ? theme.AMBER
-            : ("auto".equals(m) ? theme.BLUE_SUBTLE : theme.SURFACE);
-        int border = "yolo".equals(m) ? theme.AMBER
-            : ("auto".equals(m) ? Color.TRANSPARENT : theme.BORDER);
-        tv.setText(label);
-        tv.setTextColor(fg);
-        tv.setBackground(Theme.rect(bg, border, ("yolo".equals(m) || "auto".equals(m)) ? 0 : Math.max(1, dp(0.9f)), dp(99)));
     }
 
     private void toggleQuickYoloForActiveProvider() {
         String norm = Models.normalizeApprovalMode(selectedApprovalMode);
         String next = "yolo".equals(norm) ? "ask" : "yolo";
-        if ("yolo".equals(next)) haptics.confirm(rootFrame);
-        else haptics.tick(rootFrame);
-        setSelectedApprovalMode(next);
-        if (homeModeChipTv != null && homeModeChipTv.getVisibility() == View.VISIBLE) Spring.pop(homeModeChipTv, 0.92f);
-        if (composerModeChipTv != null && composerModeChipTv.getVisibility() == View.VISIBLE) Spring.pop(composerModeChipTv, 0.92f);
         String pvName = "claude".equalsIgnoreCase(selectedProvider) ? "Claude"
             : ("codex".equalsIgnoreCase(selectedProvider) ? "Codex"
             : ("acp".equalsIgnoreCase(chatEngine) ? "Gemini ACP" : "Gemini"));
-        if ("yolo".equals(next)) {
-            toast("\u26A1 YOLO Mode ON for " + pvName);
-        } else {
-            toast("YOLO Mode OFF \u00b7 Ask Approvals (" + pvName + ")");
+        Runnable applyToggle = () -> {
+            if ("yolo".equals(next)) haptics.confirm(rootFrame);
+            else haptics.tick(rootFrame);
+            setSelectedApprovalMode(next);
+            if ("yolo".equals(next)) {
+                toast("YOLO Mode ON for " + pvName);
+            } else {
+                toast("YOLO Mode OFF \u00b7 Ask Approvals (" + pvName + ")");
+            }
+        };
+        if ("yolo".equals(next) && sheets != null) {
+            haptics.tick(rootFrame);
+            sheets.showConfirmSheet(
+                "Enable YOLO Mode?",
+                "Auto-approve commands and file edits without prompting for " + pvName + ".",
+                "Enable YOLO",
+                true,
+                applyToggle);
+            return;
         }
+        applyToggle.run();
     }
 
     @Override public String getSelectedProvider() { return selectedProvider; }
@@ -6007,7 +8356,6 @@ public class MainActivity extends Activity implements SheetsController.Host {
             .putString("preferredEffort_" + p, selectedEffort)
             .apply();
         syncComposerLabels();
-        if (composerModelLabel != null) Spring.pop(composerModelLabel, 0.94f);
         syncActiveChatModelToHeaderAndBridge();
         pushSingleProviderSettingToBridge(p, "gemini".equals(p) ? chatEngine : "",
             getProviderModelId(p), selectedEffort, getProviderApprovalMode(p));
@@ -6076,6 +8424,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
         }
         ed.apply();
         if (p.equals(Models.normalizeProviderKey(selectedProvider))) {
+            boolean modelChanged = !cleanMdl.equalsIgnoreCase(selectedModelId);
             selectedModelId = cleanMdl;
             selectedModelLabel = formatCatalogOrHumanLabel(p, cleanMdl);
             selectedEffort = cleanEff;
@@ -6087,7 +8436,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
                 .putString("selectedApprovalMode", selectedApprovalMode)
                 .apply();
             syncComposerLabels();
-            syncActiveChatModelToHeaderAndBridge();
+            syncActiveChatModelToHeaderAndBridge(modelChanged);
         }
         pushSingleProviderSettingToBridge(p, "gemini".equals(p) ? chatEngine : "", cleanMdl, cleanEff, normAppr);
     }
@@ -6111,7 +8460,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
                 Log.w("CybrRemote", "updateProviderSettings(yoloAll) failed: " + e.getMessage());
             }
         });
-        toast(yolo ? "\u26A1 YOLO Mode enabled for all providers" : "YOLO Mode disabled (Ask Approvals)");
+        toast(yolo ? "YOLO Mode enabled for all providers" : "YOLO Mode disabled (Ask Approvals)");
     }
 
     @Override public void loadProviderSettings(final Runnable onLoaded) {
@@ -6187,6 +8536,10 @@ public class MainActivity extends Activity implements SheetsController.Host {
     }
 
     private void syncActiveChatModelToHeaderAndBridge() {
+        syncActiveChatModelToHeaderAndBridge(false);
+    }
+
+    private void syncActiveChatModelToHeaderAndBridge(boolean modelChanged) {
         if (!inChatScreen || openConvId == null || activeTranscript == null || activeTranscript.conversation == null) {
             return;
         }
@@ -6201,7 +8554,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
             return;
         }
         boolean isDesktopGemini = !conv.isCodex() && !conv.isClaude() && !"acp".equalsIgnoreCase(conv.source);
-        if (isDesktopGemini) {
+        if (isDesktopGemini && modelChanged) {
             if (!selectedModelId.isEmpty() && !selectedModelId.equalsIgnoreCase(conv.activeModel)) {
                 if ("reply".equals(composerTarget)) {
                     setComposerTarget("followup");
@@ -6229,7 +8582,6 @@ public class MainActivity extends Activity implements SheetsController.Host {
         }
         lastHeaderSig = "";
         updateChatHeaderState(conv, activeTranscript);
-        if (chatSubtitleTv != null) Spring.pop(chatSubtitleTv, 0.94f);
 
         if (conv.isStaticSnapshot()) return;
         final String targetConvId = openConvId;
@@ -6259,14 +8611,23 @@ public class MainActivity extends Activity implements SheetsController.Host {
     @Override
     public void onForkConversation(final String convId) {
         if (convId == null || convId.isEmpty()) return;
+        if (forkOrHandoffInFlight) {
+            toast("Already in progress\u2026");
+            return;
+        }
+        forkOrHandoffInFlight = true;
         toast("Forking conversation\u2026");
         final boolean isNativeCodexOrClaude = convId.startsWith("provider:native:codex:") || convId.startsWith("provider:native:claude:");
         final String forkPrompt = isNativeCodexOrClaude ? "" : "Continue from this checkpoint cleanly.";
         runBridgeCall(() -> api.sendFollowup(convId, forkPrompt, selectedModelId, selectedEffort, selectedApprovalMode, null),
             forked -> {
+                forkOrHandoffInFlight = false;
                 fetchConversations(false);
                 if (forked != null && !forked.id.isEmpty()) openConversation(forked);
-            }, "Fork failed: ");
+            }, err -> {
+                forkOrHandoffInFlight = false;
+                toast("Fork failed: " + err);
+            });
     }
 
     @Override public String getComposerTarget() { return composerTarget; }
@@ -6307,6 +8668,9 @@ public class MainActivity extends Activity implements SheetsController.Host {
 
     @Override
     public void onSetTheme(String themeId, String accentId, boolean keepThemeSheet, String category, int scrollY) {
+        saveCurrentDraft();
+        final int savedHomeScrollY = homeScroll != null ? homeScroll.getScrollY() : 0;
+        final int savedChatScrollY = chatScroll != null ? chatScroll.getScrollY() : 0;
         Bitmap snap = null;
         try {
             if (rootFrame != null && rootFrame.getWidth() > 0 && rootFrame.getHeight() > 0) {
@@ -6327,6 +8691,12 @@ public class MainActivity extends Activity implements SheetsController.Host {
 
         buildUi();
         setupEdgeToEdge();
+        if (homeScroll != null && savedHomeScrollY > 0) {
+            homeScroll.post(() -> { if (homeScroll != null) homeScroll.scrollTo(0, savedHomeScrollY); });
+        }
+        if (chatScroll != null && savedChatScrollY > 0) {
+            chatScroll.post(() -> { if (chatScroll != null) chatScroll.scrollTo(0, savedChatScrollY); });
+        }
         if (keepThemeSheet) {
             sheets.showThemeSheet(category, scrollY, false);
         }
@@ -6337,10 +8707,23 @@ public class MainActivity extends Activity implements SheetsController.Host {
             fade.setScaleType(ImageView.ScaleType.FIT_XY);
             fade.setImageBitmap(oldBmp);
             fade.setElevation(dp(80));
-            rootFrame.addView(fade, matchFrame());
-            Spring.springAlpha(fade, 0f, 640f, 36f, () -> {
-                if (fade.getParent() == rootFrame) rootFrame.removeView(fade);
+            final Runnable releaseFade = () -> {
+                Spring.cancelAll(fade);
+                fade.setImageDrawable(null);
                 if (!oldBmp.isRecycled()) oldBmp.recycle();
+            };
+            fade.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                @Override public void onViewAttachedToWindow(View v) {}
+                @Override public void onViewDetachedFromWindow(View v) {
+                    v.removeOnAttachStateChangeListener(this);
+                    releaseFade.run();
+                }
+            });
+            rootFrame.addView(fade, matchFrame());
+            final FrameLayout hostRoot = rootFrame;
+            Spring.springAlpha(fade, 0f, 640f, 36f, () -> {
+                if (fade.getParent() == hostRoot) hostRoot.removeView(fade);
+                releaseFade.run();
             });
         }
     }
@@ -6349,27 +8732,45 @@ public class MainActivity extends Activity implements SheetsController.Host {
     public void onPrefsChanged() {
         lastRenderedSig = "";
         if (inChatScreen && activeTranscript != null) {
-            renderTranscriptUI(activeTranscript, false);
+            renderTranscriptUI(activeTranscript, false, false);
         }
     }
 
     @Override
     public void onTestBridge(String lan, String ts, String token) {
+        onTestBridge(lan, ts, token, -1);
+    }
+
+    @Override
+    public void onTestBridge(String lan, String ts, String token, final int settingsGen) {
+        onTestBridge(lan, ts, token, settingsGen, 0);
+    }
+
+    @Override
+    public void onTestBridge(String lan, String ts, String token, final int settingsGen, final int restoreScrollY) {
         api.saveConfig(lan, ts, token);
         netExec.execute(() -> {
             final Models.HealthInfo info = api.checkHealth();
             main.post(() -> {
                 if (destroyed) return;
                 if (info.ok) {
+                    listError = "";
                     haptics.connected(rootFrame);
                     toast("Connected via " + info.endpointLabel + " (" + info.latencyMs + "ms)");
+                    if (resumed) {
+                        stopSseStream();
+                        startSseStream();
+                    }
+                    loadProviderSettings(null);
                     fetchConversations(false);
                 } else {
                     haptics.dismiss(rootFrame);
                     toast("Unreachable: " + info.error);
                 }
                 updateHomeConnState();
-                sheets.showSettingsSheet();
+                if (settingsGen < 0 || (sheets != null && sheets.isModalAlive(settingsGen))) {
+                    sheets.showSettingsSheet(restoreScrollY);
+                }
             });
         });
     }
@@ -6509,6 +8910,33 @@ public class MainActivity extends Activity implements SheetsController.Host {
     }
 
     @Override
+    public void saveFileContent(final String convId, final String filePath, final String content,
+                                final long expectedMtimeMs, final SheetsController.FileSaveCallback cb) {
+        runBridgeCall(() -> api.saveFileContent(convId, filePath, content, expectedMtimeMs),
+            newMtime -> cb.onSaved(newMtime != null ? newMtime : 0L, null),
+            err -> cb.onSaved(0L, err));
+    }
+
+    @Override
+    public void onMacrosUpdated(List<Models.PromptMacroItem> macros) {
+        cachedPromptMacros.clear();
+        if (macros != null) cachedPromptMacros.addAll(macros);
+    }
+
+    @Override
+    public void onInsertMacroText(String expandedText) {
+        if (expandedText == null || expandedText.isEmpty()) return;
+        if (!inChatScreen) openNewChatCanvas();
+        if (chatInput == null) return;
+        String cur = chatInput.getText().toString();
+        String next = cur.isEmpty() ? expandedText : (cur + "\n" + expandedText);
+        chatInput.setText(next);
+        chatInput.setSelection(next.length());
+        chatInput.requestFocus();
+        showKeyboard(chatInput);
+    }
+
+    @Override
     public void loadFilesListing(final String convId, final String query, final SheetsController.FilesListingCallback cb) {
         loadFilesListing(convId, query, "", "", "all", cb);
     }
@@ -6604,16 +9032,65 @@ public class MainActivity extends Activity implements SheetsController.Host {
             cats -> cb.onLoaded(cats, null), err -> cb.onLoaded(null, err));
     }
 
+    private void applyCreditBadgeFromAccounts(List<ProviderLimits.Account> accs) {
+        if (accs == null || theme == null) return;
+        badgeAccounts = accs;
+        String selected = "claude".equals(listFilter) ? "claude-code"
+            : ("gemini".equals(listFilter) || "codex".equals(listFilter)) ? listFilter : "";
+        String badgeText = "";
+        int badgeColor = theme.MUTED;
+        for (ProviderLimits.Account a : accs) {
+            if (a != null && (selected.isEmpty() || selected.equals(a.id)) && a.credits != null && a.credits.available) {
+                if ("codex".equals(a.id) && !a.credits.hasCredits && !a.credits.unlimited) continue;
+                String compact = a.credits.compactBadgeText();
+                if (!compact.isEmpty()) {
+                    badgeText = compact;
+                    badgeColor = (a.credits.primaryBalance != null && a.credits.primaryBalance >= 0 && a.credits.primaryBalance <= 200)
+                        ? theme.AMBER : theme.BLUE_TEXT;
+                    break;
+                }
+            }
+        }
+        if (badgeText.isEmpty()) {
+            double lowestPct = 101.0;
+            for (ProviderLimits.Account a : accs) {
+                if (a == null || (!selected.isEmpty() && !selected.equals(a.id))) continue;
+                for (ProviderLimits.Window w : a.windows) {
+                    if (w.remaining != null && w.remaining >= 0.0 && w.remaining < lowestPct) {
+                        lowestPct = w.remaining;
+                    }
+                }
+            }
+            if (lowestPct <= 100.0) {
+                badgeText = Math.round(lowestPct) + "%";
+                badgeColor = lowestPct <= 20.0 ? theme.AMBER : theme.MUTED;
+            }
+        }
+        lastCreditBadgeText = badgeText;
+        lastCreditBadgeColor = badgeColor;
+        if (homeCreditBadgeTv != null) {
+            homeCreditBadgeTv.setText(badgeText);
+            homeCreditBadgeTv.setTextColor(badgeColor);
+            homeCreditBadgeTv.setVisibility(badgeText.isEmpty() ? View.GONE : View.VISIBLE);
+        }
+    }
+
     @Override
     public void loadProviderLimits(final SheetsController.ProviderLimitsCallback cb) {
         runBridgeCall(() -> api.getProviderLimits(),
-            accs -> cb.onLoaded(accs, null), err -> cb.onLoaded(null, err));
+            accs -> {
+                applyCreditBadgeFromAccounts(accs);
+                cb.onLoaded(accs, null);
+            }, err -> cb.onLoaded(null, err));
     }
 
     @Override
     public void probeProviderLimits(final SheetsController.ProviderLimitsCallback cb) {
         runBridgeCall(() -> api.probeProviderLimits(),
-            accs -> cb.onLoaded(accs, null), err -> cb.onLoaded(null, err));
+            accs -> {
+                applyCreditBadgeFromAccounts(accs);
+                cb.onLoaded(accs, null);
+            }, err -> cb.onLoaded(null, err));
     }
 
     @Override
@@ -6654,14 +9131,23 @@ public class MainActivity extends Activity implements SheetsController.Host {
     public void onHandoffConversation(final String convId, final String targetProvider,
                                       final String targetModel, final String prompt) {
         if (convId == null || convId.isEmpty()) return;
+        if (forkOrHandoffInFlight) {
+            toast("Already in progress\u2026");
+            return;
+        }
+        forkOrHandoffInFlight = true;
         toast("Handing off to " + targetProvider + "\u2026");
         runBridgeCall(() -> api.handoffConversation(convId, targetProvider, targetModel, chatEngine,
                 selectedWorkspace, prompt, getProviderEffort(targetProvider), getProviderApprovalMode(targetProvider)),
             created -> {
+                forkOrHandoffInFlight = false;
                 fetchConversations(false);
                 if (created != null && !created.id.isEmpty()) openConversation(created);
                 else toast("Handoff created");
-            }, "Handoff failed: ");
+            }, err -> {
+                forkOrHandoffInFlight = false;
+                toast("Handoff failed: " + err);
+            });
     }
 
     @Override
@@ -6676,15 +9162,23 @@ public class MainActivity extends Activity implements SheetsController.Host {
             if (callback != null) callback.onComplete(false, "Conversation unavailable");
             return;
         }
+        if (forkOrHandoffInFlight) {
+            if (callback != null) callback.onComplete(false, "Already in progress");
+            toast("Already in progress\u2026");
+            return;
+        }
+        forkOrHandoffInFlight = true;
         toast("Moving conversation into ACP\u2026");
         final String mdl = (conv.activeModel != null && !conv.activeModel.isEmpty() && !conv.activeModel.contains("-tiered-"))
             ? conv.activeModel : selectedModelId;
         final String promptText = extraPrompt != null ? extraPrompt.trim() : "";
+        final String wsDir = (conv.cwd != null && !conv.cwd.isEmpty()) ? conv.cwd : selectedWorkspace;
         netExec.execute(() -> {
             try {
                 final Models.ConversationItem created = api.handoffConversation(
-                    conv.id, "gemini", mdl, "acp", selectedWorkspace, promptText, selectedEffort, selectedApprovalMode);
+                    conv.id, "gemini", mdl, "acp", wsDir, promptText, selectedEffort, selectedApprovalMode);
                 main.post(() -> {
+                    forkOrHandoffInFlight = false;
                     if (destroyed) return;
                     if (callback != null) callback.onComplete(true, "Continued in ACP");
                     fetchConversations(false);
@@ -6694,6 +9188,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
             } catch (Exception e) {
                 final String msg = e.getMessage() != null ? e.getMessage() : "ACP handoff failed";
                 main.post(() -> {
+                    forkOrHandoffInFlight = false;
                     if (destroyed) return;
                     if (callback != null) callback.onComplete(false, msg);
                     toast("ACP takeover failed: " + msg);
@@ -6712,9 +9207,20 @@ public class MainActivity extends Activity implements SheetsController.Host {
     }
 
     @Override
+    public void runGitHunkAction(final String convId, final String workspace, final String action,
+                                 final String filePath, final int hunkIndex, final boolean confirm,
+                                 final SheetsController.GitDiffCallback cb) {
+        runBridgeCall(() -> api.runGitAction(convId, workspace, action, filePath, "", false, "", hunkIndex, confirm),
+            repos -> cb.onLoaded(repos, null), err -> cb.onLoaded(null, err));
+    }
+
+    @Override
     public void onClaimBankedReset(final String resetId, final SheetsController.ProviderLimitsCallback cb) {
         runBridgeCall(() -> api.claimAntigravityReset(resetId, ""),
-            accs -> { if (cb != null) cb.onLoaded(accs, null); },
+            accs -> {
+                applyCreditBadgeFromAccounts(accs);
+                if (cb != null) cb.onLoaded(accs, null);
+            },
             err -> { if (cb != null) cb.onLoaded(null, err); });
     }
 
@@ -6808,11 +9314,38 @@ public class MainActivity extends Activity implements SheetsController.Host {
         }
     };
 
-    private void scheduleTranscriptSseRefresh() {
+    private void applyLiveTranscriptDelta(String convId, String delta) {
+        if (delta == null || delta.isEmpty() || !inChatScreen || convId == null || !convId.equals(openConvId)) return;
+        lastTranscriptDeltaMs = System.currentTimeMillis();
+        if (liveDeltaTextView != null && liveDeltaTextView.isAttachedToWindow() && convId.equals(liveDeltaConvId)) {
+            if (liveDeltaTextView.getVisibility() != View.VISIBLE) {
+                liveDeltaTextView.setVisibility(View.VISIBLE);
+            }
+            liveDeltaTextView.append(delta);
+            if (activeTranscript != null && !activeTranscript.items.isEmpty()) {
+                for (int i = activeTranscript.items.size() - 1; i >= 0; i--) {
+                    Models.TimelineItem ti = activeTranscript.items.get(i);
+                    if (ti.isLive && !"user".equals(ti.kind) && (liveDeltaStepIndex < 0 || ti.stepIndex == liveDeltaStepIndex)) {
+                        ti.text = (ti.text != null ? ti.text : "") + delta;
+                        break;
+                    }
+                }
+            }
+            if (chatAutoFollowBottom && chatScroll != null) {
+                chatScroll.post(() -> {
+                    if (!destroyed && inChatScreen && chatAutoFollowBottom) scrollChatToBottom(false);
+                });
+            }
+            return;
+        }
+        scheduleTranscriptSseRefresh();
+    }
+
+    private void scheduleTranscriptSseRefresh(long minGapMs) {
         if (destroyed || !resumed || !inChatScreen || openConvId == null) return;
         long now = System.currentTimeMillis();
         long elapsed = now - lastTranscriptSseRefreshMs;
-        if (elapsed >= 180L) {
+        if (elapsed >= minGapMs) {
             main.removeCallbacks(transcriptSseRefreshRunnable);
             transcriptSseRefreshPending = false;
             lastTranscriptSseRefreshMs = now;
@@ -6821,8 +9354,12 @@ public class MainActivity extends Activity implements SheetsController.Host {
         }
         if (!transcriptSseRefreshPending) {
             transcriptSseRefreshPending = true;
-            main.postDelayed(transcriptSseRefreshRunnable, Math.max(80L, 180L - elapsed));
+            main.postDelayed(transcriptSseRefreshRunnable, Math.max(80L, minGapMs - elapsed));
         }
+    }
+
+    private void scheduleTranscriptSseRefresh() {
+        scheduleTranscriptSseRefresh(180L);
     }
 
     private void scheduleHomeListSseRefresh(boolean immediate) {
@@ -6843,27 +9380,58 @@ public class MainActivity extends Activity implements SheetsController.Host {
         }
     }
 
+    private void ensureSseStream() {
+        if (destroyed || !resumed) return;
+        if (activeSse == null) startSseStream();
+    }
+
     private void startSseStream() {
         main.removeCallbacks(sseReconnectRunnable);
         stopSseStream();
         if (destroyed || !resumed) return;
-        final String filterConv = inChatScreen && openConvId != null ? openConvId : "";
-        activeSse = api.connectEventStream(filterConv, new ApiClient.SseListener() {
+        // Keep one persistent global SSE connection across Home <-> Chat so opening a conversation never drops/re-handshakes SSE.
+        final String filterConv = "";
+        final ApiClient.SseSubscription[] subRef = new ApiClient.SseSubscription[1];
+        subRef[0] = api.connectEventStream(filterConv, new ApiClient.SseListener() {
             @Override
             public void onEvent(final String eventType, final JSONObject data) {
                 if (destroyed || !resumed) return;
                 main.post(() -> {
-                    if (destroyed || !resumed) return;
+                    if (destroyed || !resumed || subRef[0] != activeSse) return;
+                    boolean wasConnected = sseConnected;
                     sseConnected = true;
                     if (!listError.isEmpty()) {
                         listError = "";
                         updateHomeConnState();
-                    } else if ("connected".equals(eventType)) {
+                    }
+                    if ("connected".equals(eventType)) {
                         updateHomeConnState();
+                        if (!wasConnected) {
+                            if (inChatScreen && openConvId != null && !openConvId.startsWith("_pending_")) {
+                                boolean justOpened = (System.currentTimeMillis() - lastConvOpenedAtMs) < 1500L;
+                                if (!justOpened && !transcriptFetchInFlight.get()) {
+                                    fetchTranscript(openConvId, false);
+                                }
+                            } else if (!inChatScreen) {
+                                fetchConversations(false);
+                            }
+                        }
                     }
                     flushPendingOfflineDrafts();
                     String evConv = data != null ? data.optString("convId", "") : "";
-                    if ("commands_changed".equals(eventType) && openConvId != null
+                    if ("terminal_output".equals(eventType) && data != null) {
+                        Integer exitCode = data.isNull("exitCode") ? null : data.optInt("exitCode");
+                        sheets.onTerminalSseEvent(
+                            data.optString("sessionId", ""),
+                            data.optString("chunk", ""),
+                            data.optBoolean("done", false),
+                            exitCode);
+                    } else if ("transcript_delta".equals(eventType) && data != null) {
+                        if (inChatScreen && openConvId != null && openConvId.equals(evConv)
+                                && "text".equals(data.optString("kind", ""))) {
+                            applyLiveTranscriptDelta(evConv, data.optString("delta", ""));
+                        }
+                    } else if ("commands_changed".equals(eventType) && openConvId != null
                             && (evConv.isEmpty() || evConv.equals(openConvId))) {
                         fetchConversationCommands(openConvId);
                     } else if ("turn_completed".equals(eventType)) {
@@ -6891,7 +9459,11 @@ public class MainActivity extends Activity implements SheetsController.Host {
                         }
                     } else if ("transcript_dirty".equals(eventType)) {
                         if (inChatScreen && openConvId != null && (evConv.isEmpty() || evConv.equals(openConvId))) {
-                            scheduleTranscriptSseRefresh();
+                            boolean activeDeltaStreaming = liveDeltaTextView != null
+                                && liveDeltaTextView.isAttachedToWindow()
+                                && openConvId.equals(liveDeltaConvId)
+                                && (System.currentTimeMillis() - lastTranscriptDeltaMs) < 650L;
+                            scheduleTranscriptSseRefresh(activeDeltaStreaming ? 750L : 180L);
                         } else if (!inChatScreen) {
                             scheduleHomeListSseRefresh(false);
                         }
@@ -6905,12 +9477,17 @@ public class MainActivity extends Activity implements SheetsController.Host {
 
             @Override
             public void onDisconnected(Exception error) {
-                if (destroyed || !resumed) return;
-                sseConnected = false;
-                main.removeCallbacks(sseReconnectRunnable);
-                main.postDelayed(sseReconnectRunnable, 4000L);
+                main.post(() -> {
+                    if (destroyed || !resumed || subRef[0] != activeSse) return;
+                    sseConnected = false;
+                    main.removeCallbacks(sseReconnectRunnable);
+                    main.postDelayed(sseReconnectRunnable, 4000L);
+                    main.removeCallbacks(pollRunnable);
+                    main.postDelayed(pollRunnable, 1200L);
+                });
             }
         });
+        activeSse = subRef[0];
     }
 
     private void stopSseStream() {
@@ -6930,9 +9507,9 @@ public class MainActivity extends Activity implements SheetsController.Host {
         if (convId == null || convId.isEmpty()) return;
         netExec.execute(() -> {
             try {
-                final Models.ProviderCommandsResult res = api.getConversationCommands(convId);
+                final Models.ProviderCommandsResult res = api.getConversationCommands(convId, false);
                 main.post(() -> {
-                    if (destroyed) return;
+                    if (destroyed || !convId.equals(openConvId)) return;
                     cachedCommandsConvId = convId;
                     cachedConvCommands.clear();
                     cachedConvCommands.addAll(res.commands);
@@ -6979,6 +9556,9 @@ public class MainActivity extends Activity implements SheetsController.Host {
     private void updateHomeSelectBarCount() {
         if (homeSelectCountTv != null) {
             homeSelectCountTv.setText(selectedHomeIds.size() + " selected");
+        }
+        if (homeSelectArchiveBtn != null) {
+            homeSelectArchiveBtn.setText("archived".equals(listFilter) ? "Unarchive" : "Archive");
         }
     }
 
@@ -7030,10 +9610,10 @@ public class MainActivity extends Activity implements SheetsController.Host {
     private void showThreadSwitcherDialog() {
         final List<Models.ConversationItem> pool = new ArrayList<>();
         for (Models.ConversationItem c : conversations) {
-            if (c.isRunning() && !c.id.equals(openConvId)) pool.add(c);
+            if (!c.archived && (c.isRunning() || c.isWaiting()) && !c.id.equals(openConvId)) pool.add(c);
         }
         for (Models.ConversationItem c : conversations) {
-            if (!c.isRunning() && !c.id.equals(openConvId) && !c.archived) {
+            if (!c.archived && !c.isRunning() && !c.isWaiting() && !c.id.equals(openConvId)) {
                 pool.add(c);
                 if (pool.size() >= 14) break;
             }
@@ -7078,7 +9658,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
         if (turnSelectBar != null) turnSelectBar.setVisibility(on ? View.VISIBLE : View.GONE);
         updateTurnSelectBarCount();
         lastRenderedSig = "";
-        if (activeTranscript != null) renderTranscriptUI(activeTranscript, false);
+        if (activeTranscript != null) renderTranscriptUI(activeTranscript, false, false);
     }
 
     private void updateTurnSelectBarCount() {
@@ -7096,12 +9676,11 @@ public class MainActivity extends Activity implements SheetsController.Host {
 
     private void applyTurnSelectionHighlight(int stepIdx, View box) {
         if (box == null) return;
+        box.setPadding(dp(8), dp(6), dp(8), dp(6));
         if (turnSelectMode && selectedTurnIndices.contains(stepIdx)) {
             box.setBackground(Theme.rect(Theme.withAlpha(theme.BLUE, theme.lightMode ? 22 : 28), Color.TRANSPARENT, 0, dp(10)));
-            box.setPadding(dp(8), dp(6), dp(8), dp(6));
         } else {
             box.setBackground(null);
-            box.setPadding(0, 0, 0, 0);
         }
     }
 
@@ -7134,20 +9713,40 @@ public class MainActivity extends Activity implements SheetsController.Host {
         if (replayingOffline || pendingOfflineDrafts.isEmpty()) return;
         replayingOffline = true;
         final String[] head = pendingOfflineDrafts.get(0);
+        final String mode = head.length > 5 && head[5] != null && !head[5].isEmpty() ? head[5] : "send";
         netExec.execute(() -> {
             try {
-                api.sendMessageInChat(head[0], head[1], head[2], head[3], head[4], null, "send");
+                api.sendMessageInChat(head[0], head[1], head[2], head[3], head[4], null, mode);
                 main.post(() -> {
+                    if (destroyed) return;
                     replayingOffline = false;
                     if (!pendingOfflineDrafts.isEmpty()) pendingOfflineDrafts.remove(0);
                     updateOfflineReplayBanner();
                     toast("Replayed queued offline message");
-                    if (head[0].equals(openConvId)) fetchTranscript(head[0], true);
+                    if (head[0].equals(openConvId)) fetchTranscript(head[0], false);
                     flushPendingOfflineDrafts();
                 });
             } catch (Exception e) {
                 Log.w("CybrRemote", "Offline draft replay failed for " + head[0] + ": " + e.getMessage());
-                main.post(() -> replayingOffline = false);
+                final String msg = e.getMessage() != null ? e.getMessage() : "";
+                final boolean ambiguous = e instanceof ApiClient.AmbiguousDeliveryException
+                    || msg.toLowerCase(Locale.US).contains("delivery is uncertain");
+                final boolean permanent = ambiguous || msg.contains("HTTP 400") || msg.contains("HTTP 404") || msg.contains("HTTP 405") || msg.contains("HTTP 422");
+                main.post(() -> {
+                    if (destroyed) return;
+                    replayingOffline = false;
+                    if (permanent && !pendingOfflineDrafts.isEmpty()) {
+                        pendingOfflineDrafts.remove(0);
+                        updateOfflineReplayBanner();
+                        if (ambiguous) {
+                            toast("Offline replay delivery uncertain \u2014 refreshing chat");
+                            if (head[0].equals(openConvId)) fetchTranscript(head[0], false);
+                        } else {
+                            toast("Dropped invalid offline draft: " + msg);
+                        }
+                        flushPendingOfflineDrafts();
+                    }
+                });
             }
         });
     }

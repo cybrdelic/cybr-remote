@@ -4,10 +4,13 @@ import android.content.Context;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.os.Build;
+import android.text.InputType;
 import android.text.TextUtils;
+import android.text.method.PasswordTransformationMethod;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
@@ -25,6 +28,7 @@ final class SettingsThemeSheets {
     private final SheetsController ctrl;
     private final Context ctx;
     private final SheetsController.Host host;
+    private int lastAccScrollX = 0;
 
     SettingsThemeSheets(SheetsController ctrl) {
         this.ctrl = ctrl;
@@ -54,15 +58,14 @@ final class SettingsThemeSheets {
 
         // Category Tabs with sliding Spring indicator
         FrameLayout tabsHost = new FrameLayout(ctx);
-        tabsHost.setBackground(Theme.rect(th.SURFACE, th.BORDER, Math.max(1, Theme.dp(ctx, 1f)), Theme.dp(ctx, 10)));
+        tabsHost.setBackground(Theme.rect(th.SURFACE, Color.TRANSPARENT, 0, Theme.dp(ctx, 11)));
         LinearLayout.LayoutParams thLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, Theme.dp(ctx, 36));
         thLp.bottomMargin = Theme.dp(ctx, 10);
         sheet.addView(tabsHost, thLp);
 
         final View catIndicator = new View(ctx);
-        catIndicator.setBackground(Theme.rect(th.SURFACE_HOVER, th.BORDER_SUBTLE,
-            Math.max(1, Theme.dp(ctx, 0.8f)), Theme.dp(ctx, 8)));
+        catIndicator.setBackground(Theme.rect(th.SURFACE_HOVER, Color.TRANSPARENT, 0, Theme.dp(ctx, 8)));
         FrameLayout.LayoutParams ciLp = new FrameLayout.LayoutParams(
             Theme.dp(ctx, 60), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.LEFT | Gravity.CENTER_VERTICAL);
         ciLp.topMargin = Theme.dp(ctx, 3);
@@ -77,17 +80,17 @@ final class SettingsThemeSheets {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         // Scrollable Swatch Grid
-        final ScrollView sv = new ScrollView(ctx);
-        sv.setLayoutParams(new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, Theme.dp(ctx, 360)));
+        final ScrollView sv = ctrl.makeSheetScroll(360);
 
-        // GUI Accent Swatch Strip (pinned above grid)
-        TextView accHdr = UiWidgets.text(ctx, "GUI Accent Color", 11.5f, th.MUTED, true);
+        // Accent Swatch Strip (pinned above grid)
+        TextView accHdr = UiWidgets.text(ctx, "Accent", 11.5f, th.MUTED, true);
         accHdr.setPadding(0, 0, 0, Theme.dp(ctx, 6));
         sheet.addView(accHdr);
 
-        HorizontalScrollView accScroll = new HorizontalScrollView(ctx);
+        final HorizontalScrollView accScroll = new HorizontalScrollView(ctx);
         accScroll.setHorizontalScrollBarEnabled(false);
+        accScroll.setHorizontalFadingEdgeEnabled(true);
+        accScroll.setFadingEdgeLength(Theme.dp(ctx, 20));
         LinearLayout.LayoutParams asLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         asLp.bottomMargin = Theme.dp(ctx, 12);
@@ -128,13 +131,17 @@ final class SettingsThemeSheets {
 
             item.setOnClickListener(v -> {
                 host.haptics().tick(v);
-                Spring.pop(ring, 0.84f);
+                lastAccScrollX = accScroll.getScrollX();
                 host.onSetTheme(th.themeId, acc.id, true, activeCat[0], sv.getScrollY());
             });
             accRow.addView(item);
         }
+        if (lastAccScrollX > 0) {
+            final int restoreAccX = lastAccScrollX;
+            accScroll.post(() -> accScroll.scrollTo(restoreAccX, 0));
+        }
 
-        TextView presetHdr = UiWidgets.text(ctx, "GUI Theme Presets", 11.5f, th.MUTED, true);
+        TextView presetHdr = UiWidgets.text(ctx, "Themes", 11.5f, th.MUTED, true);
         presetHdr.setPadding(0, 0, 0, Theme.dp(ctx, 6));
         sheet.addView(presetHdr);
 
@@ -272,7 +279,6 @@ final class SettingsThemeSheets {
 
                 card.setOnClickListener(v -> {
                     host.haptics().confirm(v);
-                    Spring.flipSwap(card, null);
                     host.onSetTheme(spec.id, th.accentId, true, activeCat[0], sv.getScrollY());
                 });
 
@@ -311,7 +317,7 @@ final class SettingsThemeSheets {
                     int w = actTv.getWidth();
                     if (w <= 0) return;
                     Spring.springWidth(catIndicator, w, 780f, 35f);
-                    Spring.springTranslate(catIndicator, actTv.getLeft() + Theme.dp(ctx, 3), 0f, 780f, 35f);
+                    Spring.springTranslate(catIndicator, actTv.getLeft(), 0f, 780f, 35f);
                 });
             }
         };
@@ -324,7 +330,6 @@ final class SettingsThemeSheets {
                 if (c[0].equals(activeCat[0])) return;
                 host.haptics().tick(v);
                 activeCat[0] = c[0];
-                Spring.pop(v, 0.94f);
                 updateCatTabs.run();
                 populateGrid[0].run();
             });
@@ -342,12 +347,15 @@ final class SettingsThemeSheets {
     // --------------------------------------------------- SETTINGS SHEET ----
 
     void showSettingsSheet() {
+        showSettingsSheet(0);
+    }
+
+    void showSettingsSheet(final int restoreScrollY) {
         final Theme th = host.theme();
         LinearLayout sheet = ctrl.openBottomSheet("Settings", null, !ctrl.isModalAlive());
+        final int settingsGen = ctrl.getModalGen();
 
-        ScrollView sv = new ScrollView(ctx);
-        sv.setLayoutParams(new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, Theme.dp(ctx, 500)));
+        final ScrollView sv = ctrl.makeSheetScroll(500);
         sheet.addView(sv);
 
         LinearLayout body = new LinearLayout(ctx);
@@ -359,7 +367,7 @@ final class SettingsThemeSheets {
         LinearLayout themeBox = new LinearLayout(ctx);
         themeBox.setOrientation(LinearLayout.VERTICAL);
         themeBox.setPadding(Theme.dp(ctx, 12), Theme.dp(ctx, 10), Theme.dp(ctx, 12), Theme.dp(ctx, 10));
-        themeBox.setBackground(Theme.rect(th.SURFACE, th.BORDER, Math.max(1, Theme.dp(ctx, 1f)), Theme.dp(ctx, 12)));
+        themeBox.setBackground(Theme.rect(th.SURFACE, Color.TRANSPARENT, 0, Theme.dp(ctx, 14)));
         LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         trLp.topMargin = Theme.dp(ctx, 6);
@@ -373,14 +381,16 @@ final class SettingsThemeSheets {
         Spring.attachPressSpring(themeTop, 0.985f);
         themeTop.setOnClickListener(v -> {
             host.haptics().tick(v);
-            showThemeSheet(Theme.CAT_ALL, 0, true);
+            final int curY = sv.getScrollY();
+            ctrl.pushSheetBack(() -> showSettingsSheet(curY));
+            showThemeSheet(Theme.CAT_ALL, 0, false);
         });
 
         LinearLayout swatchDots = new LinearLayout(ctx);
         swatchDots.setOrientation(LinearLayout.HORIZONTAL);
         swatchDots.setGravity(Gravity.CENTER_VERTICAL);
         swatchDots.setPadding(Theme.dp(ctx, 6), Theme.dp(ctx, 5), Theme.dp(ctx, 6), Theme.dp(ctx, 5));
-        swatchDots.setBackground(Theme.rect(th.BG, th.BORDER, Math.max(1, Theme.dp(ctx, 1f)), Theme.dp(ctx, 8)));
+        swatchDots.setBackground(Theme.rect(th.SURFACE_ALT, Color.TRANSPARENT, 0, Theme.dp(ctx, 8)));
         View d1 = new View(ctx); d1.setBackground(Theme.circle(th.INK, Color.TRANSPARENT, 0));
         View d2 = new View(ctx); d2.setBackground(Theme.circle(th.BLUE, Color.TRANSPARENT, 0));
         LinearLayout.LayoutParams d2Lp = new LinearLayout.LayoutParams(Theme.dp(ctx, 10), Theme.dp(ctx, 10));
@@ -409,6 +419,8 @@ final class SettingsThemeSheets {
         // Quick 1-tap theme chips inside Settings
         HorizontalScrollView qScroll = new HorizontalScrollView(ctx);
         qScroll.setHorizontalScrollBarEnabled(false);
+        qScroll.setHorizontalFadingEdgeEnabled(true);
+        qScroll.setFadingEdgeLength(Theme.dp(ctx, 20));
         LinearLayout.LayoutParams qsLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         qsLp.topMargin = Theme.dp(ctx, 10);
@@ -420,14 +432,14 @@ final class SettingsThemeSheets {
         String[] quickIds = {"obsidian", "oled_black", "black_cyan", "black_crimson", "midnight", "aurora", "forest", "amethyst", "light", "warm_paper"};
         for (final String qid : quickIds) {
             final Theme.ThemeSpec sp = Theme.findPreset(qid);
-            Theme pv = new Theme(sp.id, "auto");
+            Theme pv = new Theme(sp.id, th.accentId);
             boolean act = sp.id.equals(th.themeId);
             LinearLayout chip = new LinearLayout(ctx);
             chip.setOrientation(LinearLayout.HORIZONTAL);
             chip.setGravity(Gravity.CENTER_VERTICAL);
-            chip.setPadding(Theme.dp(ctx, 8), Theme.dp(ctx, 5), Theme.dp(ctx, 10), Theme.dp(ctx, 5));
-            chip.setBackground(Theme.rect(act ? pv.BLUE_SUBTLE : pv.BG,
-                act ? pv.BLUE : th.BORDER, Math.max(1, Theme.dp(ctx, 1f)), Theme.dp(ctx, 99)));
+            chip.setPadding(Theme.dp(ctx, 9), Theme.dp(ctx, 6), Theme.dp(ctx, 11), Theme.dp(ctx, 6));
+            chip.setBackground(Theme.rect(act ? pv.BLUE_SUBTLE : pv.SURFACE_ALT,
+                act ? pv.BLUE : Color.TRANSPARENT, act ? Math.max(1, Theme.dp(ctx, 1f)) : 0, Theme.dp(ctx, 99)));
             LinearLayout.LayoutParams chLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             chLp.rightMargin = Theme.dp(ctx, 6);
@@ -442,17 +454,16 @@ final class SettingsThemeSheets {
             chip.addView(UiWidgets.text(ctx, sp.name, 11.5f, act ? th.INK : pv.INK, act));
             chip.setOnClickListener(v -> {
                 host.haptics().tick(v);
-                Spring.pop(v, 0.92f);
-                host.onSetTheme(sp.id, "auto", false, Theme.CAT_ALL, 0);
+                host.onSetTheme(sp.id, th.accentId, false, Theme.CAT_ALL, 0);
             });
             qRow.addView(chip);
         }
 
-        // Providers, YOLO Mode & Per-Provider Defaults
-        body.addView(UiWidgets.text(ctx, "Providers & YOLO Mode", 12.5f, th.MUTED, true));
+        // Providers, Execution Engine & Permissions (unified — no duplicate standalone engine section)
+        body.addView(UiWidgets.text(ctx, "Providers & Permissions", 12.5f, th.MUTED, true));
         LinearLayout provCard = new LinearLayout(ctx);
         provCard.setOrientation(LinearLayout.VERTICAL);
-        provCard.setBackground(Theme.rect(th.SURFACE, th.BORDER, Math.max(1, Theme.dp(ctx, 1f)), Theme.dp(ctx, 12)));
+        provCard.setBackground(Theme.rect(th.SURFACE, Color.TRANSPARENT, 0, Theme.dp(ctx, 14)));
         LinearLayout.LayoutParams pvLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         pvLp.topMargin = Theme.dp(ctx, 6);
@@ -466,12 +477,61 @@ final class SettingsThemeSheets {
         boolean allYoloNow = "yolo".equals(host.getProviderApprovalMode("gemini"))
             && "yolo".equals(host.getProviderApprovalMode("codex"))
             && "yolo".equals(host.getProviderApprovalMode("claude"));
-        provCard.addView(ctrl.switchRow("\u26A1 YOLO Mode (All Providers)",
+        provCard.addView(ctrl.switchRow("YOLO Mode (All Providers)",
             "Auto-approve tools & edits on Codex, Claude & Gemini ACP",
             allYoloNow, newOn -> {
                 host.setYoloAllProviders(newOn);
                 provSummaryTv.setText(buildAllProvidersSummary());
             }));
+        provCard.addView(UiWidgets.hairline(ctx, th, 12));
+
+        // Gemini New Chat Engine folded cleanly inside Providers & Permissions
+        LinearLayout engBlock = new LinearLayout(ctx);
+        engBlock.setOrientation(LinearLayout.VERTICAL);
+        engBlock.setPadding(Theme.dp(ctx, 12), Theme.dp(ctx, 9), Theme.dp(ctx, 12), Theme.dp(ctx, 10));
+        engBlock.addView(UiWidgets.text(ctx, "Gemini New Chat Engine", 12f, th.MUTED, true));
+        LinearLayout engSeg = new LinearLayout(ctx);
+        engSeg.setOrientation(LinearLayout.HORIZONTAL);
+        engSeg.setPadding(Theme.dp(ctx, 3), Theme.dp(ctx, 3), Theme.dp(ctx, 3), Theme.dp(ctx, 3));
+        engSeg.setBackground(Theme.rect(th.SURFACE_ALT, Color.TRANSPARENT, 0, Theme.dp(ctx, 10)));
+        LinearLayout.LayoutParams egLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        egLp.topMargin = Theme.dp(ctx, 6);
+        final boolean acpNow = "acp".equalsIgnoreCase(host.getChatEngine());
+        final String[] engLabels = {"Desktop Sync", "Interactive ACP"};
+        final TextView[] engBtns = new TextView[2];
+        for (int eIdx = 0; eIdx < 2; eIdx++) {
+            final boolean isAcp = (eIdx == 1);
+            boolean act = (isAcp == acpNow);
+            TextView tv = UiWidgets.text(ctx, engLabels[eIdx], 12f, act ? th.INK : th.FAINT, act);
+            tv.setGravity(Gravity.CENTER);
+            tv.setPadding(0, Theme.dp(ctx, 6.5f), 0, Theme.dp(ctx, 6.5f));
+            if (act) tv.setBackground(Theme.rect(th.SURFACE_HOVER, Color.TRANSPARENT, 0, Theme.dp(ctx, 8)));
+            Spring.attachPressSpring(tv, 0.96f);
+            tv.setOnClickListener(v -> {
+                host.haptics().tick(v);
+                host.setChatEngine(isAcp ? "acp" : "desktop");
+                provSummaryTv.setText(buildAllProvidersSummary());
+                for (int k = 0; k < 2; k++) {
+                    boolean a = ((k == 1) == isAcp);
+                    engBtns[k].setTextColor(a ? th.INK : th.FAINT);
+                    engBtns[k].setTypeface(a ? Typeface.create("sans-serif-medium", Typeface.NORMAL) : Typeface.DEFAULT);
+                    engBtns[k].setBackground(a ? Theme.rect(th.SURFACE_HOVER, Color.TRANSPARENT, 0, Theme.dp(ctx, 8)) : null);
+                }
+            });
+            engBtns[eIdx] = tv;
+            engSeg.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        engBlock.addView(engSeg, egLp);
+        String agyHint = host.api().isLastAgyReady()
+            ? "Interactive ACP supports remote approvals & instant stop"
+            : (host.api().isLastAgyInstalled()
+                ? "Sign in with 'agy' on PC to enable Interactive ACP"
+                : "agy CLI not detected on host PC");
+        TextView agyHintTv = UiWidgets.text(ctx, agyHint, 11f, th.FAINT, false);
+        agyHintTv.setPadding(Theme.dp(ctx, 2), Theme.dp(ctx, 5), Theme.dp(ctx, 2), 0);
+        engBlock.addView(agyHintTv);
+        provCard.addView(engBlock);
         provCard.addView(UiWidgets.hairline(ctx, th, 12));
 
         LinearLayout allProvRow = new LinearLayout(ctx);
@@ -483,33 +543,35 @@ final class SettingsThemeSheets {
         Spring.attachPressSpring(allProvRow, 0.985f);
         allProvRow.setOnClickListener(v -> {
             host.haptics().tick(v);
+            final int curY = sv.getScrollY();
+            ctrl.pushSheetBack(() -> showSettingsSheet(curY));
             showProviderSettingsSheet(host.getSelectedProvider());
         });
         ImageView apIc = new ImageView(ctx);
-        apIc.setImageDrawable(new AgIcons("settings", th.BLUE_TEXT).size(Theme.dp(ctx, 16)));
+        apIc.setImageDrawable(new AgIcons("sliders", th.BLUE_TEXT).size(Theme.dp(ctx, 16)));
         allProvRow.addView(apIc, new LinearLayout.LayoutParams(Theme.dp(ctx, 16), Theme.dp(ctx, 16)));
         LinearLayout apCol = new LinearLayout(ctx);
         apCol.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams apcLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         apcLp.leftMargin = Theme.dp(ctx, 10);
-        apCol.addView(UiWidgets.text(ctx, "Configure Each Provider", 13.5f, th.INK, true));
-        apCol.addView(UiWidgets.text(ctx, "Gemini ACP/Desktop, Codex & Claude models, effort & YOLO", 11.5f, th.FAINT, false));
+        apCol.addView(UiWidgets.text(ctx, "Per-Provider Defaults", 13.5f, th.INK, true));
+        apCol.addView(UiWidgets.text(ctx, "Models, reasoning effort & approval policies", 11.5f, th.FAINT, false));
         allProvRow.addView(apCol, apcLp);
         allProvRow.addView(UiWidgets.boldText(ctx, "Open \u203a", 12f, th.BLUE_TEXT));
         provCard.addView(allProvRow);
 
-        // Liquid Glass & Global Illumination atmosphere control
-        body.addView(UiWidgets.text(ctx, "Glass & GI Atmosphere", 12.5f, th.MUTED, true));
+        // Glass & Lighting control
+        body.addView(UiWidgets.text(ctx, "Glass & Lighting", 12.5f, th.MUTED, true));
         LinearLayout glassSeg = new LinearLayout(ctx);
         glassSeg.setOrientation(LinearLayout.HORIZONTAL);
         glassSeg.setPadding(Theme.dp(ctx, 3), Theme.dp(ctx, 3), Theme.dp(ctx, 3), Theme.dp(ctx, 3));
-        glassSeg.setBackground(Theme.rect(th.SURFACE, th.BORDER, Math.max(1, Theme.dp(ctx, 1f)), Theme.dp(ctx, 12)));
+        glassSeg.setBackground(Theme.rect(th.SURFACE, Color.TRANSPARENT, 0, Theme.dp(ctx, 12)));
         LinearLayout.LayoutParams gbLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         gbLp.topMargin = Theme.dp(ctx, 6);
         gbLp.bottomMargin = Theme.dp(ctx, 14);
         final String curGlass = host.getGlassMode();
-        final String[][] glassModes = {{"full", "Full Glass & GI"}, {"subtle", "Subtle"}};
+        final String[][] glassModes = {{"full", "Full Glass"}, {"subtle", "Subtle"}};
         final TextView[] glassSegTvs = new TextView[glassModes.length];
         for (int idx = 0; idx < glassModes.length; idx++) {
             final int pos = idx;
@@ -528,7 +590,6 @@ final class SettingsThemeSheets {
                     glassSegTvs[k].setTextColor(a ? th.INK : th.FAINT);
                     glassSegTvs[k].setTypeface(a ? Typeface.create("sans-serif-medium", Typeface.NORMAL) : Typeface.DEFAULT);
                     glassSegTvs[k].setBackground(a ? Theme.rect(th.SURFACE_HOVER, Color.TRANSPARENT, 0, Theme.dp(ctx, 9)) : null);
-                    if (a) Spring.pop(glassSegTvs[k], 0.94f);
                 }
             });
             glassSegTvs[idx] = tv;
@@ -536,18 +597,18 @@ final class SettingsThemeSheets {
         }
         body.addView(glassSeg, gbLp);
 
-        // Composer default inside chat (in-place FLIP!)
-        body.addView(UiWidgets.text(ctx, "In-Chat Composer Default", 12.5f, th.MUTED, true));
+        // Composer Target inside chat (unified labels across Settings, Model Picker & Composer Actions)
+        body.addView(UiWidgets.text(ctx, "Composer Target", 12.5f, th.MUTED, true));
         LinearLayout sendSeg = new LinearLayout(ctx);
         sendSeg.setOrientation(LinearLayout.HORIZONTAL);
         sendSeg.setPadding(Theme.dp(ctx, 3), Theme.dp(ctx, 3), Theme.dp(ctx, 3), Theme.dp(ctx, 3));
-        sendSeg.setBackground(Theme.rect(th.SURFACE, th.BORDER, Math.max(1, Theme.dp(ctx, 1f)), Theme.dp(ctx, 12)));
+        sendSeg.setBackground(Theme.rect(th.SURFACE, Color.TRANSPARENT, 0, Theme.dp(ctx, 12)));
         LinearLayout.LayoutParams sgLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         sgLp.topMargin = Theme.dp(ctx, 6);
         sgLp.bottomMargin = Theme.dp(ctx, 14);
         String ct = host.getComposerTarget();
-        final String[][] targets = {{"reply", "Reply here"}, {"new", "New chat"}, {"followup", "Follow-up"}};
+        final String[][] targets = {{"reply", "Reply in chat"}, {"new", "New chat"}, {"followup", "Follow-up"}};
         final TextView[] setSegTvs = new TextView[targets.length];
         for (int idx = 0; idx < targets.length; idx++) {
             final int pos = idx;
@@ -566,7 +627,6 @@ final class SettingsThemeSheets {
                     setSegTvs[k].setTextColor(a ? th.INK : th.FAINT);
                     setSegTvs[k].setTypeface(a ? Typeface.create("sans-serif-medium", Typeface.NORMAL) : Typeface.DEFAULT);
                     setSegTvs[k].setBackground(a ? Theme.rect(th.SURFACE_HOVER, Color.TRANSPARENT, 0, Theme.dp(ctx, 9)) : null);
-                    if (a) Spring.pop(setSegTvs[k], 0.94f);
                 }
             });
             setSegTvs[idx] = tv;
@@ -574,57 +634,62 @@ final class SettingsThemeSheets {
         }
         body.addView(sendSeg, sgLp);
 
-        // Chat Display switches (animated in-place without sheet reload!)
-        body.addView(UiWidgets.text(ctx, "Agent Canvas", 12.5f, th.MUTED, true));
+        // Chat Display switches (animated in-place without sheet reload)
+        body.addView(UiWidgets.text(ctx, "Chat Display", 12.5f, th.MUTED, true));
         LinearLayout prefsGroup = new LinearLayout(ctx);
         prefsGroup.setOrientation(LinearLayout.VERTICAL);
-        prefsGroup.setBackground(Theme.rect(th.SURFACE, th.BORDER, Math.max(1, Theme.dp(ctx, 1f)), Theme.dp(ctx, 12)));
+        prefsGroup.setBackground(Theme.rect(th.SURFACE, Color.TRANSPARENT, 0, Theme.dp(ctx, 14)));
         LinearLayout.LayoutParams pgLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         pgLp.topMargin = Theme.dp(ctx, 6);
         pgLp.bottomMargin = Theme.dp(ctx, 14);
         body.addView(prefsGroup, pgLp);
 
-        prefsGroup.addView(ctrl.switchRow("Keep Screen Awake", "Prevent sleep during live agent runs",
+        prefsGroup.addView(ctrl.switchRow("Full Progress Timeline", "Keep every step, thought & output expanded",
+            host.isFullProgressMode(), newOn -> {
+                host.setFullProgressMode(newOn);
+            }));
+        prefsGroup.addView(UiWidgets.hairline(ctx, th, 12));
+        prefsGroup.addView(ctrl.switchRow("Keep Screen Awake", "Prevent sleep while an agent runs",
             host.isKeepAwake(), newOn -> {
                 host.setKeepAwake(newOn);
                 host.onPrefsChanged();
             }));
         prefsGroup.addView(UiWidgets.hairline(ctx, th, 12));
-        prefsGroup.addView(ctrl.switchRow("Include Thought Process", "Show reasoning inside Worked disclosure",
+        prefsGroup.addView(ctrl.switchRow("Show Reasoning", "Display thought steps inside activity blocks",
             host.isShowThinking(), newOn -> {
                 host.setShowThinking(newOn);
                 host.onPrefsChanged();
             }));
         prefsGroup.addView(UiWidgets.hairline(ctx, th, 12));
-        prefsGroup.addView(ctrl.switchRow("Include Tool Steps", "Show file reads, edits, and commands",
+        prefsGroup.addView(ctrl.switchRow("Show Tool Steps", "Display file reads, edits & shell commands",
             host.isShowTools(), newOn -> {
                 host.setShowTools(newOn);
                 host.onPrefsChanged();
             }));
         prefsGroup.addView(UiWidgets.hairline(ctx, th, 12));
-        prefsGroup.addView(ctrl.switchRow("Reply Completion Haptic", "Pulse gently when an active turn finishes",
+        prefsGroup.addView(ctrl.switchRow("Completion Haptic", "Subtle pulse when a turn finishes",
             host.isNotifyOnComplete(), newOn -> {
                 host.setNotifyOnComplete(newOn);
             }));
         prefsGroup.addView(UiWidgets.hairline(ctx, th, 12));
-        prefsGroup.addView(ctrl.switchRow("Background Alert Monitor", "Foreground listener for finishes, approvals & low quota",
+        prefsGroup.addView(ctrl.switchRow("Background Alerts", "Notify on finishes, approvals & low quota",
             host.isBackgroundMonitorEnabled(), newOn -> {
                 host.setBackgroundMonitorEnabled(newOn);
             }));
 
-        // Home Feed Order (keep created-time order by default so live agents don't jump around)
+        // Home Feed Order (Most Recent strictly chronological vs Pinned & Active boosted to top)
         body.addView(UiWidgets.text(ctx, "Home Feed Order", 12.5f, th.MUTED, true));
         LinearLayout sortSeg = new LinearLayout(ctx);
         sortSeg.setOrientation(LinearLayout.HORIZONTAL);
         sortSeg.setPadding(Theme.dp(ctx, 3), Theme.dp(ctx, 3), Theme.dp(ctx, 3), Theme.dp(ctx, 3));
-        sortSeg.setBackground(Theme.rect(th.SURFACE, th.BORDER, Math.max(1, Theme.dp(ctx, 1f)), Theme.dp(ctx, 12)));
+        sortSeg.setBackground(Theme.rect(th.SURFACE, Color.TRANSPARENT, 0, Theme.dp(ctx, 12)));
         LinearLayout.LayoutParams srtLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         srtLp.topMargin = Theme.dp(ctx, 6);
         srtLp.bottomMargin = Theme.dp(ctx, 14);
         final boolean sortRecentNow = host.isHomeSortByRecent();
-        final String[] sortLabels = {"Newest created (Stable)", "Recent activity"};
+        final String[] sortLabels = {"Pinned & Active", "Most recent"};
         final TextView[] sortBtns = new TextView[2];
         for (int sIdx = 0; sIdx < 2; sIdx++) {
             final boolean isRecent = (sIdx == 1);
@@ -642,7 +707,6 @@ final class SettingsThemeSheets {
                     sortBtns[k].setTextColor(a ? th.INK : th.FAINT);
                     sortBtns[k].setTypeface(a ? Typeface.create("sans-serif-medium", Typeface.NORMAL) : Typeface.DEFAULT);
                     sortBtns[k].setBackground(a ? Theme.rect(th.SURFACE_HOVER, Color.TRANSPARENT, 0, Theme.dp(ctx, 9)) : null);
-                    if (a) Spring.pop(sortBtns[k], 0.94f);
                 }
             });
             sortBtns[sIdx] = tv;
@@ -650,64 +714,18 @@ final class SettingsThemeSheets {
         }
         body.addView(sortSeg, srtLp);
 
-        // New Chat Engine toggle (Desktop Sync vs Official Interactive ACP)
-        body.addView(UiWidgets.text(ctx, "New Chat Engine", 12.5f, th.MUTED, true));
-        LinearLayout engSeg = new LinearLayout(ctx);
-        engSeg.setOrientation(LinearLayout.HORIZONTAL);
-        engSeg.setPadding(Theme.dp(ctx, 3), Theme.dp(ctx, 3), Theme.dp(ctx, 3), Theme.dp(ctx, 3));
-        engSeg.setBackground(Theme.rect(th.SURFACE, th.BORDER, Math.max(1, Theme.dp(ctx, 1f)), Theme.dp(ctx, 12)));
-        LinearLayout.LayoutParams egLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        egLp.topMargin = Theme.dp(ctx, 6);
-        egLp.bottomMargin = Theme.dp(ctx, 4);
-        final boolean acpNow = "acp".equalsIgnoreCase(host.getChatEngine());
-        final String[] engLabels = {"Desktop Sync", "Interactive ACP"};
-        final TextView[] engBtns = new TextView[2];
-        for (int eIdx = 0; eIdx < 2; eIdx++) {
-            final boolean isAcp = (eIdx == 1);
-            boolean act = (isAcp == acpNow);
-            TextView tv = UiWidgets.text(ctx, engLabels[eIdx], 12f, act ? th.INK : th.FAINT, act);
-            tv.setGravity(Gravity.CENTER);
-            tv.setPadding(0, Theme.dp(ctx, 7), 0, Theme.dp(ctx, 7));
-            if (act) tv.setBackground(Theme.rect(th.SURFACE_HOVER, Color.TRANSPARENT, 0, Theme.dp(ctx, 9)));
-            Spring.attachPressSpring(tv, 0.96f);
-            tv.setOnClickListener(v -> {
-                host.haptics().tick(v);
-                host.setChatEngine(isAcp ? "acp" : "desktop");
-                for (int k = 0; k < 2; k++) {
-                    boolean a = ((k == 1) == isAcp);
-                    engBtns[k].setTextColor(a ? th.INK : th.FAINT);
-                    engBtns[k].setTypeface(a ? Typeface.create("sans-serif-medium", Typeface.NORMAL) : Typeface.DEFAULT);
-                    engBtns[k].setBackground(a ? Theme.rect(th.SURFACE_HOVER, Color.TRANSPARENT, 0, Theme.dp(ctx, 9)) : null);
-                    if (a) Spring.pop(engBtns[k], 0.94f);
-                }
-            });
-            engBtns[eIdx] = tv;
-            engSeg.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        }
-        body.addView(engSeg, egLp);
-        String agyHint = host.api().isLastAgyReady()
-            ? "Interactive ACP supports remote approvals & instant stop (agy ACP ready)"
-            : (host.api().isLastAgyInstalled()
-                ? "Run 'agy' once on PC to sign in for ACP & /btw"
-                : "Official agy CLI not detected on host PC");
-        TextView agyHintTv = UiWidgets.text(ctx, agyHint, 11f, th.FAINT, false);
-        LinearLayout.LayoutParams ahLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        ahLp.bottomMargin = Theme.dp(ctx, 14);
-        agyHintTv.setPadding(Theme.dp(ctx, 4), Theme.dp(ctx, 2), Theme.dp(ctx, 4), 0);
-        body.addView(agyHintTv, ahLp);
-
-        // Quick shortcut to Usage & Token Meters (keeps Home header uncluttered)
+        // Quick shortcut to Usage & Quotas
         LinearLayout usageCard = new LinearLayout(ctx);
         usageCard.setOrientation(LinearLayout.HORIZONTAL);
         usageCard.setGravity(Gravity.CENTER_VERTICAL);
         usageCard.setPadding(Theme.dp(ctx, 12), Theme.dp(ctx, 10), Theme.dp(ctx, 12), Theme.dp(ctx, 10));
-        usageCard.setBackground(Theme.rect(th.SURFACE, th.BORDER, Math.max(1, Theme.dp(ctx, 1f)), Theme.dp(ctx, 12)));
+        usageCard.setBackground(Theme.rect(th.SURFACE, Color.TRANSPARENT, 0, Theme.dp(ctx, 14)));
         usageCard.setClickable(true);
         Spring.attachPressSpring(usageCard, 0.985f);
         usageCard.setOnClickListener(v -> {
             host.haptics().tick(v);
+            final int curY = sv.getScrollY();
+            ctrl.pushSheetBack(() -> showSettingsSheet(curY));
             host.onOpenUsageSheet();
         });
         ImageView ugIc = new ImageView(ctx);
@@ -717,8 +735,8 @@ final class SettingsThemeSheets {
         ugTextCol.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams ugTLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         ugTLp.leftMargin = Theme.dp(ctx, 10);
-        ugTextCol.addView(UiWidgets.text(ctx, "Usage & Token Meters", 13.5f, th.INK, true));
-        ugTextCol.addView(UiWidgets.text(ctx, "Context window, 5h/7d & local totals", 11.5f, th.FAINT, false));
+        ugTextCol.addView(UiWidgets.text(ctx, "Usage & Quotas", 13.5f, th.INK, true));
+        ugTextCol.addView(UiWidgets.text(ctx, "Credits, 5h/7d windows, spend & cache savings", 11.5f, th.FAINT, false));
         usageCard.addView(ugTextCol, ugTLp);
         usageCard.addView(UiWidgets.boldText(ctx, "Open \u203a", 12f, th.BLUE_TEXT));
         LinearLayout.LayoutParams ucLp = new LinearLayout.LayoutParams(
@@ -731,7 +749,7 @@ final class SettingsThemeSheets {
         LinearLayout bGroup = new LinearLayout(ctx);
         bGroup.setOrientation(LinearLayout.VERTICAL);
         bGroup.setPadding(Theme.dp(ctx, 12), Theme.dp(ctx, 12), Theme.dp(ctx, 12), Theme.dp(ctx, 12));
-        bGroup.setBackground(Theme.rect(th.SURFACE, th.BORDER, Math.max(1, Theme.dp(ctx, 1f)), Theme.dp(ctx, 12)));
+        bGroup.setBackground(Theme.rect(th.SURFACE, Color.TRANSPARENT, 0, Theme.dp(ctx, 14)));
         LinearLayout.LayoutParams bgLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         bgLp.topMargin = Theme.dp(ctx, 6);
@@ -740,43 +758,94 @@ final class SettingsThemeSheets {
 
         String ep = host.api().getActiveLabel();
         long lat = host.api().getLastLatencyMs();
-        bGroup.addView(UiWidgets.text(ctx, lat >= 0 ? (ep + " \u00B7 " + lat + "ms") : ep,
-            12f, lat >= 0 ? th.GREEN : th.RED, true));
+        boolean healthyEp = lat >= 0 && !"Unauthorized".equalsIgnoreCase(ep) && !"Offline".equalsIgnoreCase(ep);
+        bGroup.addView(UiWidgets.text(ctx, healthyEp ? (ep + " \u00B7 " + lat + "ms") : ep,
+            12f, healthyEp ? th.GREEN : th.RED, true));
 
         bGroup.addView(ctrl.fieldTitle("LAN URL"));
         final EditText lanEt = ctrl.settingsInput(host.api().getLanUrl(), "http://192.168.1.100:4420");
+        lanEt.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        lanEt.setImeOptions(EditorInfo.IME_ACTION_NEXT);
         bGroup.addView(lanEt);
 
         bGroup.addView(ctrl.fieldTitle("Tailscale URL"));
         final EditText tsEt = ctrl.settingsInput(host.api().getTailscaleUrl(), "https://host.tailnet.ts.net or http://100.64.0.1:4420");
+        tsEt.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        tsEt.setImeOptions(EditorInfo.IME_ACTION_NEXT);
         bGroup.addView(tsEt);
 
         bGroup.addView(ctrl.fieldTitle("Bearer Token"));
+        LinearLayout tokRow = new LinearLayout(ctx);
+        tokRow.setOrientation(LinearLayout.HORIZONTAL);
+        tokRow.setGravity(Gravity.CENTER_VERTICAL);
+        tokRow.setBackground(Theme.rect(th.SURFACE_ALT, Color.TRANSPARENT, 0, Theme.dp(ctx, 10)));
         final EditText tokEt = ctrl.settingsInput(host.api().getToken(), "Bridge token");
-        bGroup.addView(tokEt);
+        tokEt.setBackground(null);
+        tokEt.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        tokEt.setTransformationMethod(PasswordTransformationMethod.getInstance());
+        tokEt.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        tokRow.addView(tokEt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        final boolean[] tokVisible = {false};
+        final ImageView[] eyeIvRef = new ImageView[1];
+        FrameLayout eyeBtn = new FrameLayout(ctx);
+        eyeBtn.setBackground(Theme.hoverBg(Color.TRANSPARENT, th.SURFACE_HOVER, Theme.dp(ctx, 10)));
+        eyeBtn.setClickable(true);
+        eyeBtn.setContentDescription("Show token");
+        Spring.attachPressSpring(eyeBtn, 0.90f);
+        ImageView eyeIv = new ImageView(ctx);
+        eyeIv.setImageDrawable(new AgIcons("eye", th.MUTED).size(Theme.dp(ctx, 17)));
+        eyeIvRef[0] = eyeIv;
+        eyeBtn.addView(eyeIv, new FrameLayout.LayoutParams(Theme.dp(ctx, 17), Theme.dp(ctx, 17), Gravity.CENTER));
+        eyeBtn.setOnClickListener(v -> {
+            host.haptics().tick(v);
+            tokVisible[0] = !tokVisible[0];
+            int selPos = tokEt.getSelectionEnd();
+            tokEt.setTransformationMethod(tokVisible[0] ? null : PasswordTransformationMethod.getInstance());
+            if (selPos >= 0 && selPos <= tokEt.getText().length()) tokEt.setSelection(selPos);
+            eyeIvRef[0].setImageDrawable(new AgIcons(tokVisible[0] ? "eye_off" : "eye", th.MUTED).size(Theme.dp(ctx, 17)));
+            eyeBtn.setContentDescription(tokVisible[0] ? "Hide token" : "Show token");
+        });
+        tokRow.addView(eyeBtn, new LinearLayout.LayoutParams(Theme.dp(ctx, 44), Theme.dp(ctx, 44)));
+        bGroup.addView(tokRow);
 
-        TextView saveBtn = UiWidgets.boldText(ctx, "Save & Test Connection", 13f, th.ON_BLUE);
+        final TextView saveBtn = UiWidgets.boldText(ctx, "Save & Test Connection", 13f, th.ON_BLUE);
         saveBtn.setGravity(Gravity.CENTER);
-        saveBtn.setPadding(0, Theme.dp(ctx, 10), 0, Theme.dp(ctx, 10));
+        saveBtn.setPadding(0, Theme.dp(ctx, 11), 0, Theme.dp(ctx, 11));
         saveBtn.setBackground(Theme.rect(th.BLUE, Color.TRANSPARENT, 0, Theme.dp(ctx, 10)));
         saveBtn.setClickable(true);
         Spring.attachPressSpring(saveBtn, 0.96f);
         saveBtn.setOnClickListener(v -> {
+            if (!saveBtn.isEnabled()) return;
             host.haptics().confirm(v);
             host.hideKeyboard(tokEt);
-            host.onTestBridge(lanEt.getText().toString(), tsEt.getText().toString(), tokEt.getText().toString());
+            saveBtn.setEnabled(false);
+            saveBtn.setAlpha(0.6f);
+            saveBtn.setText("Testing\u2026");
+            host.onTestBridge(lanEt.getText().toString(), tsEt.getText().toString(), tokEt.getText().toString(),
+                settingsGen, sv.getScrollY());
         });
         LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         sbLp.topMargin = Theme.dp(ctx, 12);
         bGroup.addView(saveBtn, sbLp);
 
-        body.addView(ctrl.diagLine("Language Server", host.api().isLastLsConnected() ? "Connected" : "Unknown"));
-        body.addView(ctrl.diagLine("Antigravity CLI (ACP)",
+        body.addView(UiWidgets.text(ctx, "Diagnostics", 12.5f, th.MUTED, true));
+        LinearLayout diagCard = ctrl.makeCardBox();
+        LinearLayout.LayoutParams dcLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dcLp.topMargin = Theme.dp(ctx, 6);
+        dcLp.bottomMargin = Theme.dp(ctx, 8);
+        diagCard.addView(ctrl.diagLine("Language Server", host.api().isLastLsConnected() ? "Connected" : "Unknown"));
+        diagCard.addView(ctrl.diagLine("Antigravity CLI (ACP)",
             host.api().isLastAgyReady() ? "Ready" : (host.api().isLastAgyInstalled() ? "Installed (Sign-in needed)" : "Not installed")));
-        body.addView(ctrl.diagLine("Codex App-Server", host.api().isLastCodexEnabled() ? "Ready" : "Not configured"));
-        body.addView(ctrl.diagLine("Claude Code SDK", host.api().isLastClaudeEnabled() ? "Ready" : "Not configured"));
-        body.addView(ctrl.diagLine("Android", "API " + Build.VERSION.SDK_INT + " (" + Build.VERSION.RELEASE + ")"));
+        diagCard.addView(ctrl.diagLine("Codex App-Server", host.api().isLastCodexEnabled() ? "Ready" : "Not configured"));
+        diagCard.addView(ctrl.diagLine("Claude Code SDK", host.api().isLastClaudeEnabled() ? "Ready" : "Not configured"));
+        diagCard.addView(ctrl.diagLine("Android", "API " + Build.VERSION.SDK_INT + " (" + Build.VERSION.RELEASE + ")"));
+        body.addView(diagCard, dcLp);
+
+        if (restoreScrollY > 0) {
+            sv.post(() -> sv.scrollTo(0, restoreScrollY));
+        }
     }
 
     private String buildAllProvidersSummary() {
@@ -787,18 +856,27 @@ final class SettingsThemeSheets {
     }
 
     void showProviderSettingsSheet(final String focusProvider) {
+        showProviderSettingsSheet(focusProvider, 0, true);
+    }
+
+    private void showProviderSettingsSheet(final String focusProvider, final int restoreScrollY, final boolean fetchFresh) {
         final Theme th = host.theme();
         boolean morph = ctrl.isModalAlive();
-        FrameLayout refreshBtn = UiWidgets.framelessIconBtn(ctx, th, "refresh", th.MUTED, 16, 32, v -> {
+        final int[] genHolder = {0};
+        final ScrollView[] svRef = new ScrollView[1];
+        FrameLayout refreshBtn = UiWidgets.framelessIconBtn(ctx, th, "refresh", th.MUTED, 16, 42, "Refresh provider settings", v -> {
             host.haptics().tick(v);
             Spring.springRotation(v, 360f, 520f, 28f);
-            host.loadProviderSettings(() -> showProviderSettingsSheet(focusProvider));
+            int curY = svRef[0] != null ? svRef[0].getScrollY() : 0;
+            host.loadProviderSettings(() -> {
+                if (ctrl.isModalAlive(genHolder[0])) showProviderSettingsSheet(focusProvider, curY, false);
+            });
         });
-        LinearLayout sheet = ctrl.openBottomSheet("Provider Settings & YOLO", refreshBtn, !morph);
+        LinearLayout sheet = ctrl.openBottomSheet("Provider Defaults", refreshBtn, !morph);
+        genHolder[0] = ctrl.getModalGen();
 
-        ScrollView sv = new ScrollView(ctx);
-        sv.setLayoutParams(new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ctrl.capSheetBodyPx(520)));
+        final ScrollView sv = ctrl.makeSheetScroll(520);
+        svRef[0] = sv;
         sheet.addView(sv);
 
         LinearLayout body = new LinearLayout(ctx);
@@ -808,19 +886,19 @@ final class SettingsThemeSheets {
         boolean allYolo = "yolo".equals(host.getProviderApprovalMode("gemini"))
             && "yolo".equals(host.getProviderApprovalMode("codex"))
             && "yolo".equals(host.getProviderApprovalMode("claude"));
-        LinearLayout masterCard = new LinearLayout(ctx);
+        final LinearLayout masterCard = new LinearLayout(ctx);
         masterCard.setOrientation(LinearLayout.VERTICAL);
-        masterCard.setBackground(Theme.rect(allYolo ? Theme.withAlpha(th.AMBER, 24) : th.SURFACE,
-            allYolo ? th.AMBER : th.BORDER, Math.max(1, Theme.dp(ctx, 1f)), Theme.dp(ctx, 12)));
+        masterCard.setBackground(Theme.rect(allYolo ? Theme.withAlpha(th.AMBER, 28) : th.SURFACE,
+            Color.TRANSPARENT, 0, Theme.dp(ctx, 14)));
         LinearLayout.LayoutParams mcLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         mcLp.bottomMargin = Theme.dp(ctx, 12);
         body.addView(masterCard, mcLp);
-        masterCard.addView(ctrl.switchRow("\u26A1 Global YOLO Mode (All Providers)",
-            "Enable full auto-approval across Gemini ACP, Codex & Claude Code",
+        masterCard.addView(ctrl.switchRow("Global YOLO Mode",
+            "Auto-approve tools across Gemini ACP, Codex & Claude Code",
             allYolo, newOn -> {
                 host.setYoloAllProviders(newOn);
-                showProviderSettingsSheet(focusProvider);
+                showProviderSettingsSheet(focusProvider, sv.getScrollY(), false);
             }));
 
         String normFocus = Models.normalizeProviderKey(focusProvider);
@@ -830,11 +908,22 @@ final class SettingsThemeSheets {
         else order = new String[]{"gemini", "codex", "claude"};
 
         for (String provKey : order) {
-            body.addView(buildProviderSettingsCard(provKey, provKey.equals(normFocus), focusProvider));
+            body.addView(buildProviderSettingsCard(provKey, provKey.equals(normFocus), focusProvider, sv));
+        }
+
+        if (restoreScrollY > 0) {
+            sv.post(() -> sv.scrollTo(0, restoreScrollY));
+        }
+        if (fetchFresh) {
+            host.loadProviderSettings(() -> {
+                if (ctrl.isModalAlive(genHolder[0])) {
+                    showProviderSettingsSheet(focusProvider, sv.getScrollY(), false);
+                }
+            });
         }
     }
 
-    private View buildProviderSettingsCard(final String provKey, final boolean highlighted, final String focusProvider) {
+    private View buildProviderSettingsCard(final String provKey, final boolean highlighted, final String focusProvider, final ScrollView parentSv) {
         final Theme th = host.theme();
         final boolean isGemini = "gemini".equals(provKey);
         final boolean isCodex = "codex".equals(provKey);
@@ -857,9 +946,8 @@ final class SettingsThemeSheets {
         LinearLayout card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(Theme.dp(ctx, 12), Theme.dp(ctx, 11), Theme.dp(ctx, 12), Theme.dp(ctx, 11));
-        int borderCol = isYolo ? th.AMBER : (highlighted ? th.BLUE : th.BORDER);
-        card.setBackground(Theme.rect(th.SURFACE, borderCol,
-            Math.max(1, Theme.dp(ctx, isYolo || highlighted ? 1.2f : 1f)), Theme.dp(ctx, 12)));
+        int cardBg = isYolo ? th.AMBER_BG : (highlighted ? th.BLUE_SUBTLE : th.SURFACE);
+        card.setBackground(Theme.rect(cardBg, Color.TRANSPARENT, 0, Theme.dp(ctx, 14)));
         LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         cLp.bottomMargin = Theme.dp(ctx, 12);
@@ -893,26 +981,60 @@ final class SettingsThemeSheets {
         hdr.addView(titleCol, tcLp);
 
         TextView modelPill = UiWidgets.boldText(ctx, Models.formatModelHuman(curModel) + " \u203a", 11f, th.BLUE_TEXT);
-        modelPill.setPadding(Theme.dp(ctx, 9), Theme.dp(ctx, 5), Theme.dp(ctx, 9), Theme.dp(ctx, 5));
-        modelPill.setBackground(Theme.rect(th.BLUE_SUBTLE, Color.TRANSPARENT, 0, Theme.dp(ctx, 8)));
+        modelPill.setPadding(Theme.dp(ctx, 10), Theme.dp(ctx, 6), Theme.dp(ctx, 10), Theme.dp(ctx, 6));
+        modelPill.setBackground(Theme.rect(th.SURFACE_ALT, th.BORDER, Math.max(1, Theme.dp(ctx, 1f)), Theme.dp(ctx, 8)));
         modelPill.setClickable(true);
         Spring.attachPressSpring(modelPill, 0.94f);
         modelPill.setOnClickListener(v -> {
             host.haptics().tick(v);
+            final int curY = parentSv != null ? parentSv.getScrollY() : 0;
+            ctrl.pushSheetBack(() -> showProviderSettingsSheet(focusProvider, curY, false));
             host.setSelectedProvider("claude".equals(provKey) ? "claude" : provKey);
             ctrl.showModelPicker(false, pickerProvKey, false);
         });
         hdr.addView(modelPill);
         card.addView(hdr);
 
+        final String[] activeEngineState = {curEngine};
+        final String[] activeEffState = {(curEff == null || curEff.isEmpty()) ? "high" : curEff};
+        final String[] activeApprState = {curAppr};
+        final TextView[] descTvRef = new TextView[1];
+
+        final Runnable refreshCardVisuals = () -> {
+            boolean yoloNow = "yolo".equals(activeApprState[0]);
+            int nextBg = yoloNow ? th.AMBER_BG : (highlighted ? th.BLUE_SUBTLE : th.SURFACE);
+            card.setBackground(Theme.rect(nextBg, Color.TRANSPARENT, 0, Theme.dp(ctx, 14)));
+            if (descTvRef[0] != null) {
+                String d;
+                if (isCodex) {
+                    d = yoloNow ? "Codex policy: approvalPolicy=never \u00b7 sandbox=danger-full-access"
+                        : ("plan".equals(activeApprState[0]) ? "Codex policy: on-request \u00b7 read-only sandbox"
+                        : ("auto".equals(activeApprState[0]) ? "Codex policy: never \u00b7 workspace-write sandbox"
+                        : "Codex policy: on-request \u00b7 workspace-write sandbox"));
+                } else if (isGemini) {
+                    if ("acp".equals(activeEngineState[0])) {
+                        d = yoloNow ? "Interactive ACP auto-approves tools & shell commands (questions still ask)."
+                            : "Interactive ACP mode: " + Models.approvalModeHumanLabel(activeApprState[0]);
+                    } else {
+                        d = "Desktop Sync mirrors PC IDE policy; switch engine to Interactive ACP for remote YOLO.";
+                    }
+                } else {
+                    d = yoloNow ? "Claude permissionMode=bypassPermissions (auto-approves tools)"
+                        : "Claude permissionMode=" + ("auto".equals(activeApprState[0]) ? "acceptEdits" : ("plan".equals(activeApprState[0]) ? "plan" : "default"));
+                }
+                descTvRef[0].setText(d);
+                descTvRef[0].setTextColor(yoloNow ? th.AMBER : th.FAINT);
+            }
+        };
+
         if (isGemini) {
             card.addView(UiWidgets.text(ctx, "Execution Engine", 11.5f, th.MUTED, true));
             ((ViewGroup.MarginLayoutParams) card.getChildAt(card.getChildCount() - 1).getLayoutParams()).topMargin = Theme.dp(ctx, 9);
             String[][] engOpts = {{"desktop", "Desktop Sync"}, {"acp", "Interactive ACP"}};
-            card.addView(buildSettingChipRow(engOpts, curEngine, false, picked -> {
-                host.setChatEngine(picked);
-                host.setProviderSettings("gemini", picked, curModel, curEff, curAppr);
-                showProviderSettingsSheet(focusProvider);
+            card.addView(buildSettingChipRow(engOpts, activeEngineState[0], false, picked -> {
+                activeEngineState[0] = picked;
+                host.setProviderSettings("gemini", picked, curModel, activeEffState[0], activeApprState[0]);
+                refreshCardVisuals.run();
             }));
         }
 
@@ -926,14 +1048,13 @@ final class SettingsThemeSheets {
         String[][] effOpts = "claude".equals(provKey)
             ? new String[][]{{"low", "Low"}, {"medium", "Medium"}, {"high", "High"}, {"max", "Max"}}
             : new String[][]{{"low", "Low"}, {"medium", "Medium"}, {"high", "High"}, {"xhigh", "XHigh"}};
-        String activeEff = (curEff == null || curEff.isEmpty()) ? "high" : curEff;
-        card.addView(buildSettingChipRow(effOpts, activeEff, false, picked -> {
-            host.setProviderSettings(provKey, curEngine, curModel, picked, curAppr);
-            showProviderSettingsSheet(focusProvider);
+        card.addView(buildSettingChipRow(effOpts, activeEffState[0], false, picked -> {
+            activeEffState[0] = picked;
+            host.setProviderSettings(provKey, activeEngineState[0], curModel, picked, activeApprState[0]);
         }));
 
-        // Execution & YOLO Permission Mode
-        TextView modeLbl = UiWidgets.text(ctx, "Permission & YOLO Mode", 11.5f, th.MUTED, true);
+        // Execution & Permission Mode
+        TextView modeLbl = UiWidgets.text(ctx, "Permission Mode", 11.5f, th.MUTED, true);
         LinearLayout.LayoutParams mlLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         mlLp.topMargin = Theme.dp(ctx, 9);
@@ -943,35 +1064,21 @@ final class SettingsThemeSheets {
             {"ask", "Ask"},
             {"auto", "Auto Edits"},
             {"plan", "Plan"},
-            {"yolo", "\u26A1 YOLO"}
+            {"yolo", "YOLO"}
         };
-        card.addView(buildSettingChipRow(apprOpts, curAppr, true, picked -> {
+        card.addView(buildSettingChipRow(apprOpts, activeApprState[0], true, picked -> {
+            activeApprState[0] = picked;
             host.setProviderApprovalMode(provKey, picked);
-            showProviderSettingsSheet(focusProvider);
+            refreshCardVisuals.run();
         }));
 
-        String desc;
-        if (isCodex) {
-            desc = isYolo ? "Codex policy: approvalPolicy=never \u00b7 sandbox=danger-full-access"
-                : ("plan".equals(curAppr) ? "Codex policy: on-request \u00b7 read-only sandbox"
-                : ("auto".equals(curAppr) ? "Codex policy: never \u00b7 workspace-write sandbox"
-                : "Codex policy: on-request \u00b7 workspace-write sandbox"));
-        } else if (isGemini) {
-            if ("acp".equals(curEngine)) {
-                desc = isYolo ? "Interactive ACP auto-approves tool requests & shell commands (questions still ask)."
-                    : "Interactive ACP mode: " + Models.approvalModeHumanLabel(curAppr);
-            } else {
-                desc = "Desktop Sync follows your PC Antigravity IDE approval policy; switch Engine above to Interactive ACP for YOLO.";
-            }
-        } else {
-            desc = isYolo ? "Claude permissionMode=bypassPermissions (auto-approves tools & skips questions)"
-                : "Claude permissionMode=" + ("auto".equals(curAppr) ? "acceptEdits" : ("plan".equals(curAppr) ? "plan" : "default"));
-        }
-        TextView descTv = UiWidgets.text(ctx, desc, 11f, isYolo ? th.AMBER : th.FAINT, false);
+        TextView descTv = UiWidgets.text(ctx, "", 11f, isYolo ? th.AMBER : th.FAINT, false);
+        descTvRef[0] = descTv;
         LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         dLp.topMargin = Theme.dp(ctx, 6);
         card.addView(descTv, dLp);
+        refreshCardVisuals.run();
 
         return card;
     }
@@ -981,17 +1088,21 @@ final class SettingsThemeSheets {
         final Theme th = host.theme();
         HorizontalScrollView hsv = new HorizontalScrollView(ctx);
         hsv.setHorizontalScrollBarEnabled(false);
+        hsv.setHorizontalFadingEdgeEnabled(true);
+        hsv.setFadingEdgeLength(Theme.dp(ctx, 20));
         LinearLayout row = new LinearLayout(ctx);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        for (final String[] opt : opts) {
+        final TextView[] chipTvs = new TextView[opts.length];
+        for (int idx = 0; idx < opts.length; idx++) {
+            final int pos = idx;
+            final String[] opt = opts[idx];
             final boolean sel = opt[0].equalsIgnoreCase(activeKey);
             final boolean isYolo = highlightYolo && "yolo".equals(opt[0]);
-            int fg = sel ? (isYolo ? Color.WHITE : th.ON_BLUE) : (isYolo ? th.AMBER : th.MUTED);
-            int bg = sel ? (isYolo ? th.AMBER : th.BLUE) : th.BG;
-            int border = isYolo && !sel ? th.AMBER : th.BORDER;
+            int fg = sel ? (isYolo ? Theme.contrastOn(th.AMBER) : th.ON_BLUE) : (isYolo ? th.AMBER : th.MUTED);
+            int bg = sel ? (isYolo ? th.AMBER : th.BLUE) : (isYolo ? th.AMBER_BG : th.SURFACE_ALT);
             TextView ch = UiWidgets.text(ctx, opt[1], 11.5f, fg, sel || isYolo);
-            ch.setPadding(Theme.dp(ctx, 10), Theme.dp(ctx, 5.5f), Theme.dp(ctx, 10), Theme.dp(ctx, 5.5f));
-            ch.setBackground(Theme.rect(bg, border, sel ? 0 : Math.max(1, Theme.dp(ctx, 1f)), Theme.dp(ctx, 8)));
+            ch.setPadding(Theme.dp(ctx, 10), Theme.dp(ctx, 6.5f), Theme.dp(ctx, 10), Theme.dp(ctx, 6.5f));
+            ch.setBackground(Theme.rect(bg, Color.TRANSPARENT, 0, Theme.dp(ctx, 9)));
             LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             clp.rightMargin = Theme.dp(ctx, 6);
@@ -999,8 +1110,18 @@ final class SettingsThemeSheets {
             Spring.attachPressSpring(ch, 0.94f);
             ch.setOnClickListener(v -> {
                 host.haptics().tick(v);
+                for (int k = 0; k < opts.length; k++) {
+                    boolean a = (k == pos);
+                    boolean y = highlightYolo && "yolo".equals(opts[k][0]);
+                    int nFg = a ? (y ? Theme.contrastOn(th.AMBER) : th.ON_BLUE) : (y ? th.AMBER : th.MUTED);
+                    int nBg = a ? (y ? th.AMBER : th.BLUE) : (y ? th.AMBER_BG : th.SURFACE_ALT);
+                    chipTvs[k].setTextColor(nFg);
+                    chipTvs[k].setTypeface((a || y) ? Typeface.create("sans-serif-medium", Typeface.NORMAL) : Typeface.DEFAULT);
+                    chipTvs[k].setBackground(Theme.rect(nBg, Color.TRANSPARENT, 0, Theme.dp(ctx, 9)));
+                }
                 onPick.onSubmit(opt[0]);
             });
+            chipTvs[idx] = ch;
             row.addView(ch);
         }
         hsv.addView(row);

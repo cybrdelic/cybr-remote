@@ -40,6 +40,7 @@ export function createProviderRegistry({
   workspaceTools,
   desktopConvCache,
   desktopFeedPreviews,
+  pendingDesktopSends = null,
   localGeminiHistory,
   idleGemHttpCache,
   quickCache,
@@ -56,6 +57,7 @@ export function createProviderRegistry({
   resolveGeminiPermission,
   parseTranscriptQuick,
   parseTranscriptFull,
+  readFullStepDetail,
   normalizeDesktopConversation,
   createNormalizedGeminiConversation,
   invalidateIdleGemCache,
@@ -121,8 +123,10 @@ export function createProviderRegistry({
         ? sendJson(res, 200, { ...ro, queue: messageQueue.getQueue(id) })
         : sendJson(res, 404, { error: "Codex transcript unavailable." });
     },
-    async getCommands(id) {
-      const revertPoints = codexManager.isConfigured() ? await codexManager.getRevertPoints(id).catch(() => []) : [];
+    async getCommands(id, { includeRevertPoints = true } = {}) {
+      const revertPoints = includeRevertPoints && codexManager.isConfigured()
+        ? await codexManager.getRevertPoints(id).catch(() => [])
+        : [];
       return listProviderCommands({ provider: "codex", revertPoints });
     },
     async runCommand(id, cmd, body) {
@@ -150,19 +154,27 @@ export function createProviderRegistry({
       delete payload.referencedPaths;
       return payload;
     },
+    async getFullStepDetail(id, stepId) {
+      if (!codexManager.isConfigured()) return null;
+      return codexManager.getFullStepDetail(id, stepId);
+    },
     async updateAnnotations(id, annotations, rawBody) {
       ensureNative("codex");
       if (typeof rawBody.title === "string") await codexManager.renameThread(id, rawBody.title);
       if (typeof rawBody.archived === "boolean") await codexManager.setArchived(id, rawBody.archived);
       const cfg = await codexManager.setSessionConfig(id, annotations);
       const saved = providerAnnotations.update(id, annotations);
-      readChatFeed.invalidate();
+      readChatFeed.invalidate("codex:");
+      sseHub.emit("transcript_dirty", { convId: id });
+      sseHub.emit("conversations_dirty", { convId: id });
       return { ok: true, annotations: { ...(cfg?.annotations || {}), ...saved } };
     },
     async deleteConversation(id) {
       ensureNative("codex");
       const out = await codexManager.deleteThread(id);
-      readChatFeed.invalidate();
+      messageQueue.clearQueue(id);
+      readChatFeed.invalidate("codex:");
+      sseHub.emit("conversations_dirty", { convId: id });
       return out;
     },
     async forkFollowup(id, body) {
@@ -170,6 +182,9 @@ export function createProviderRegistry({
       const promptText = String(body.prompt || "").trim();
       const split = splitAttachmentInputs(body.attachments);
       const forked = await codexManager.forkThread(id, { model: body.model || "" });
+      if (forked?.conversationId) {
+        providerAnnotations.update(forked.conversationId, { parentConversationId: id, spawnedBy: "fork" });
+      }
       if (promptText || split.allPaths.length) {
         await codexManager.sendMessage(forked.conversationId, {
           text: promptText + formatAttachmentsPrompt(split.codexPromptFiles),
@@ -279,19 +294,27 @@ export function createProviderRegistry({
     async getSubagentTranscript(id, subId) {
       return claudeManager.getSubagentTranscript(id, subId);
     },
+    async getFullStepDetail(id, stepId) {
+      if (!claudeManager.isConfigured()) return null;
+      return claudeManager.getFullStepDetail(id, stepId);
+    },
     async updateAnnotations(id, annotations, rawBody) {
       ensureNative("claude");
       if (typeof rawBody.title === "string") await claudeManager.renameSession(id, rawBody.title);
       if (typeof rawBody.archived === "boolean") await claudeManager.setArchived(id, rawBody.archived);
       const cfg = await claudeManager.setSessionConfig(id, annotations);
       const saved = providerAnnotations.update(id, annotations);
-      readChatFeed.invalidate();
+      readChatFeed.invalidate("claude:");
+      sseHub.emit("transcript_dirty", { convId: id });
+      sseHub.emit("conversations_dirty", { convId: id });
       return { ok: true, annotations: { ...(cfg?.annotations || {}), ...saved } };
     },
     async deleteConversation(id) {
       ensureNative("claude");
       const out = await claudeManager.deleteSession(id);
-      readChatFeed.invalidate();
+      messageQueue.clearQueue(id);
+      readChatFeed.invalidate("claude:");
+      sseHub.emit("conversations_dirty", { convId: id });
       return out;
     },
     async forkFollowup(id, body) {
@@ -299,6 +322,9 @@ export function createProviderRegistry({
       const promptText = String(body.prompt || "").trim();
       const split = splitAttachmentInputs(body.attachments);
       const forked = await claudeManager.forkSession(id, { title: body.title || "" });
+      if (forked?.conversationId) {
+        providerAnnotations.update(forked.conversationId, { parentConversationId: id, spawnedBy: "fork" });
+      }
       if (promptText || split.allPaths.length) {
         await claudeManager.sendMessage(forked.conversationId, {
           text: promptText + formatAttachmentsPrompt(split.claudePromptFiles),
@@ -355,10 +381,14 @@ export function createProviderRegistry({
     resolvePermission(id, body) {
       return resolvePermissionWithFallback(this, id, body, () => acpManager.resolvePermission(id, body.requestId, body));
     },
-    async sendTranscript(req, res, id, { compact }) {
-      const payload = acpManager.getTranscriptPayload(id);
+    async sendTranscript(req, res, id, { cursor, limit, compact }) {
+      const payload = acpManager.getTranscriptPayload(id, { limit, cursor });
       delete payload.referencedPaths;
-      return sendTranscriptResp(res, req, id, { ...payload, queue: messageQueue.getQueue(id) }, { compact });
+      return sendTranscriptResp(res, req, id, { ...payload, queue: messageQueue.getQueue(id) }, {
+        allowEtag: !cursor,
+        cacheKey: `acp:${limit || "all"}:${compact ? 1 : 0}`,
+        compact,
+      });
     },
     async getCommands() {
       return listProviderCommands({ provider: "gemini" });
@@ -380,13 +410,19 @@ export function createProviderRegistry({
       delete subParsed.referencedPaths;
       return { id: subId, ...subParsed };
     },
+    async getFullStepDetail(id, stepId) {
+      return acpManager.getFullStepDetail(id, stepId);
+    },
     async updateAnnotations(id, annotations) {
-      readChatFeed.invalidate();
-      return acpManager.updateAnnotations(id, annotations);
+      const out = acpManager.updateAnnotations(id, annotations);
+      sseHub.emit("transcript_dirty", { convId: id });
+      sseHub.emit("conversations_dirty", { convId: id });
+      return out;
     },
     async deleteConversation(id) {
       const out = acpManager.deleteSession(id);
-      readChatFeed.invalidate();
+      messageQueue.clearQueue(id);
+      sseHub.emit("conversations_dirty", { convId: id });
       return out;
     },
     async forkFollowup(id, body) {
@@ -410,6 +446,8 @@ export function createProviderRegistry({
         model: body.model || srcConv.telemetry?.activeModel || "orchestrator",
         effort: body.effort || body.reasoningEffort || srcConv.annotations?.effort || providerSettings?.resolveEffort?.("gemini") || "",
         approvalMode: body.approvalMode || srcConv.annotations?.approvalMode || providerSettings?.resolveApprovalMode?.("gemini") || "ask",
+        parentConversationId: id,
+        spawnedBy: "fork",
       });
       readChatFeed.invalidate();
       sseHub.emit("conversations_dirty", { convId: acpRes?.conversationId || "" });
@@ -447,23 +485,55 @@ export function createProviderRegistry({
       const runState = (convData?.conversation || convData)?.state?.runState || "";
       if (runState !== "RUN_STATE_IDLE") return false;
       const quick = parseTranscriptQuick(id, runState);
-      return !quick.isWorking && !["running", "stopping", "waiting_input"].includes(quick.derivedState);
+      if (quick.isWorking || ["running", "stopping", "waiting_question", "waiting_permission"].includes(quick.derivedState)) {
+        return false;
+      }
+      // Block auto-drain on interactive ask_question popups, but allow draining on Plan Ready / notify_user idle turns
+      if (quick.derivedState === "waiting_input" && quick.lastTool === "ask_question") {
+        return false;
+      }
+      return true;
     },
     async sendMessage(id, { prompt, attachments }) {
       const fullPrompt = "[MOBILE_USER] " + prompt + formatAttachmentsPrompt(attachments);
-      const result = await runAgentApi(["send-message", id, fullPrompt]);
+      const sentAtMs = Date.now();
+      if (pendingDesktopSends) {
+        pendingDesktopSends.set(id, { prompt: String(prompt || ""), sentAtMs });
+      }
+      feedCoordinator.markRecentlyTouched?.(id);
       invalidateIdleGemCache(id);
       transcriptCache.delete(id);
       quickCache.delete(id);
       desktopFeedPreviews?.delete(id);
-      return { ok: true, conversationId: id, result };
+      sseHub.emit("transcript_dirty", { convId: id });
+      sseHub.emit("conversations_dirty", { convId: id });
+      try {
+        const result = await runAgentApi(["send-message", id, fullPrompt]);
+        invalidateIdleGemCache(id);
+        transcriptCache.delete(id);
+        quickCache.delete(id);
+        desktopFeedPreviews?.delete(id);
+        return { ok: true, conversationId: id, result };
+      } catch (err) {
+        if (pendingDesktopSends?.get(id)?.sentAtMs === sentAtMs) {
+          pendingDesktopSends.delete(id);
+        }
+        invalidateIdleGemCache(id);
+        sseHub.emit("transcript_dirty", { convId: id });
+        sseHub.emit("conversations_dirty", { convId: id });
+        throw err;
+      }
     },
     async stopTurn(id) {
+      pendingDesktopSends?.delete(id);
       const result = await runAgentApi([
         "send-message", "--title=Stop request", id,
         "[MOBILE_STOP] STOP IMMEDIATELY: Cancel your current task, cancel any active goal, and yield back to the user now without taking further actions.",
       ]);
+      invalidateIdleGemCache(id);
+      transcriptCache.delete(id);
       quickCache.delete(id);
+      desktopFeedPreviews?.delete(id);
       return { ok: true, conversationId: id, mode: "stop_signal_sent", result };
     },
     resolvePermission(id, body) {
@@ -473,32 +543,70 @@ export function createProviderRegistry({
       const gemCacheKey = `${id}:${limit || "all"}:${compact ? 1 : 0}`;
       const qVer = messageQueue.getVersion(id);
       const desktopAnn = providerAnnotations.get(id) || {};
-      const annSig = `${desktopAnn.title || ""}|${desktopAnn.model || ""}|${desktopAnn.archived ? 1 : 0}`;
+      const annSig = `${desktopAnn.title || ""}|${desktopAnn.model || ""}|${desktopAnn.effort || ""}|${desktopAnn.approvalMode || ""}|${desktopAnn.archived ? 1 : 0}`;
       const logStatSig = afterStep === -1 && !cursor
         ? safeStatSig(path.join(brainRoot, safeConvDirName(id), ".system_generated", "logs", "transcript.jsonl"))
         : "";
-      if (afterStep === -1 && !cursor) {
+      const hasPendingSend = Boolean(pendingDesktopSends?.has(id));
+      const recentlyTouched = typeof feedCoordinator.isRecentlyTouched === "function"
+        ? feedCoordinator.isRecentlyTouched(id, 8_000)
+        : Boolean(feedCoordinator.recentlyTouchedIds?.has?.(id));
+      if (afterStep === -1 && !cursor && !hasPendingSend) {
         const hit = idleGemHttpCache.get(gemCacheKey);
-        if (hit && hit.runState !== "RUN_STATE_RUNNING" && !feedCoordinator.recentlyTouchedIds.has(id)
+        if (hit && hit.runState !== "RUN_STATE_RUNNING" && !recentlyTouched
             && hit.qVer === qVer && hit.annSig === annSig && hit.statSig === logStatSig
-            && (Date.now() - hit.at < 12000 || req.headers["if-none-match"] === hit.etag)) {
+            && Date.now() - hit.at < 90_000) {
           if (req.headers["if-none-match"] === hit.etag) return sendNotModified(res, hit.etag);
           return sendEncodedJson(res, 200, hit.encoded, req, { ETag: hit.etag });
         }
       }
 
       let lsOk = false;
-      const cachedConv = desktopConvCache.get(id) || localGeminiHistory.find(id) || null;
-      const convData = await callConversationService("GetConversation", { conversationId: id }, AbortSignal.timeout(cachedConv ? 2200 : 4500))
-        .then((resp) => { lsOk = true; return resp; })
-        .catch(() => ({}));
+      const cachedConv = desktopConvCache.get(id)
+        || (typeof localGeminiHistory.findOne === "function" ? localGeminiHistory.findOne(id) : localGeminiHistory.find(id))
+        || null;
+      const lsPromise = callConversationService("GetConversation", { conversationId: id }, AbortSignal.timeout(cachedConv ? 2200 : 4500))
+        .then((resp) => ({ ok: true, resp }))
+        .catch(() => ({ ok: false, resp: {} }));
+      let convData = {};
+      if (cachedConv) {
+        const raced = await Promise.race([
+          lsPromise,
+          new Promise((resolve) => setTimeout(() => resolve(null), 450)),
+        ]);
+        if (raced) {
+          lsOk = raced.ok;
+          convData = raced.resp || {};
+        } else {
+          // Serve immediately from cached metadata + disk transcript; refresh cache asynchronously if LS returns changes
+          lsPromise.then((late) => {
+            if (!late?.ok) return;
+            const lateRaw = late.resp?.conversation || (late.resp?.id ? late.resp : null);
+            if (!lateRaw) return;
+            const lateNorm = normalizeDesktopConversation(lateRaw, { id });
+            const prevState = cachedConv?.state?.runState || "";
+            const nextState = lateNorm?.state?.runState || "";
+            const prevTitle = cachedConv?.annotations?.title || "";
+            const nextTitle = lateNorm?.annotations?.title || "";
+            lruSet(desktopConvCache, id, lateNorm, 250);
+            if (prevState !== nextState || prevTitle !== nextTitle) {
+              invalidateIdleGemCache(id);
+              sseHub.emit("transcript_dirty", { convId: id });
+            }
+          }).catch(() => {});
+        }
+      } else {
+        const resLs = await lsPromise;
+        lsOk = resLs.ok;
+        convData = resLs.resp || {};
+      }
       const rawLsConv = convData.conversation || (convData.id ? convData : null);
       let conv = normalizeDesktopConversation(rawLsConv || cachedConv || {}, { id });
       if (lsOk && rawLsConv) lruSet(desktopConvCache, id, conv, 250);
 
       let runState = conv?.state?.runState || "RUN_STATE_IDLE";
       if (!lsOk && runState !== "RUN_STATE_RUNNING") {
-        const quick = parseTranscriptQuick(id, cachedConv?.state?.runState || "RUN_STATE_IDLE");
+        const quick = parseTranscriptQuick(id, cachedConv?.state?.runState || "RUN_STATE_IDLE", { skipOrchestration: true });
         const freshMs = quick.logMtimeMs ? (Date.now() - quick.logMtimeMs) : Infinity;
         if (quick.isPendingTurnActivity && freshMs < 30_000) {
           runState = "RUN_STATE_RUNNING";
@@ -506,25 +614,102 @@ export function createProviderRegistry({
         }
       }
       const afterStepVal = Number.isFinite(afterStep) ? afterStep : -1;
-      const parsed = parseTranscriptFull(id, afterStepVal, runState, { recentFullOnly: afterStepVal === -1 && Boolean(limit) && !cursor });
+      const parsed = parseTranscriptFull(id, afterStepVal, runState, {
+        recentFullOnly: afterStepVal === -1 && Boolean(limit) && !cursor,
+        minRichTurns: Math.max(24, (Number(limit) || 24) + 4),
+      });
 
       if (parsed.subagents?.length) {
+        const subById = new Map();
         parsed.subagents = parsed.subagents.map((s) => {
           if (!s?.id) return s;
-          const quick = parseTranscriptQuick(s.id, "RUN_STATE_IDLE");
-          return {
+          const quick = parseTranscriptQuick(
+            s.id,
+            s.derivedState === "running" ? "RUN_STATE_RUNNING" : "RUN_STATE_IDLE",
+            { skipOrchestration: true },
+          );
+          const freshLog = quick.logMtimeMs && (Date.now() - quick.logMtimeMs) < 35_000;
+          const subRunning = Boolean(quick.isWorking || (quick.isPendingTurnActivity && freshLog));
+          const enrichedSub = {
             ...s,
-            status: quick.stepCount ? quick.statusLabel : s.status,
-            derivedState: quick.stepCount ? quick.derivedState : s.derivedState,
+            provider: s.provider || "gemini",
+            status: subRunning ? "Working" : (quick.stepCount ? quick.statusLabel : s.status),
+            derivedState: subRunning ? "running" : (quick.stepCount ? quick.derivedState : s.derivedState),
             focus: quick.currentFocus || quick.lastReplySnippet || s.focus,
+            replySnippet: quick.lastReplySnippet || s.replySnippet || "",
+            activeTool: subRunning ? (quick.currentFocus || quick.lastTool || "") : "",
+            durationSec: quick.lastDurationSec || s.durationSec || 0,
+            recentSteps: Array.isArray(quick.recentSteps) ? quick.recentSteps : [],
             stepCount: quick.stepCount || s.stepCount || 0,
           };
+          subById.set(enrichedSub.id, enrichedSub);
+          return enrichedSub;
         });
+        // Sync live subagent state back onto inline invoke_subagent step cards so running children don't prematurely read "DONE"
+        for (const it of Array.isArray(parsed.items) ? parsed.items : []) {
+          for (const st of it?.activity?.steps || []) {
+            if (st.subagentConvId && subById.has(st.subagentConvId)) {
+              const liveSub = subById.get(st.subagentConvId);
+              if (liveSub.derivedState === "running") {
+                st.status = "RUNNING";
+                if (liveSub.activeTool || liveSub.focus) st.lastOutputLine = liveSub.activeTool || liveSub.focus;
+              } else if (liveSub.replySnippet && !st.lastOutputLine) {
+                st.lastOutputLine = liveSub.replySnippet;
+              }
+              if (liveSub.durationSec && !st.durationSec) st.durationSec = liveSub.durationSec;
+            }
+          }
+        }
       }
+
+      // Overlay optimistic desktop send until transcript.jsonl reflects the new user prompt
+      let allParsedItems = Array.isArray(parsed.items) ? parsed.items : [];
+      const pendingSend = pendingDesktopSends?.get(id);
+      if (pendingSend) {
+        const ageMs = Date.now() - pendingSend.sentAtMs;
+        const lastUser = [...allParsedItems].reverse().find((x) => x.kind === "user");
+        const lastUserText = String(lastUser?.text || "").trim();
+        const lastUserMs = lastUser?.timestamp ? (Date.parse(lastUser.timestamp) || 0) : 0;
+        const alreadyOnDisk = Boolean(
+          lastUser
+          && (
+            (lastUserMs >= pendingSend.sentAtMs - 3000)
+            || (pendingSend.prompt && lastUserText === pendingSend.prompt.trim() && allParsedItems.at(-1) === lastUser)
+          ),
+        );
+        if (alreadyOnDisk || ageMs > 45_000) {
+          pendingDesktopSends.delete(id);
+        } else if (afterStepVal === -1 && !cursor) {
+          allParsedItems = [
+            ...allParsedItems,
+            {
+              kind: "user",
+              stepIndex: allParsedItems.length,
+              timestamp: new Date(pendingSend.sentAtMs).toISOString(),
+              model: "",
+              text: pendingSend.prompt || "[Sent message]",
+              isLive: false,
+              wasStopped: false,
+              activity: null,
+              filesChanged: [],
+              artifacts: [],
+              media: [],
+            },
+          ];
+          runState = "RUN_STATE_RUNNING";
+          parsed.derivedState = "running";
+          parsed.statusLabel = "Working";
+          parsed.latestFocus = "Sending to Antigravity…";
+          parsed.activeSinceMs = pendingSend.sentAtMs;
+        }
+      }
+
       if (desktopAnn.model && parsed.context && !parsed.context.activeModel) parsed.context.activeModel = desktopAnn.model;
+      const isWaiting = ["waiting_input", "waiting_question", "waiting_permission"].includes(parsed.derivedState);
+      const effectiveRunState = isWaiting ? "RUN_STATE_IDLE" : (parsed.derivedState === "running" ? "RUN_STATE_RUNNING" : runState);
       conv = normalizeDesktopConversation(conv, {
         id,
-        runState,
+        runState: effectiveRunState,
         telemetry: {
           activeModel: parsed.context?.activeModel || conv?.annotations?.model || "",
           currentFocus: parsed.latestFocus || "",
@@ -532,18 +717,17 @@ export function createProviderRegistry({
           statusLabel: parsed.statusLabel || "Idle",
           statusDetail: parsed.statusDetail || "",
           isWorking: parsed.derivedState === "running",
-          activeSinceMs: parsed.activeSinceMs || 0,
+          activeSinceMs: parsed.derivedState === "running" ? (parsed.activeSinceMs || 0) : 0,
           stepCount: parsed.totalSteps || 0,
         },
       });
 
-      let pagedItems = parsed.items, nextCursor = "", hasMoreOlder = false;
+      let pagedItems = allParsedItems, nextCursor = "", hasMoreOlder = false;
       if (afterStep === -1 && (limit || cursor)) {
-        const allItems = Array.isArray(parsed.items) ? parsed.items : [];
         const pageLimit = Math.max(8, Math.min(Number(limit) || 24, 150));
-        const endIdx = cursor && /^\d+$/.test(cursor) ? Math.min(allItems.length, Number(cursor)) : allItems.length;
+        const endIdx = cursor && /^\d+$/.test(cursor) ? Math.min(allParsedItems.length, Number(cursor)) : allParsedItems.length;
         const startIdx = Math.max(0, endIdx - pageLimit);
-        pagedItems = allItems.slice(startIdx, endIdx);
+        pagedItems = allParsedItems.slice(startIdx, endIdx);
         nextCursor = startIdx > 0 ? String(startIdx) : "";
         hasMoreOlder = startIdx > 0;
       }
@@ -552,8 +736,8 @@ export function createProviderRegistry({
         conversation: conv,
         pendingPermissions: [],
         queue: messageQueue.getQueue(id),
-        isWorking: parsed.derivedState === "running",
         ...parsed,
+        isWorking: parsed.derivedState === "running",
         items: pagedItems,
         nextCursor,
         hasMoreOlder,
@@ -563,10 +747,10 @@ export function createProviderRegistry({
         allowEtag: afterStep === -1 && !cursor,
         cacheKey: `gem:${limit || "all"}:${compact ? 1 : 0}`,
         compact,
-        onCache: (afterStep === -1 && !cursor && !payloadOut.isWorking && runState !== "RUN_STATE_RUNNING")
+        onCache: (afterStep === -1 && !cursor && !payloadOut.isWorking && effectiveRunState !== "RUN_STATE_RUNNING" && !pendingDesktopSends?.has(id))
           ? (etag, encoded) => {
               lruSet(idleGemHttpCache, gemCacheKey, {
-                at: Date.now(), statSig: logStatSig, qVer, annSig, runState, etag, encoded,
+                at: Date.now(), statSig: logStatSig, qVer, annSig, runState: effectiveRunState, etag, encoded,
               }, 32);
             }
           : null,
@@ -589,13 +773,16 @@ export function createProviderRegistry({
     async getSubagents(id) {
       const subResp = await callConversationService("ListConversations", { parentConversationId: id, pageSize: 40, includeArchived: true });
       return (Array.isArray(subResp.conversations) ? subResp.conversations : []).map((c) => ({
-        ...c, telemetry: parseTranscriptQuick(c.id, c.state?.runState),
+        ...c, telemetry: parseTranscriptQuick(c.id, c.state?.runState, { skipOrchestration: true }),
       }));
     },
     async getSubagentTranscript(_id, subId) {
       const subParsed = parseTranscriptFull(subId, -1, "RUN_STATE_IDLE");
       delete subParsed.referencedPaths;
       return { id: subId, ...subParsed };
+    },
+    async getFullStepDetail(id, stepId) {
+      return typeof readFullStepDetail === "function" ? readFullStepDetail(id, stepId) : null;
     },
     async updateAnnotations(id, annotations) {
       const desktopOnlyAnn = {};
@@ -612,11 +799,19 @@ export function createProviderRegistry({
       const updated = Object.keys(desktopOnlyAnn).length
         ? await callConversationService("UpdateConversation", { conversationId: id, annotations: desktopOnlyAnn })
         : { ok: true, annotations };
-      readChatFeed.invalidate();
+      invalidateIdleGemCache(id);
+      desktopConvCache.delete(id);
+      quickCache.delete(id);
+      transcriptCache.delete(id);
+      readChatFeed.invalidate("desktop:");
+      sseHub.emit("transcript_dirty", { convId: id });
+      sseHub.emit("conversations_dirty", { convId: id });
       return updated;
     },
     async deleteConversation(id) {
       const deleted = await callConversationService("DeleteConversation", { conversationId: id });
+      pendingDesktopSends?.delete(id);
+      messageQueue.clearQueue(id);
       desktopConvCache.delete(id);
       invalidateIdleGemCache(id);
       quickCache.delete(id);
@@ -650,6 +845,9 @@ export function createProviderRegistry({
       };
       if (projectId && projectId !== "outside-of-project") createPayload.projectId = projectId;
       const { data, newConvId, normConv } = await createNormalizedGeminiConversation(createPayload, promptText);
+      if (newConvId) {
+        providerAnnotations.update(newConvId, { parentConversationId: id, spawnedBy: "fork" });
+      }
       return { ...data, ...(newConvId ? { conversationId: newConvId, conversation: normConv } : {}) };
     },
     async buildBtwContext(id) {

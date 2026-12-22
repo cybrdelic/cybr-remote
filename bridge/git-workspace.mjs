@@ -1,9 +1,65 @@
 import fs from "node:fs";
 import path from "node:path";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
+
+/**
+ * Splits a single-file unified diff into file header lines and discrete hunk chunks.
+ */
+export function parseUnifiedDiffHunks(diffText) {
+  const lines = String(diffText || "").replace(/\r\n/g, "\n").split("\n");
+  const header = [];
+  const hunks = [];
+  let cur = null;
+  for (const line of lines) {
+    if (line.startsWith("@@")) {
+      cur = { header: line, lines: [line] };
+      hunks.push(cur);
+    } else if (cur) {
+      cur.lines.push(line);
+    } else if (line.length > 0) {
+      header.push(line);
+    }
+  }
+  return { header, hunks };
+}
+
+export function buildSingleHunkPatch(diffText, hunkIndex) {
+  const { header, hunks } = parseUnifiedDiffHunks(diffText);
+  const idx = Number(hunkIndex);
+  if (!Number.isInteger(idx) || idx < 0 || idx >= hunks.length) return "";
+  const body = [...header, ...hunks[idx].lines].join("\n");
+  return body.endsWith("\n") ? body : `${body}\n`;
+}
+
+function runGitApplyPatch(ws, args, patchText) {
+  return new Promise((resolve, reject) => {
+    const child = spawn("git", ["-C", ws, ...args], {
+      windowsHide: true,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    const timer = setTimeout(() => {
+      try { child.kill("SIGKILL"); } catch {}
+      reject(Object.assign(new Error("git apply timed out"), { statusCode: 504 }));
+    }, 10_000);
+    child.stdout?.on("data", (d) => { stdout += d.toString("utf8"); });
+    child.stderr?.on("data", (d) => { stderr += d.toString("utf8"); });
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (code === 0) resolve({ stdout, stderr });
+      else reject(Object.assign(new Error(stderr.trim() || `git apply failed (${code})`), { statusCode: 400 }));
+    });
+    child.stdin.end(patchText, "utf8");
+  });
+}
 
 export function validateWorkspaceAndFile(roots = [], workspace = "", filePath = "") {
   const normRoots = (Array.isArray(roots) ? roots : [])
@@ -187,6 +243,7 @@ export async function executeGitAction({
   message = "",
   stageAll = false,
   branch = "",
+  hunkIndex = -1,
   confirm = false,
 } = {}) {
   const act = String(action || "").trim().toLowerCase();
@@ -288,6 +345,27 @@ export async function executeGitAction({
       await execFileAsync("git", ["-C", ws, "checkout", "HEAD", "--", relPath], { timeout: 8000 });
     }
     return { ok: true, action: act, workspace: ws, relPath };
+  }
+  if (act === "stage_hunk" || act === "unstage_hunk" || act === "discard_hunk") {
+    if (!relPath) throw Object.assign(new Error(`filePath is required for ${act}`), { statusCode: 400 });
+    if (act === "discard_hunk" && confirm !== true) {
+      throw Object.assign(new Error("Explicit confirm: true is required for discard_hunk"), { statusCode: 400 });
+    }
+    const diffArgs = act === "unstage_hunk"
+      ? ["-C", ws, "diff", "--cached", "--", relPath]
+      : ["-C", ws, "diff", "--", relPath];
+    const { stdout: fileDiff } = await execFileAsync("git", diffArgs, { timeout: 6000 });
+    const patch = buildSingleHunkPatch(fileDiff, hunkIndex);
+    if (!patch) {
+      throw Object.assign(new Error(`Hunk #${hunkIndex} not found for ${relPath}`), { statusCode: 404 });
+    }
+    const applyArgs = act === "stage_hunk"
+      ? ["apply", "--cached", "--unidiff-zero", "-"]
+      : (act === "unstage_hunk"
+        ? ["apply", "--cached", "-R", "--unidiff-zero", "-"]
+        : ["apply", "-R", "--unidiff-zero", "-"]);
+    await runGitApplyPatch(ws, applyArgs, patch);
+    return { ok: true, action: act, workspace: ws, relPath, hunkIndex: Number(hunkIndex) };
   }
   throw Object.assign(new Error(`Unsupported git action: ${action}`), { statusCode: 400 });
 }

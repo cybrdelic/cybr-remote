@@ -17,6 +17,12 @@ const MODEL_SLUG_ALIASES = new Map([
   ["gemini-pro-orchestrator-neon", ["orchestrator (neon)"]],
   ["gemini-pro-orchestrator", ["orchestrator (carbon)"]],
   ["gemini-pro-orchestrator-argon", ["orchestrator (argon)"]],
+  ["claude-opus-5-6-high", ["claude opus 5.6 (high)"]],
+  ["claude-opus-5-6-medium", ["claude opus 5.6 (medium)"]],
+  ["claude-opus-5-6-low", ["claude opus 5.6 (low)"]],
+  ["claude-sonnet-5-6-high", ["claude sonnet 5.6 (high)"]],
+  ["claude-sonnet-5-6-medium", ["claude sonnet 5.6 (medium)"]],
+  ["claude-sonnet-5-6-low", ["claude sonnet 5.6 (low)"]],
   ["claude-opus-5-5-high", ["claude opus 5.5 (high)"]],
   ["claude-opus-5-5-medium", ["claude opus 5.5 (medium)"]],
   ["claude-opus-5-5-low", ["claude opus 5.5 (low)"]],
@@ -266,7 +272,6 @@ export function readLiveLsEnv(
     && prevState
     && prevState.lsAddress
     && prevState.csrfToken
-    && mtimeMs >= 0
     && prevState.mtimeMs === mtimeMs
     && !daemonDirChanged
     && !prevPidDead
@@ -535,7 +540,7 @@ export function normalizeDesktopConversation(rawConv, defaults = {}) {
   base.source = "desktop";
 
   const state = (base.state && typeof base.state === "object") ? { ...base.state } : {};
-  if (!state.runState && defaults.runState) state.runState = defaults.runState;
+  if (defaults.runState) state.runState = defaults.runState;
   if (!state.updateTime && defaults.updateTime) state.updateTime = defaults.updateTime;
   base.state = state;
 
@@ -590,17 +595,19 @@ function parseJsonlChunkInto(text, entry, startRowPos) {
       entry.rows.push(obj);
       const stepIdx = typeof obj.step_index === "number" ? obj.step_index : rowPos;
       if (
-        Array.isArray(obj.truncated_fields)
-        && (obj.truncated_fields.includes("content")
-          || obj.truncated_fields.includes("thinking")
-          || obj.truncated_fields.includes("tool_calls"))
+        (Array.isArray(obj.truncated_fields)
+          && (obj.truncated_fields.includes("content")
+            || obj.truncated_fields.includes("thinking")
+            || obj.truncated_fields.includes("tool_calls")))
+        || (obj.type === "ERROR_MESSAGE" && !obj.error && !obj.content)
       ) {
         entry.neededFullList.push({ stepIdx, rowPos });
       }
       if (obj.type === "SYSTEM_MESSAGE" && typeof obj.content === "string") {
-        const m = obj.content.match(/Task id "([^"]+)" (?:finished|was cancell?ed) with result:\s*([\s\S]*?)(?:\nLog:|$)/);
-        if (m && m[1]) {
-          entry.taskDoneMap.set(m[1].trim(), m[2].trim());
+        for (const m of obj.content.matchAll(/Task id "([^"]+)" (?:finished|was cancell?ed) with result:\s*([\s\S]*?)(?=\nTask id "|\nLog:|$)/g)) {
+          if (m[1]) {
+            entry.taskDoneMap.set(m[1].trim(), (m[2] || "").trim());
+          }
         }
       } else if (obj.type === "GENERIC" && obj.status === "DONE" && typeof obj.content === "string") {
         const cm = obj.content.match(/Task "([^"]+)" cancell?ed\./i);
@@ -716,8 +723,10 @@ export function readDesktopLogIncremental({
   let fullMap = entry.fullMap;
   if (missingIndices.size > 0 && typeof readFullLines === "function") {
     const resolved = readFullLines(convDir, missingIndices);
+    const ephemeralSet = new Set(ephemeralNeeded.map((e) => e.stepIdx));
+    const permanentSet = new Set(entry.neededFullList.map((x) => x.stepIdx));
     for (const [k, v] of resolved.entries()) {
-      if (entry.neededFullList.some((x) => x.stepIdx === k && !ephemeralNeeded.some((e) => e.stepIdx === k))) {
+      if (permanentSet.has(k) && !ephemeralSet.has(k)) {
         entry.fullMap.set(k, v);
       } else {
         if (fullMap === entry.fullMap) fullMap = new Map(entry.fullMap);
@@ -835,3 +844,31 @@ export function buildCascadeAskQuestionPayload({
   };
 }
 
+
+/** Match a displayed card to an actual waiting question; never answer a different or retired step. */
+export function findActiveGeminiQuestion(summary, steps, requestId) {
+  const match = /^(?:askq:)?(\d+)$/.exec(String(requestId ?? ""));
+  if (!Array.isArray(steps)) steps = [];
+  const requested = match ? Number(match[1]) : null;
+  if ((requestId && requested === null) || (requested !== null && !Number.isSafeInteger(requested))) return null;
+  const waitingWrappers = Array.isArray(summary?.waitingSteps) ? summary.waitingSteps : [];
+  const candidates = [
+    ...waitingWrappers.map((entry) => ({ step: entry?.step, index: entry?.stepIndex, fromWaitingList: true })),
+    ...steps.map((step, index) => ({ step, index, fromWaitingList: false })),
+  ];
+  const hits = new Map();
+  for (const {step, index, fromWaitingList} of candidates) {
+    if (!step || (!step.requestedInteraction?.askQuestion && !step.askQuestion && step.type !== "CORTEX_STEP_TYPE_ASK_QUESTION")) continue;
+    if (step.status !== "CORTEX_STEP_STATUS_WAITING" && !(fromWaitingList && !step.status)) continue;
+    const info = step.metadata?.sourceTrajectoryStepInfo;
+    const rawIndex = info?.stepIndex ?? step.stepIndex ?? index;
+    if (rawIndex == null || rawIndex === "") continue;
+    const stepIndex = Number(rawIndex);
+    const trajectoryId = String(info?.trajectoryId || summary?.trajectoryId || "").trim();
+    if (!trajectoryId || !Number.isSafeInteger(stepIndex) || stepIndex < 0) continue;
+    if (requested !== null && requested !== stepIndex) continue;
+    const key = JSON.stringify([trajectoryId, stepIndex]);
+    if (!hits.has(key)) hits.set(key, { step, trajectoryId, stepIndex });
+  }
+  return hits.size === 1 ? hits.values().next().value : null;
+}

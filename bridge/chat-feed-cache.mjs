@@ -11,7 +11,7 @@ export function createChatFeedCache({ freshMs = 4500, staleMs = 120000, retryMs 
         if (!evict) return { available: false, delayed: true };
         slots.delete(evict[0]);
       }
-      slot = { saved: null, savedAt: -Infinity, retryAt: -Infinity, dirty: false, pending: null };
+      slot = { saved: null, savedAt: -Infinity, retryAt: -Infinity, dirty: false, gen: 0, pending: null };
       slots.set(key, slot);
     }
     const cached = (delayed = true) => now() - slot.savedAt < staleMs
@@ -19,13 +19,17 @@ export function createChatFeedCache({ freshMs = 4500, staleMs = 120000, retryMs 
       : { available: false, delayed };
     if (!slot.dirty && t - slot.savedAt < freshMs) return { available: true, delayed: false, data: slot.saved };
     if (!slot.pending && (slot.dirty || t >= slot.retryAt)) {
+      const startGen = slot.gen;
       slot.dirty = false;
-      const hadSaved = slot.saved !== null && (t - slot.savedAt < staleMs);
+      slot.notify = slot.saved !== null && (t - slot.savedAt < staleMs);
       slot.pending = Promise.resolve().then(load).then(data => {
         slot.saved = data;
         slot.savedAt = now();
-        slot.dirty = false;
-        if (hadSaved && typeof onRefresh === "function") {
+        // Only clear dirty if no invalidation occurred while this refresh was in flight.
+        if (slot.gen === startGen) {
+          slot.dirty = false;
+        }
+        if (slot.notify && typeof onRefresh === "function") {
           try { onRefresh(key, data); } catch {}
         }
         return { available: true, delayed: false, data };
@@ -44,7 +48,11 @@ export function createChatFeedCache({ freshMs = 4500, staleMs = 120000, retryMs 
     try {
       return await Promise.race([
         slot.pending,
-        new Promise(resolve => { timer = setTimeout(() => resolve(cached(true)), waitMs); }),
+        new Promise(resolve => { timer = setTimeout(() => {
+          // A cold request already returned a partial feed. Notify once when it fills.
+          slot.notify = true;
+          resolve(cached(true));
+        }, waitMs); }),
       ]);
     } finally {
       clearTimeout(timer);
@@ -59,6 +67,7 @@ export function createChatFeedCache({ freshMs = 4500, staleMs = 120000, retryMs 
   read.invalidate = (prefix = "") => {
     for (const [k, slot] of slots) {
       if (!prefix || k.startsWith(prefix)) {
+        slot.gen = (slot.gen || 0) + 1;
         slot.dirty = true;
         slot.retryAt = -Infinity;
       }

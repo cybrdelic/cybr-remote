@@ -59,6 +59,12 @@ final class UiWidgets {
     interface StepActionListener {
         void onMediaClick(List<Models.MediaItem> gallery, int index);
         void onSubagentClick(String subagentConvId, String title);
+        default void onInspectSubagent(Models.SubagentItem subagent) {
+            if (subagent != null && subagent.id != null && !subagent.id.isEmpty()) {
+                onSubagentClick(subagent.id, subagent.role != null ? subagent.role : subagent.id);
+            }
+        }
+        default void onTaskLogClick(String taskId, String title) {}
     }
 
     interface ArtifactClickListener {
@@ -107,10 +113,47 @@ final class UiWidgets {
         return tv;
     }
 
+    private static String defaultContentDescForIcon(String iconName) {
+        if (iconName == null) return "Action";
+        switch (iconName) {
+            case "back": return "Back";
+            case "close": return "Close";
+            case "search": return "Search";
+            case "settings": return "Settings";
+            case "overview": return "Conversation overview";
+            case "plus": return "More actions";
+            case "mic": return "Voice input";
+            case "copy": return "Copy";
+            case "quote": return "Quote";
+            case "refresh": return "Refresh";
+            case "attach": return "Attach file";
+            case "more": return "More options";
+            case "chevron_up": return "Previous";
+            case "chevron_down": return "Next";
+            case "chevron_left": return "Back";
+            case "chevron_right": return "Open";
+            case "download": return "Save";
+            case "share": return "Share";
+            case "trash": return "Delete";
+            case "edit": return "Edit";
+            case "sliders": return "Options";
+            case "bolt": return "YOLO mode";
+            case "list": return "Jump to turn";
+            case "switch_arrows": return "Switch conversation";
+            default: return iconName.replace('_', ' ');
+        }
+    }
+
     static FrameLayout framelessIconBtn(Context ctx, Theme theme, String iconName, int tint,
                                         int sizeDp, int boxDp, View.OnClickListener onClick) {
+        return framelessIconBtn(ctx, theme, iconName, tint, sizeDp, boxDp, defaultContentDescForIcon(iconName), onClick);
+    }
+
+    static FrameLayout framelessIconBtn(Context ctx, Theme theme, String iconName, int tint,
+                                        int sizeDp, int boxDp, String contentDesc, View.OnClickListener onClick) {
         FrameLayout f = new FrameLayout(ctx);
         f.setClickable(true);
+        if (contentDesc != null && !contentDesc.isEmpty()) f.setContentDescription(contentDesc);
         f.setBackground(Theme.hoverBg(Color.TRANSPARENT, theme.SURFACE_HOVER, Theme.dp(ctx, 10)));
         ImageView iv = new ImageView(ctx);
         iv.setImageDrawable(new AgIcons(iconName, tint).size(Theme.dp(ctx, sizeDp)));
@@ -165,39 +208,41 @@ final class UiWidgets {
         int dotColor = theme.FAINT;
         int fg = theme.MUTED;
         int bg = theme.SURFACE;
-        int border = theme.BORDER_SUBTLE;
         if ("running".equals(ds)) {
             dotColor = theme.GREEN;
             fg = theme.GREEN;
             bg = theme.GREEN_BG;
-            border = Color.TRANSPARENT;
         } else if ("stopping".equals(ds)) {
             dotColor = theme.AMBER;
             fg = theme.AMBER;
             bg = theme.AMBER_BG;
-            border = Color.TRANSPARENT;
         } else if ("stopped".equals(ds)) {
             dotColor = theme.STOPPED;
             fg = theme.STOPPED;
             bg = theme.STOPPED_BG;
-            border = Color.TRANSPARENT;
-        } else if ("waiting_input".equals(ds)) {
+        } else if ("waiting_input".equals(ds) || "waiting_question".equals(ds)) {
             dotColor = theme.BLUE_TEXT;
             fg = theme.BLUE_TEXT;
             bg = theme.BLUE_SUBTLE;
-            border = Color.TRANSPARENT;
+        } else if ("waiting_permission".equals(ds)) {
+            dotColor = theme.AMBER;
+            fg = theme.AMBER;
+            bg = theme.AMBER_BG;
+        } else if ("error".equals(ds)) {
+            dotColor = theme.RED;
+            fg = theme.RED;
+            bg = theme.RED_BG;
         } else if ("completed".equals(ds)) {
             dotColor = theme.FAINT;
             fg = theme.MUTED;
-            bg = Color.TRANSPARENT;
-            border = theme.BORDER;
+            bg = theme.SURFACE_ALT;
         }
 
         LinearLayout pill = new LinearLayout(ctx);
         pill.setOrientation(LinearLayout.HORIZONTAL);
         pill.setGravity(Gravity.CENTER_VERTICAL);
         pill.setPadding(Theme.dp(ctx, 6), Theme.dp(ctx, 2), Theme.dp(ctx, 7), Theme.dp(ctx, 2));
-        pill.setBackground(Theme.rect(bg, border, border == Color.TRANSPARENT ? 0 : Math.max(1, Theme.dp(ctx, 0.8f)), Theme.dp(ctx, 6)));
+        pill.setBackground(Theme.rect(bg, Color.TRANSPARENT, 0, Theme.dp(ctx, 99)));
 
         if ("stopped".equals(ds)) {
             ImageView si = new ImageView(ctx);
@@ -226,11 +271,26 @@ final class UiWidgets {
         int fillColor = clamped >= 90.0 ? theme.RED : (clamped >= 75.0 ? theme.AMBER : theme.BLUE);
         View fill = new View(ctx);
         fill.setBackground(Theme.rect(fillColor, Color.TRANSPARENT, 0, Theme.dp(ctx, 99)));
-        track.post(() -> {
+        final Runnable applyWidth = () -> {
             int w = track.getWidth();
             if (w > 0) {
                 int fw = Math.max(clamped > 0.5 ? Theme.dp(ctx, 3) : 0, (int) Math.round(w * (clamped / 100.0)));
                 Spring.springWidth(fill, fw, 520f, 34f);
+            }
+        };
+        track.post(() -> {
+            if (track.getWidth() > 0) {
+                applyWidth.run();
+            } else {
+                track.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+                    @Override
+                    public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                        if (r - l > 0) {
+                            v.removeOnLayoutChangeListener(this);
+                            applyWidth.run();
+                        }
+                    }
+                });
             }
         });
         track.addView(fill, new FrameLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -243,9 +303,17 @@ final class UiWidgets {
         private final Paint trackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint shimmerPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.Matrix fillMatrix = new android.graphics.Matrix();
+        private final android.graphics.Matrix shimmerMatrix = new android.graphics.Matrix();
+        private LinearGradient cachedFillShader;
+        private int cachedFillBaseCol = 0;
+        private float cachedFillW = -1f;
+        private LinearGradient cachedShimmerShader;
+        private float cachedShimmerSpan = -1f;
         private double targetPct = 0.0;
         private double currentPct = 0.0;
         private boolean working = false;
+        private boolean paused = false;
         private float shimmerPhase = 0f;
         private ValueAnimator shimmerAnim;
         private ValueAnimator pctAnim;
@@ -253,6 +321,12 @@ final class UiWidgets {
         HeaderProgressLine(Context ctx, Theme theme) {
             super(ctx);
             this.theme = theme;
+        }
+
+        void setPaused(boolean p) {
+            if (paused == p) return;
+            paused = p;
+            syncShimmerState();
         }
 
         void setState(double pct, boolean isWorking) {
@@ -273,11 +347,20 @@ final class UiWidgets {
             }
             if (working != isWorking) {
                 working = isWorking;
-                if (working) startShimmer();
-                else stopShimmer();
+                syncShimmerState();
                 invalidate();
-            } else if (working && (shimmerAnim == null || !shimmerAnim.isRunning()) && isAttachedToWindow()) {
-                startShimmer();
+            } else {
+                syncShimmerState();
+            }
+        }
+
+        private void syncShimmerState() {
+            boolean shouldRun = working && !paused && isAttachedToWindow()
+                && getWindowVisibility() == View.VISIBLE && isShown();
+            if (shouldRun) {
+                if (shimmerAnim == null || !shimmerAnim.isRunning()) startShimmer();
+            } else {
+                stopShimmer();
             }
         }
 
@@ -304,7 +387,19 @@ final class UiWidgets {
         @Override
         protected void onAttachedToWindow() {
             super.onAttachedToWindow();
-            if (working) startShimmer();
+            syncShimmerState();
+        }
+
+        @Override
+        protected void onVisibilityChanged(View changedView, int visibility) {
+            super.onVisibilityChanged(changedView, visibility);
+            syncShimmerState();
+        }
+
+        @Override
+        protected void onWindowVisibilityChanged(int visibility) {
+            super.onWindowVisibilityChanged(visibility);
+            syncShimmerState();
         }
 
         @Override
@@ -329,41 +424,66 @@ final class UiWidgets {
             if (currentPct > 0.4) {
                 int baseCol = currentPct >= 90.0 ? theme.RED : (currentPct >= 75.0 ? theme.AMBER : theme.BLUE);
                 float fillW = Math.max(h * 2f, (float) (w * (currentPct / 100.0)));
-                int c0 = Theme.withAlpha(baseCol, theme.lightMode ? 48 : 42);
-                int c1 = Theme.withAlpha(baseCol, theme.lightMode ? 190 : 182);
-                int c2 = Theme.withAlpha(baseCol, 0);
-                float featherStop = fillW > 18f ? Math.max(0.75f, (fillW - 14f) / fillW) : 0.85f;
-                fillPaint.setShader(new LinearGradient(0f, 0f, fillW, 0f,
-                    new int[]{c0, c1, c2},
-                    new float[]{0f, featherStop, 1f}, Shader.TileMode.CLAMP));
+                if (cachedFillShader == null || cachedFillBaseCol != baseCol) {
+                    cachedFillBaseCol = baseCol;
+                    int c0 = Theme.withAlpha(baseCol, theme.lightMode ? 48 : 42);
+                    int c1 = Theme.withAlpha(baseCol, theme.lightMode ? 190 : 182);
+                    int c2 = Theme.withAlpha(baseCol, 0);
+                    cachedFillShader = new LinearGradient(0f, 0f, 1f, 0f,
+                        new int[]{c0, c1, c2},
+                        new float[]{0f, 0.86f, 1f}, Shader.TileMode.CLAMP);
+                    fillPaint.setShader(cachedFillShader);
+                    cachedFillW = -1f;
+                }
+                if (Math.abs(fillW - cachedFillW) > 0.5f) {
+                    cachedFillW = fillW;
+                    fillMatrix.setScale(fillW, 1f);
+                    cachedFillShader.setLocalMatrix(fillMatrix);
+                }
                 canvas.drawRect(0f, 0f, fillW, h, fillPaint);
             }
 
             if (working) {
                 int beamCol = theme.GREEN;
                 float span = Math.max(w * 0.34f, 120f);
+                if (cachedShimmerShader == null || Math.abs(span - cachedShimmerSpan) > 1f) {
+                    cachedShimmerSpan = span;
+                    cachedShimmerShader = new LinearGradient(0f, 0f, span, 0f,
+                        new int[]{
+                            Theme.withAlpha(beamCol, 0),
+                            Theme.withAlpha(beamCol, theme.lightMode ? 205 : 225),
+                            Theme.withAlpha(theme.INK, theme.lightMode ? 160 : 190),
+                            Theme.withAlpha(beamCol, 0)
+                        },
+                        new float[]{0f, 0.48f, 0.72f, 1f}, Shader.TileMode.CLAMP);
+                    shimmerPaint.setShader(cachedShimmerShader);
+                }
                 float startX = -span + (w + span) * shimmerPhase;
                 float endX = startX + span;
-                shimmerPaint.setShader(new LinearGradient(startX, 0f, endX, 0f,
-                    new int[]{
-                        Theme.withAlpha(beamCol, 0),
-                        Theme.withAlpha(beamCol, theme.lightMode ? 205 : 225),
-                        Theme.withAlpha(theme.INK, theme.lightMode ? 160 : 190),
-                        Theme.withAlpha(beamCol, 0)
-                    },
-                    new float[]{0f, 0.48f, 0.72f, 1f}, Shader.TileMode.CLAMP));
+                shimmerMatrix.setTranslate(startX, 0f);
+                cachedShimmerShader.setLocalMatrix(shimmerMatrix);
                 canvas.drawRect(Math.max(0f, startX), 0f, Math.min(w, endX), h, shimmerPaint);
             }
         }
     }
 
     static LinearLayout buildTurnLiveIndicator(Context ctx, Theme theme, String title, String focus) {
+        return buildTurnLiveIndicator(ctx, theme, title, focus, 0L, 0, 0, 0L, null);
+    }
+
+    static LinearLayout buildTurnLiveIndicator(Context ctx, Theme theme, String title, String focus,
+                                               long activeSinceMs, int liveAgentCount, int liveBgCount,
+                                               long newestBgLogMtimeMs, Runnable onTapOps) {
+        LinearLayout outer = new LinearLayout(ctx);
+        outer.setOrientation(LinearLayout.VERTICAL);
+        outer.setPadding(Theme.dp(ctx, 4), Theme.dp(ctx, 8), Theme.dp(ctx, 4), Theme.dp(ctx, 8));
+
         LinearLayout box = new LinearLayout(ctx);
         box.setOrientation(LinearLayout.HORIZONTAL);
         box.setGravity(Gravity.CENTER_VERTICAL);
-        box.setPadding(Theme.dp(ctx, 4), Theme.dp(ctx, 10), Theme.dp(ctx, 4), Theme.dp(ctx, 10));
 
         View dot = new View(ctx);
+        dot.setTag("pulse_dot");
         dot.setBackground(Theme.circle(theme.GREEN, Color.TRANSPARENT, 0));
         LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(Theme.dp(ctx, 6), Theme.dp(ctx, 6));
         dLp.rightMargin = Theme.dp(ctx, 9);
@@ -378,8 +498,64 @@ final class UiWidgets {
             fTv.setSingleLine(true);
             fTv.setEllipsize(TextUtils.TruncateAt.END);
             box.addView(fTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        } else {
+            box.addView(new View(ctx), new LinearLayout.LayoutParams(0, 1, 1f));
         }
-        return box;
+
+        if (activeSinceMs > 0L) {
+            int sec = (int) Math.max(0L, (System.currentTimeMillis() - activeSinceMs) / 1000L);
+            TextView durTv = text(ctx, "Live \u00b7 " + Models.formatDuration(sec), 11f, theme.GREEN, true);
+            durTv.setFontFeatureSettings("tnum");
+            durTv.setTag("live_timer:" + activeSinceMs);
+            LinearLayout.LayoutParams elLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            elLp.leftMargin = Theme.dp(ctx, 8);
+            box.addView(durTv, elLp);
+        }
+        outer.addView(box);
+
+        if (liveAgentCount > 0 || liveBgCount > 0) {
+            LinearLayout opsRow = new LinearLayout(ctx);
+            opsRow.setOrientation(LinearLayout.HORIZONTAL);
+            opsRow.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams opLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            opLp.topMargin = Theme.dp(ctx, 6);
+            opLp.leftMargin = Theme.dp(ctx, 15);
+            if (liveAgentCount > 0) {
+                TextView aPill = boldText(ctx,
+                    liveAgentCount + (liveAgentCount == 1 ? " agent live" : " agents live") + " \u203a",
+                    10.5f, theme.BLUE_TEXT);
+                aPill.setPadding(Theme.dp(ctx, 8), Theme.dp(ctx, 3), Theme.dp(ctx, 8), Theme.dp(ctx, 3));
+                aPill.setBackground(Theme.rect(theme.BLUE_SUBTLE, Color.TRANSPARENT, 0, Theme.dp(ctx, 99)));
+                if (onTapOps != null) {
+                    aPill.setClickable(true);
+                    aPill.setOnClickListener(v -> onTapOps.run());
+                    Spring.attachPressSpring(aPill, 0.95f);
+                }
+                LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                aLp.rightMargin = Theme.dp(ctx, 6);
+                opsRow.addView(aPill, aLp);
+            }
+            if (liveBgCount > 0) {
+                String fresh = Models.formatFreshnessAgo(newestBgLogMtimeMs);
+                String bgLbl = liveBgCount + (liveBgCount == 1 ? " process" : " processes")
+                    + (!fresh.isEmpty() ? (" \u00b7 " + fresh) : " running") + " \u203a";
+                boolean isQuiet = newestBgLogMtimeMs > 0L && (System.currentTimeMillis() - newestBgLogMtimeMs) >= 60_000L;
+                TextView bPill = boldText(ctx, bgLbl, 10.5f, isQuiet ? theme.AMBER : theme.GREEN);
+                bPill.setPadding(Theme.dp(ctx, 8), Theme.dp(ctx, 3), Theme.dp(ctx, 8), Theme.dp(ctx, 3));
+                bPill.setBackground(Theme.rect(isQuiet ? theme.AMBER_BG : theme.GREEN_BG, Color.TRANSPARENT, 0, Theme.dp(ctx, 99)));
+                if (onTapOps != null) {
+                    bPill.setClickable(true);
+                    bPill.setOnClickListener(v -> onTapOps.run());
+                    Spring.attachPressSpring(bPill, 0.95f);
+                }
+                opsRow.addView(bPill);
+            }
+            outer.addView(opsRow, opLp);
+        }
+        return outer;
     }
 
     static View buildChecklistStrip(Context ctx, Theme theme, List<Models.StepItem> steps,
@@ -405,8 +581,7 @@ final class UiWidgets {
 
         LinearLayout wrap = new LinearLayout(ctx);
         wrap.setOrientation(LinearLayout.VERTICAL);
-        wrap.setBackground(Theme.rect(theme.SURFACE, theme.BORDER,
-            Math.max(1, Theme.dp(ctx, 1f)), Theme.dp(ctx, 12)));
+        wrap.setBackground(Theme.rect(theme.SURFACE, Color.TRANSPARENT, 0, Theme.dp(ctx, 12)));
 
         LinearLayout hdr = new LinearLayout(ctx);
         hdr.setOrientation(LinearLayout.HORIZONTAL);
@@ -492,11 +667,12 @@ final class UiWidgets {
                                                     boolean primary, Haptics haptics, boolean confirmHaptic,
                                                     Runnable action) {
         TextView btn = boldText(ctx, label, 12.5f, primary ? theme.ON_BLUE : theme.INK);
-        btn.setPadding(Theme.dp(ctx, 14), Theme.dp(ctx, 7), Theme.dp(ctx, 14), Theme.dp(ctx, 7));
+        btn.setGravity(Gravity.CENTER);
+        btn.setMinHeight(Theme.dp(ctx, 40));
+        btn.setPadding(Theme.dp(ctx, 14), Theme.dp(ctx, 9), Theme.dp(ctx, 14), Theme.dp(ctx, 9));
         btn.setBackground(primary
-            ? Theme.rect(theme.BLUE, Color.TRANSPARENT, 0, Theme.dp(ctx, 8))
-            : Theme.hoverBorderedBg(theme.SURFACE, theme.SURFACE_HOVER, theme.BORDER,
-                Math.max(1, Theme.dp(ctx, 1f)), Theme.dp(ctx, 8)));
+            ? Theme.hoverBg(theme.BLUE, Theme.blendColor(theme.BLUE, theme.INK, 0.14f), Theme.dp(ctx, 9))
+            : Theme.hoverBg(theme.SURFACE_ALT, theme.SURFACE_HOVER, Theme.dp(ctx, 9)));
         btn.setClickable(true);
         btn.setOnClickListener(v -> {
             if (haptics != null) {
@@ -514,9 +690,10 @@ final class UiWidgets {
                                               boolean btnsMatchParent, View... buttons) {
         LinearLayout card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(Theme.dp(ctx, 13), Theme.dp(ctx, 11), Theme.dp(ctx, 13), Theme.dp(ctx, 11));
-        card.setBackground(Theme.rect(bgColor, borderColor,
-            Math.max(1, Theme.dp(ctx, 1f)), Theme.dp(ctx, 12)));
+        card.setPadding(Theme.dp(ctx, 14), Theme.dp(ctx, 12), Theme.dp(ctx, 14), Theme.dp(ctx, 12));
+        boolean hasBorder = borderColor != 0 && borderColor != Color.TRANSPARENT;
+        card.setBackground(Theme.rect(bgColor, hasBorder ? borderColor : Color.TRANSPARENT,
+            hasBorder ? Math.max(1, Theme.dp(ctx, 1)) : 0, Theme.dp(ctx, 14)));
 
         LinearLayout hdr = new LinearLayout(ctx);
         hdr.setOrientation(LinearLayout.HORIZONTAL);
@@ -582,21 +759,21 @@ final class UiWidgets {
                                            Runnable onTakeoverAcp, Haptics haptics) {
         boolean hasQueuedAnswer = queuedAnswer != null && !queuedAnswer.trim().isEmpty();
         String title = hasQueuedAnswer
-            ? "Desktop popup requires click on laptop"
-            : "Waiting on Antigravity Desktop PC";
+            ? "Desktop prompt requires click on PC"
+            : "Waiting on Desktop PC";
         String sub;
         if (hasQueuedAnswer) {
-            sub = "Your answer was queued in Desktop chat, but Antigravity LS cannot unblock the laptop popup remotely. Run your answer in ACP to continue immediately on your phone.";
+            sub = "Your answer was queued in the Desktop session, which can't unblock a PC popup remotely. Continue on your phone to run it right away.";
         } else if (detail != null && !detail.isEmpty()) {
-            sub = detail + " — Desktop tool approvals cannot be submitted remotely by Antigravity LS.";
+            sub = detail + " \u2014 Desktop approvals must be clicked on PC unless you continue on your phone.";
         } else {
-            sub = "This Desktop thread is waiting for approval on PC. Take over in ACP to approve tools and switch models from your phone.";
+            sub = "This Desktop session is waiting for approval on PC. Continue on your phone to approve tools and steer remotely.";
         }
         String btnLabel = hasQueuedAnswer
-            ? "Run Answer in ACP (Phone)"
-            : "Continue in ACP (Phone Controls)";
+            ? "Run Answer on Phone"
+            : "Continue on Phone";
         return buildStatusActionCard(ctx, theme, "fork", theme.BLUE_TEXT,
-            theme.BLUE_SUBTLE, theme.BLUE, title, sub, false,
+            theme.BLUE_SUBTLE, Theme.withAlpha(theme.BLUE, theme.lightMode ? 115 : 110), title, sub, false,
             buildBannerActionButton(ctx, theme, btnLabel, true, haptics, true, onTakeoverAcp));
     }
 
@@ -638,32 +815,40 @@ final class UiWidgets {
                 LinearLayout.LayoutParams qtLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 qtLp.topMargin = Theme.dp(ctx, qIdx == 0 ? 8 : 12);
-                qtLp.bottomMargin = Theme.dp(ctx, 6);
+                qtLp.bottomMargin = Theme.dp(ctx, q.isMultiSelect ? 2 : 6);
                 container.addView(qTv, qtLp);
             } else if (qIdx == 0) {
                 View spacer = new View(ctx);
                 container.addView(spacer, new LinearLayout.LayoutParams(1, Theme.dp(ctx, 8)));
             }
+            if (q.isMultiSelect && !q.options.isEmpty()) {
+                TextView msHint = text(ctx, "Select all that apply", 11.5f, theme.MUTED, false);
+                LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                mLp.bottomMargin = Theme.dp(ctx, 6);
+                container.addView(msHint, mLp);
+            }
 
             final List<LinearLayout> optionRows = new ArrayList<>();
             final List<ImageView> optionIcons = new ArrayList<>();
+            final int optStrokePx = Math.max(1, Theme.dp(ctx, 1));
             for (int oIdx = 0; oIdx < q.options.size(); oIdx++) {
                 final String opt = q.options.get(oIdx);
                 final String optDesc = oIdx < q.optionDescriptions.size() ? q.optionDescriptions.get(oIdx) : "";
                 final LinearLayout optRow = new LinearLayout(ctx);
                 optRow.setOrientation(LinearLayout.HORIZONTAL);
                 optRow.setGravity(Gravity.CENTER_VERTICAL);
-                optRow.setPadding(Theme.dp(ctx, 10), Theme.dp(ctx, 8), Theme.dp(ctx, 10), Theme.dp(ctx, 8));
-                optRow.setBackground(Theme.rect(theme.BG, theme.BORDER,
-                    Math.max(1, Theme.dp(ctx, 1f)), Theme.dp(ctx, 9)));
+                optRow.setMinimumHeight(Theme.dp(ctx, 42));
+                optRow.setPadding(Theme.dp(ctx, 11), Theme.dp(ctx, 10), Theme.dp(ctx, 11), Theme.dp(ctx, 10));
+                optRow.setBackground(Theme.rect(theme.SURFACE_ALT, theme.BORDER_SUBTLE, optStrokePx, Theme.dp(ctx, 10)));
                 LinearLayout.LayoutParams orLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                orLp.bottomMargin = Theme.dp(ctx, 5);
+                orLp.bottomMargin = Theme.dp(ctx, 6);
                 optRow.setLayoutParams(orLp);
 
                 final ImageView ic = new ImageView(ctx);
-                ic.setImageDrawable(new AgIcons("circle_outline", theme.FAINT).size(Theme.dp(ctx, 15)));
-                optRow.addView(ic, new LinearLayout.LayoutParams(Theme.dp(ctx, 15), Theme.dp(ctx, 15)));
+                ic.setImageDrawable(new AgIcons("circle_outline", theme.MUTED).size(Theme.dp(ctx, 16)));
+                optRow.addView(ic, new LinearLayout.LayoutParams(Theme.dp(ctx, 16), Theme.dp(ctx, 16)));
 
                 String label = opt;
                 boolean isRec = label.startsWith("(Recommended)");
@@ -672,7 +857,7 @@ final class UiWidgets {
                 LinearLayout labelCol = new LinearLayout(ctx);
                 labelCol.setOrientation(LinearLayout.VERTICAL);
                 LinearLayout.LayoutParams lcLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-                lcLp.leftMargin = Theme.dp(ctx, 8);
+                lcLp.leftMargin = Theme.dp(ctx, 9);
                 labelCol.addView(text(ctx, label, 13f, theme.INK, !optDesc.isEmpty()));
                 if (!optDesc.isEmpty()) {
                     TextView dTv = text(ctx, optDesc, 11.5f, theme.MUTED, false);
@@ -714,17 +899,13 @@ final class UiWidgets {
                     for (int k = 0; k < optionRows.size(); k++) {
                         boolean sel = chosen.contains(q.options.get(k));
                         optionRows.get(k).setBackground(Theme.rect(
-                            sel ? theme.BLUE_SUBTLE : theme.BG,
-                            sel ? theme.BLUE : theme.BORDER,
-                            Math.max(1, Theme.dp(ctx, 1f)),
-                            Theme.dp(ctx, 9)));
+                            sel ? theme.BLUE_SUBTLE : theme.SURFACE_ALT,
+                            sel ? Theme.withAlpha(theme.BLUE, 120) : theme.BORDER_SUBTLE,
+                            optStrokePx,
+                            Theme.dp(ctx, 10)));
                         String icName = sel ? "check_circle" : "circle_outline";
-                        optionIcons.get(k).setImageDrawable(new AgIcons(icName, sel ? theme.BLUE_TEXT : theme.FAINT)
-                            .size(Theme.dp(ctx, 15)));
-                        if (k == rowIdx) {
-                            Spring.pop(optionRows.get(k), 0.975f);
-                            Spring.pop(optionIcons.get(k), 0.72f);
-                        }
+                        optionIcons.get(k).setImageDrawable(new AgIcons(icName, sel ? theme.BLUE_TEXT : theme.MUTED)
+                            .size(Theme.dp(ctx, 16)));
                     }
                 });
                 container.addView(optRow);
@@ -733,19 +914,35 @@ final class UiWidgets {
             if (q.isOther || q.options.isEmpty()) {
                 EditText otherEt = new EditText(ctx);
                 otherEt.setHint(q.options.isEmpty() ? "Type your answer\u2026" : "Or type another answer\u2026");
-                otherEt.setHintTextColor(theme.FAINT);
+                otherEt.setHintTextColor(theme.MUTED);
                 otherEt.setTextColor(theme.INK);
-                otherEt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-                otherEt.setPadding(Theme.dp(ctx, 10), Theme.dp(ctx, 8), Theme.dp(ctx, 10), Theme.dp(ctx, 8));
-                otherEt.setBackground(Theme.rect(theme.BG, theme.BORDER, Math.max(1, Theme.dp(ctx, 1f)), Theme.dp(ctx, 8)));
+                otherEt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+                otherEt.setMinHeight(Theme.dp(ctx, 42));
+                otherEt.setPadding(Theme.dp(ctx, 11), Theme.dp(ctx, 10), Theme.dp(ctx, 11), Theme.dp(ctx, 10));
+                otherEt.setBackground(Theme.rect(theme.SURFACE_ALT, theme.BORDER_SUBTLE, optStrokePx, Theme.dp(ctx, 10)));
                 otherEt.setSingleLine(true);
                 otherEt.setImeOptions(EditorInfo.IME_ACTION_DONE);
+                otherEt.setOnEditorActionListener((v, actionId, ev) -> {
+                    hideSoftKeyboardFrom(ctx, v);
+                    return true;
+                });
+                if (!q.isMultiSelect && !optionRows.isEmpty()) {
+                    otherEt.addTextChangedListener(MainIoAndExport.afterTextChanged(s -> {
+                        if (s != null && !s.trim().isEmpty() && !chosen.isEmpty()) {
+                            chosen.clear();
+                            for (int k = 0; k < optionRows.size(); k++) {
+                                optionRows.get(k).setBackground(Theme.rect(theme.SURFACE_ALT, theme.BORDER_SUBTLE, optStrokePx, Theme.dp(ctx, 10)));
+                                optionIcons.get(k).setImageDrawable(new AgIcons("circle_outline", theme.MUTED).size(Theme.dp(ctx, 16)));
+                            }
+                        }
+                    }));
+                }
                 if (q.isSecret) {
                     otherEt.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
                 }
                 LinearLayout.LayoutParams oeLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                oeLp.topMargin = Theme.dp(ctx, q.options.isEmpty() ? 2 : 3);
+                oeLp.topMargin = Theme.dp(ctx, q.options.isEmpty() ? 2 : 4);
                 container.addView(otherEt, oeLp);
                 binding.otherInputs.add(otherEt);
             } else {
@@ -791,9 +988,9 @@ final class UiWidgets {
         if (questions == null || questions.isEmpty()) return null;
         LinearLayout card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(Theme.dp(ctx, 14), Theme.dp(ctx, 12), Theme.dp(ctx, 14), Theme.dp(ctx, 12));
-        card.setBackground(Theme.rect(theme.SURFACE, Theme.withAlpha(theme.BLUE, 120),
-            Math.max(1, Theme.dp(ctx, 1f)), Theme.dp(ctx, 12)));
+        card.setPadding(Theme.dp(ctx, 14), Theme.dp(ctx, 13), Theme.dp(ctx, 14), Theme.dp(ctx, 13));
+        card.setBackground(Theme.rect(theme.SURFACE, Theme.withAlpha(theme.BLUE, theme.lightMode ? 115 : 105),
+            Math.max(1, Theme.dp(ctx, 1)), Theme.dp(ctx, 14)));
 
         LinearLayout hdr = new LinearLayout(ctx);
         hdr.setOrientation(LinearLayout.HORIZONTAL);
@@ -809,46 +1006,50 @@ final class UiWidgets {
 
         final QuestionFormBinding form = populateQuestionForm(ctx, theme, card, questions, "", haptics);
 
+        final String defaultNote = onAcpTakeover != null
+            ? "Queue Reply sends to Desktop; Continue on Phone runs your answer remotely now."
+            : "Select an option or type a reply, then submit.";
+        final TextView hintNote = text(ctx, defaultNote, 11.5f, theme.MUTED, false);
+        LinearLayout.LayoutParams hnLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hnLp.topMargin = Theme.dp(ctx, 10);
+        card.addView(hintNote, hnLp);
+
         LinearLayout footer = new LinearLayout(ctx);
         footer.setOrientation(LinearLayout.HORIZONTAL);
-        footer.setGravity(Gravity.CENTER_VERTICAL);
+        footer.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        fLp.topMargin = Theme.dp(ctx, 10);
-
-        final String defaultNote = onAcpTakeover != null
-            ? "Queue Reply sends to Desktop chat; Run in ACP continues on your phone now."
-            : "Select an option or type a reply, then submit.";
-        final TextView hintNote = text(ctx, defaultNote, 10.5f, theme.FAINT, false);
-        LinearLayout.LayoutParams hnLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        hnLp.rightMargin = Theme.dp(ctx, 10);
-        footer.addView(hintNote, hnLp);
+        fLp.topMargin = Theme.dp(ctx, 9);
 
         final boolean[] inFlight = { false };
-        final boolean[] submitted = { false };
+        final boolean[] queuedSubmitted = { false };
+        final boolean[] acpSubmitted = { false };
         final String submitIdleLabel = onAcpTakeover != null ? "Queue Reply" : "Send Answer";
         final TextView sendBtn = boldText(ctx, submitIdleLabel, 12.5f,
             onAcpTakeover != null ? theme.INK : theme.ON_BLUE);
-        sendBtn.setPadding(Theme.dp(ctx, onAcpTakeover != null ? 12 : 16), Theme.dp(ctx, 8),
-            Theme.dp(ctx, onAcpTakeover != null ? 12 : 16), Theme.dp(ctx, 8));
+        sendBtn.setGravity(Gravity.CENTER);
+        sendBtn.setMinHeight(Theme.dp(ctx, 40));
+        sendBtn.setPadding(Theme.dp(ctx, 14), Theme.dp(ctx, 9), Theme.dp(ctx, 14), Theme.dp(ctx, 9));
         sendBtn.setBackground(onAcpTakeover != null
-            ? Theme.hoverBorderedBg(theme.SURFACE, theme.SURFACE_HOVER, theme.BORDER,
-                Math.max(1, Theme.dp(ctx, 1f)), Theme.dp(ctx, 9))
-            : Theme.rect(theme.BLUE, Color.TRANSPARENT, 0, Theme.dp(ctx, 9)));
+            ? Theme.hoverBg(theme.SURFACE_ALT, theme.SURFACE_HOVER, Theme.dp(ctx, 9))
+            : Theme.hoverBg(theme.BLUE, Theme.blendColor(theme.BLUE, theme.INK, 0.14f), Theme.dp(ctx, 9)));
         sendBtn.setClickable(true);
         Spring.attachPressSpring(sendBtn, 0.95f);
 
-        final TextView acpBtn = onAcpTakeover != null ? boldText(ctx, "Run in ACP", 12.5f, theme.ON_BLUE) : null;
+        final TextView acpBtn = onAcpTakeover != null ? boldText(ctx, "Continue on Phone", 12.5f, theme.ON_BLUE) : null;
         if (acpBtn != null) {
-            acpBtn.setPadding(Theme.dp(ctx, 13), Theme.dp(ctx, 8), Theme.dp(ctx, 13), Theme.dp(ctx, 8));
-            acpBtn.setBackground(Theme.rect(theme.BLUE, Color.TRANSPARENT, 0, Theme.dp(ctx, 9)));
+            acpBtn.setGravity(Gravity.CENTER);
+            acpBtn.setMinHeight(Theme.dp(ctx, 40));
+            acpBtn.setPadding(Theme.dp(ctx, 14), Theme.dp(ctx, 9), Theme.dp(ctx, 14), Theme.dp(ctx, 9));
+            acpBtn.setBackground(Theme.hoverBg(theme.BLUE, Theme.blendColor(theme.BLUE, theme.INK, 0.14f), Theme.dp(ctx, 9)));
             acpBtn.setClickable(true);
             Spring.attachPressSpring(acpBtn, 0.95f);
         }
 
         final Runnable[] dispatchAction = new Runnable[2]; // 0 = queue/submit, 1 = ACP
         dispatchAction[0] = () -> {
-            if (inFlight[0] || submitted[0]) return;
+            if (inFlight[0] || queuedSubmitted[0] || acpSubmitted[0]) return;
             StringBuilder out = new StringBuilder();
             Map<String, List<String>> ansMap = collectQuestionAnswersMap(questions, form, out);
             if (ansMap.isEmpty() || out.length() == 0) {
@@ -868,8 +1069,8 @@ final class UiWidgets {
                     inFlight[0] = false;
                     if (acpBtn != null) acpBtn.setAlpha(1f);
                     if (success) {
-                        submitted[0] = true;
-                        sendBtn.setText("Submitted \u2713");
+                        queuedSubmitted[0] = true;
+                        sendBtn.setText(onAcpTakeover != null ? "Queued \u2713" : "Submitted \u2713");
                         sendBtn.setAlpha(0.72f);
                         if (msg != null && !msg.isEmpty()) {
                             hintNote.setText(msg);
@@ -879,7 +1080,7 @@ final class UiWidgets {
                             hintNote.setTextColor(theme.GREEN);
                         }
                     } else {
-                        submitted[0] = false;
+                        queuedSubmitted[0] = false;
                         sendBtn.setText(submitIdleLabel);
                         sendBtn.setAlpha(1f);
                         hintNote.setText((msg != null && !msg.isEmpty()) ? msg : "Submit failed \u2014 tap to retry.");
@@ -889,11 +1090,14 @@ final class UiWidgets {
             }
         };
         sendBtn.setOnClickListener(v -> dispatchAction[0].run());
-        footer.addView(sendBtn);
+        footer.addView(sendBtn, new LinearLayout.LayoutParams(
+            acpBtn != null ? 0 : ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            acpBtn != null ? 1f : 0f));
 
         if (acpBtn != null) {
             dispatchAction[1] = () -> {
-                if (inFlight[0] || submitted[0]) return;
+                if (inFlight[0] || acpSubmitted[0]) return;
                 StringBuilder out = new StringBuilder();
                 Map<String, List<String>> ansMap = collectQuestionAnswersMap(questions, form, out);
                 if (ansMap.isEmpty() || out.length() == 0) {
@@ -902,29 +1106,29 @@ final class UiWidgets {
                 }
                 hideSoftKeyboardFrom(ctx, card);
                 inFlight[0] = true;
-                acpBtn.setText("Starting ACP\u2026");
+                acpBtn.setText("Starting\u2026");
                 acpBtn.setAlpha(0.72f);
                 sendBtn.setAlpha(0.55f);
-                hintNote.setText("Continuing conversation in ACP\u2026");
+                hintNote.setText("Continuing session on phone\u2026");
                 hintNote.setTextColor(theme.BLUE_TEXT);
                 if (haptics != null) haptics.confirm(acpBtn);
                 onAcpTakeover.onSubmitAnswer(out.toString(), ansMap, (success, msg) -> {
                     inFlight[0] = false;
-                    sendBtn.setAlpha(1f);
+                    sendBtn.setAlpha(queuedSubmitted[0] ? 0.72f : 1f);
                     if (success) {
-                        submitted[0] = true;
+                        acpSubmitted[0] = true;
                         acpBtn.setText("Started \u2713");
                     } else {
-                        acpBtn.setText("Run in ACP");
+                        acpBtn.setText("Continue on Phone");
                         acpBtn.setAlpha(1f);
-                        hintNote.setText((msg != null && !msg.isEmpty()) ? msg : "ACP handoff failed");
+                        hintNote.setText((msg != null && !msg.isEmpty()) ? msg : "Mobile handoff failed");
                         hintNote.setTextColor(theme.RED);
                     }
                 });
             };
             acpBtn.setOnClickListener(v -> dispatchAction[1].run());
             LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
             aLp.leftMargin = Theme.dp(ctx, 8);
             footer.addView(acpBtn, aLp);
         }
@@ -950,7 +1154,7 @@ final class UiWidgets {
         chip.setGravity(Gravity.CENTER_VERTICAL);
         chip.setPadding(Theme.dp(ctx, compact ? 5 : 7), Theme.dp(ctx, compact ? 1.5f : 2.5f),
             Theme.dp(ctx, compact ? 6 : 8), Theme.dp(ctx, compact ? 1.5f : 2.5f));
-        chip.setBackground(Theme.rect(bg, Theme.withAlpha(fg, 55), Math.max(1, Theme.dp(ctx, 0.75f)), Theme.dp(ctx, 99)));
+        chip.setBackground(Theme.rect(bg, Color.TRANSPARENT, 0, Theme.dp(ctx, 99)));
 
         ImageView iv = new ImageView(ctx);
         iv.setImageDrawable(new AgIcons(icon, fg).size(Theme.dp(ctx, compact ? 10 : 12)));
@@ -965,8 +1169,7 @@ final class UiWidgets {
         TextView btn = text(ctx, "Load earlier turns", 12f, theme.BLUE_TEXT, true);
         btn.setGravity(Gravity.CENTER);
         btn.setPadding(Theme.dp(ctx, 16), Theme.dp(ctx, 7), Theme.dp(ctx, 16), Theme.dp(ctx, 7));
-        btn.setBackground(Theme.hoverBorderedBg(theme.SURFACE, theme.SURFACE_HOVER,
-            theme.BORDER, Math.max(1, Theme.dp(ctx, 1f)), Theme.dp(ctx, 99)));
+        btn.setBackground(Theme.hoverBg(theme.SURFACE, theme.SURFACE_HOVER, Theme.dp(ctx, 99)));
         btn.setClickable(true);
         Spring.attachPressSpring(btn, 0.95f);
         btn.setOnClickListener(onClick);
@@ -988,9 +1191,9 @@ final class UiWidgets {
         int accentFg = isQuestion ? theme.BLUE_TEXT : theme.AMBER;
         LinearLayout card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(Theme.dp(ctx, 14), Theme.dp(ctx, 12), Theme.dp(ctx, 14), Theme.dp(ctx, 12));
-        card.setBackground(Theme.rect(theme.SURFACE, Theme.withAlpha(accentFg, 130),
-            Math.max(1, Theme.dp(ctx, 1f)), Theme.dp(ctx, 12)));
+        card.setPadding(Theme.dp(ctx, 14), Theme.dp(ctx, 13), Theme.dp(ctx, 14), Theme.dp(ctx, 13));
+        int cardBorder = Theme.withAlpha(isQuestion ? theme.BLUE : theme.AMBER, theme.lightMode ? 120 : 110);
+        card.setBackground(Theme.rect(theme.SURFACE, cardBorder, Math.max(1, Theme.dp(ctx, 1)), Theme.dp(ctx, 14)));
 
         LinearLayout hdr = new LinearLayout(ctx);
         hdr.setOrientation(LinearLayout.HORIZONTAL);
@@ -1046,17 +1249,19 @@ final class UiWidgets {
             final boolean[] completed = { false };
             final TextView dismissBtn = boldText(ctx, "Dismiss", 12.5f, theme.RED);
             dismissBtn.setGravity(Gravity.CENTER);
-            dismissBtn.setPadding(Theme.dp(ctx, 12), Theme.dp(ctx, 8), Theme.dp(ctx, 12), Theme.dp(ctx, 8));
-            dismissBtn.setBackground(Theme.rect(theme.RED_BG, Color.TRANSPARENT, 0, Theme.dp(ctx, 8)));
+            dismissBtn.setMinHeight(Theme.dp(ctx, 40));
+            dismissBtn.setPadding(Theme.dp(ctx, 12), Theme.dp(ctx, 9), Theme.dp(ctx, 12), Theme.dp(ctx, 9));
+            dismissBtn.setBackground(Theme.hoverBg(theme.RED_BG, Theme.withAlpha(theme.RED, 52), Theme.dp(ctx, 8)));
             dismissBtn.setClickable(true);
             Spring.attachPressSpring(dismissBtn, 0.95f);
-            LinearLayout.LayoutParams dbLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.4f);
+            LinearLayout.LayoutParams dbLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.4f);
             dbLp.rightMargin = Theme.dp(ctx, 8);
 
             final TextView submitBtn = boldText(ctx, "Submit Answer", 12.5f, theme.ON_BLUE);
             submitBtn.setGravity(Gravity.CENTER);
-            submitBtn.setPadding(Theme.dp(ctx, 12), Theme.dp(ctx, 8), Theme.dp(ctx, 12), Theme.dp(ctx, 8));
-            submitBtn.setBackground(Theme.rect(theme.BLUE, Color.TRANSPARENT, 0, Theme.dp(ctx, 8)));
+            submitBtn.setMinHeight(Theme.dp(ctx, 40));
+            submitBtn.setPadding(Theme.dp(ctx, 12), Theme.dp(ctx, 9), Theme.dp(ctx, 12), Theme.dp(ctx, 9));
+            submitBtn.setBackground(Theme.hoverBg(theme.BLUE, Theme.blendColor(theme.BLUE, theme.INK, 0.14f), Theme.dp(ctx, 8)));
             submitBtn.setClickable(true);
             Spring.attachPressSpring(submitBtn, 0.95f);
 
@@ -1124,7 +1329,7 @@ final class UiWidgets {
                     });
                 }
             });
-            qBtnRow.addView(submitBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.6f));
+            qBtnRow.addView(submitBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.6f));
             card.addView(qBtnRow, qbrLp);
 
             LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
@@ -1142,8 +1347,22 @@ final class UiWidgets {
         psLp.topMargin = Theme.dp(ctx, 6);
         card.addView(permStatusTv, psLp);
 
+        List<Models.PermissionOption> renderOpts = new ArrayList<>(perm.options);
+        if (renderOpts.isEmpty()) {
+            Models.PermissionOption allowOpt = new Models.PermissionOption();
+            allowOpt.optionId = "allow";
+            allowOpt.name = "Allow once";
+            allowOpt.kind = "allow_once";
+            renderOpts.add(allowOpt);
+            Models.PermissionOption denyOpt = new Models.PermissionOption();
+            denyOpt.optionId = "deny";
+            denyOpt.name = "Deny";
+            denyOpt.kind = "reject_once";
+            renderOpts.add(denyOpt);
+        }
+        boolean verticalBtns = renderOpts.size() > 2;
         LinearLayout btnRow = new LinearLayout(ctx);
-        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        btnRow.setOrientation(verticalBtns ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams brLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         brLp.topMargin = Theme.dp(ctx, 10);
@@ -1152,8 +1371,8 @@ final class UiWidgets {
         final boolean[] completed = { false };
         final List<TextView> btns = new ArrayList<>();
         final List<String> origLabels = new ArrayList<>();
-        for (int i = 0; i < perm.options.size(); i++) {
-            final Models.PermissionOption opt = perm.options.get(i);
+        for (int i = 0; i < renderOpts.size(); i++) {
+            final Models.PermissionOption opt = renderOpts.get(i);
             String kLower = opt.kind != null ? opt.kind.toLowerCase(Locale.US) : "";
             String idLower = opt.optionId.toLowerCase(Locale.US);
             final boolean isReject = kLower.contains("reject") || idLower.contains("reject") || idLower.contains("decline") || idLower.contains("deny");
@@ -1164,12 +1383,18 @@ final class UiWidgets {
 
             final TextView btn = boldText(ctx, opt.name, 12.5f, fg);
             btn.setGravity(Gravity.CENTER);
-            btn.setPadding(Theme.dp(ctx, 12), Theme.dp(ctx, 8), Theme.dp(ctx, 12), Theme.dp(ctx, 8));
-            btn.setBackground(Theme.rect(bg, Color.TRANSPARENT, 0, Theme.dp(ctx, 8)));
+            btn.setMinHeight(Theme.dp(ctx, 40));
+            btn.setPadding(Theme.dp(ctx, 12), Theme.dp(ctx, 9), Theme.dp(ctx, 12), Theme.dp(ctx, 9));
+            btn.setBackground(Theme.hoverBg(bg, Theme.blendColor(bg, theme.INK, 0.12f), Theme.dp(ctx, 8)));
             btn.setClickable(true);
             Spring.attachPressSpring(btn, 0.95f);
-            LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            if (i > 0) bLp.leftMargin = Theme.dp(ctx, 7);
+            LinearLayout.LayoutParams bLp = verticalBtns
+                ? new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                : new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+            if (i > 0) {
+                if (verticalBtns) bLp.topMargin = Theme.dp(ctx, 7);
+                else bLp.leftMargin = Theme.dp(ctx, 7);
+            }
             btn.setLayoutParams(bLp);
             origLabels.add(opt.name);
             btn.setOnClickListener(v -> {
@@ -1240,8 +1465,17 @@ final class UiWidgets {
         LinearLayout bubble = new LinearLayout(ctx);
         bubble.setOrientation(LinearLayout.VERTICAL);
         bubble.setPadding(Theme.dp(ctx, 14), Theme.dp(ctx, 11), Theme.dp(ctx, 14), Theme.dp(ctx, 11));
-        bubble.setBackground(Theme.rect(theme.SURFACE_ALT, theme.BORDER_SUBTLE,
-            Math.max(1, Theme.dp(ctx, 1f)), Theme.dp(ctx, 16)));
+        int bubbleFill = theme.lightMode
+            ? Theme.blendColor(theme.SURFACE, theme.BLUE, 0.05f)
+            : theme.SURFACE_ALT;
+        android.graphics.drawable.GradientDrawable bubbleGd = new android.graphics.drawable.GradientDrawable();
+        bubbleGd.setColor(bubbleFill);
+        bubbleGd.setStroke(Math.max(1, Theme.dp(ctx, 0.8f)), theme.BORDER_SUBTLE);
+        float rBig = Theme.dp(ctx, 18);
+        float rTail = Theme.dp(ctx, 6);
+        bubbleGd.setCornerRadii(new float[]{rBig, rBig, rBig, rBig, rTail, rTail, rBig, rBig});
+        bubble.setBackground(bubbleGd);
+        Spring.attachPressSpring(outer, 0.985f);
 
         SpannableStringBuilder ssb = new SpannableStringBuilder();
         if (display.startsWith("/") && display.indexOf(' ') > 1 && display.indexOf(' ') < 22) {
@@ -1262,7 +1496,6 @@ final class UiWidgets {
         msgTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
         msgTv.setTextColor(theme.INK);
         msgTv.setLineSpacing(Theme.dp(ctx, 3.5f), 1.06f);
-        msgTv.setTextIsSelectable(true);
         bubble.addView(msgTv);
 
         LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
@@ -1292,7 +1525,7 @@ final class UiWidgets {
                                       final Haptics haptics) {
         return buildTurnActivityView(ctx, theme, api, convId, item, latestFocus,
             showThinking, showTools, expandedSteps, expandedExplores,
-            onToggleRefresh, toolClickListener, stepActionListener, haptics, null);
+            onToggleRefresh, toolClickListener, stepActionListener, haptics, null, true, null);
     }
 
     static View buildTurnActivityView(final Context ctx, final Theme theme,
@@ -1308,14 +1541,73 @@ final class UiWidgets {
                                       final StepActionListener stepActionListener,
                                       final Haptics haptics,
                                       final Map<String, Models.SubagentItem> subagentMap) {
+        return buildTurnActivityView(ctx, theme, api, convId, item, latestFocus,
+            showThinking, showTools, expandedSteps, expandedExplores,
+            onToggleRefresh, toolClickListener, stepActionListener, haptics, subagentMap, true, null);
+    }
+
+    static View buildTurnActivityView(final Context ctx, final Theme theme,
+                                      final ApiClient api, final String convId,
+                                      final Models.TimelineItem item,
+                                      final String latestFocus,
+                                      final boolean showThinking,
+                                      final boolean showTools,
+                                      final Set<Integer> toggledSteps,
+                                      final Set<String> expandedExplores,
+                                      final Runnable onToggleRefresh,
+                                      final ToolClickListener toolClickListener,
+                                      final StepActionListener stepActionListener,
+                                      final Haptics haptics,
+                                      final Map<String, Models.SubagentItem> subagentMap,
+                                      final boolean fullProgressMode,
+                                      final Set<String> expandedInlineBlocks) {
+        return buildTurnActivityView(ctx, theme, api, convId, item, latestFocus,
+            showThinking, showTools, toggledSteps, expandedExplores,
+            onToggleRefresh, toolClickListener, stepActionListener, haptics,
+            subagentMap, fullProgressMode, expandedInlineBlocks, true);
+    }
+
+    static View buildTurnActivityView(final Context ctx, final Theme theme,
+                                      final ApiClient api, final String convId,
+                                      final Models.TimelineItem item,
+                                      final String latestFocus,
+                                      final boolean showThinking,
+                                      final boolean showTools,
+                                      final Set<Integer> toggledSteps,
+                                      final Set<String> expandedExplores,
+                                      final Runnable onToggleRefresh,
+                                      final ToolClickListener toolClickListener,
+                                      final StepActionListener stepActionListener,
+                                      final Haptics haptics,
+                                      final Map<String, Models.SubagentItem> subagentMap,
+                                      final boolean fullProgressMode,
+                                      final Set<String> expandedInlineBlocks,
+                                      final boolean isLatestTurn) {
         final Models.TurnActivity act = item.activity;
         if (act == null && !item.isLive) return null;
 
         boolean hasThoughts = act != null && showThinking && !act.thoughts.isEmpty();
         boolean hasTools = act != null && showTools && !act.steps.isEmpty();
-        if (!hasThoughts && !hasTools && !item.isLive) return null;
+        boolean hasEvents = false;
+        if (act != null && !act.events.isEmpty()) {
+            for (Models.ActivityEvent ev : act.events) {
+                if ("phase".equals(ev.type) && ev.text != null && !ev.text.trim().isEmpty()) { hasEvents = true; break; }
+                if ("thought".equals(ev.type) && showThinking && ev.text != null && !ev.text.trim().isEmpty()) { hasEvents = true; break; }
+                if ("step".equals(ev.type) && showTools && ev.stepIndex >= 0 && ev.stepIndex < act.steps.size()) { hasEvents = true; break; }
+            }
+        }
+        if (!hasThoughts && !hasTools && !hasEvents && !item.isLive) return null;
 
-        final boolean isExpanded = expandedSteps.contains(item.stepIndex) || item.isLive;
+        final Set<String> inlineState = expandedInlineBlocks != null ? expandedInlineBlocks : expandedExplores;
+        final String liveTurnCloseKey = "turn_live_closed:" + item.stepIndex;
+        // In Full Progress mode, keep live/latest assistant turn expanded by default while older completed turns
+        // stay compact until tapped (cuts view-tree inflation by 60-85% on conversation open).
+        final boolean defaultOpen = fullProgressMode ? (item.isLive || isLatestTurn) : item.isLive;
+        final boolean isExpanded = fullProgressMode
+            ? (defaultOpen ? !toggledSteps.contains(item.stepIndex) : toggledSteps.contains(item.stepIndex))
+            : (item.isLive
+                ? (inlineState == null || !inlineState.contains(liveTurnCloseKey))
+                : toggledSteps.contains(item.stepIndex));
         LinearLayout wrap = new LinearLayout(ctx);
         wrap.setOrientation(LinearLayout.VERTICAL);
 
@@ -1328,8 +1620,13 @@ final class UiWidgets {
         FlipAnimator.tag(header, "act_hdr:" + item.stepIndex);
         header.setOnClickListener(v -> {
             if (haptics != null) haptics.tick(v);
-            if (expandedSteps.contains(item.stepIndex)) expandedSteps.remove(item.stepIndex);
-            else expandedSteps.add(item.stepIndex);
+            if (!fullProgressMode && item.isLive && inlineState != null) {
+                if (inlineState.contains(liveTurnCloseKey)) inlineState.remove(liveTurnCloseKey);
+                else inlineState.add(liveTurnCloseKey);
+            } else {
+                if (toggledSteps.contains(item.stepIndex)) toggledSteps.remove(item.stepIndex);
+                else toggledSteps.add(item.stepIndex);
+            }
             onToggleRefresh.run();
         });
 
@@ -1348,16 +1645,19 @@ final class UiWidgets {
         }
 
         String label;
+        int stepTotal = act != null ? act.steps.size() : 0;
         if (item.isLive) {
             label = (latestFocus != null && !latestFocus.isEmpty()) ? latestFocus : "Working\u2026";
         } else if (item.wasStopped) {
             label = (act != null && act.durationSec > 0)
-                ? ("Stopped \u00b7 Worked for " + Models.formatDuration(act.durationSec))
+                ? ("Stopped \u00b7 " + Models.formatDuration(act.durationSec))
                 : "Stopped";
         } else if (!hasTools && hasThoughts && act != null) {
             label = "Thought for " + Models.formatDuration(act.durationSec);
         } else {
-            label = "Worked for " + Models.formatDuration(act != null ? act.durationSec : 1);
+            String dur = Models.formatDuration(act != null ? act.durationSec : 1);
+            label = stepTotal > 0 ? ("Worked " + dur + " \u00b7 " + stepTotal + (stepTotal == 1 ? " step" : " steps"))
+                : ("Worked for " + dur);
         }
         int lblColor = item.isLive ? theme.INK : (item.wasStopped ? theme.STOPPED : theme.MUTED);
         TextView lblTv = text(ctx, label, 13f, lblColor, item.isLive || item.wasStopped);
@@ -1366,7 +1666,7 @@ final class UiWidgets {
         header.addView(lblTv, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        if (hasThoughts || hasTools) {
+        if (hasThoughts || hasTools || hasEvents) {
             ImageView chev = new ImageView(ctx);
             chev.setImageDrawable(new AgIcons("chevron_right", theme.FAINT).size(Theme.dp(ctx, 13)));
             chev.setRotation(isExpanded ? 90f : 0f);
@@ -1377,26 +1677,13 @@ final class UiWidgets {
 
         wrap.addView(header);
 
-        // Live active task cards for RUNNING / DAEMON steps or live browser/subagents
-        if (item.isLive && act != null && !act.steps.isEmpty()) {
-            for (Models.ToolCallItem st : act.steps) {
-                Models.SubagentItem linkedSa = (subagentMap != null && st.subagentConvId != null && !st.subagentConvId.isEmpty())
-                    ? subagentMap.get(st.subagentConvId) : null;
-                boolean saLive = linkedSa != null && "running".equalsIgnoreCase(linkedSa.derivedState);
-                if ("RUNNING".equalsIgnoreCase(st.status) || "DAEMON".equalsIgnoreCase(st.status) || saLive) {
-                    View card = buildLiveTaskCard(ctx, theme, st, linkedSa, toolClickListener, stepActionListener, haptics);
-                    if (card != null) wrap.addView(card);
-                }
-            }
-        }
-
-        if (isExpanded && (hasThoughts || hasTools)) {
+        if (isExpanded && (hasThoughts || hasTools || hasEvents)) {
             LinearLayout tree = new LinearLayout(ctx);
             tree.setOrientation(LinearLayout.HORIZONTAL);
             FlipAnimator.tag(tree, "act_tree:" + item.stepIndex);
 
             View guide = new View(ctx);
-            guide.setBackgroundColor(theme.BORDER_SUBTLE);
+            guide.setBackgroundColor(item.isLive ? Theme.withAlpha(theme.GREEN, 120) : theme.BORDER_SUBTLE);
             LinearLayout.LayoutParams gLp = new LinearLayout.LayoutParams(
                 Math.max(1, Theme.dp(ctx, 1.5f)), ViewGroup.LayoutParams.MATCH_PARENT);
             gLp.leftMargin = Theme.dp(ctx, 4);
@@ -1409,85 +1696,114 @@ final class UiWidgets {
             body.setOrientation(LinearLayout.VERTICAL);
             tree.addView(body, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-            if (hasThoughts) {
-                String combined = String.join("\n\n", act.thoughts);
-                if (combined.length() > 1400) {
-                    combined = combined.substring(0, 1400) + "\u2026";
-                }
-                TextView thinkTv = text(ctx, combined, 12.5f, theme.FAINT, false);
-                thinkTv.setLineSpacing(Theme.dp(ctx, 3), 1.06f);
-                thinkTv.setTextIsSelectable(true);
-                FlipAnimator.tag(thinkTv, "act_think:" + item.stepIndex);
-                LinearLayout.LayoutParams thLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                thLp.bottomMargin = Theme.dp(ctx, 8);
-                body.addView(thinkTv, thLp);
-            }
-
-            if (hasTools) {
-                int idx = 0;
+            if (hasEvents) {
+                int evIdx = 0;
                 int groupSeq = 0;
-                while (idx < act.steps.size()) {
-                    Models.ToolCallItem step = act.steps.get(idx);
-                    if (step.isReadOnly && step.media.isEmpty()) {
-                        int batchStart = idx;
-                        List<Models.ToolCallItem> batch = new ArrayList<>();
-                        while (idx < act.steps.size() && act.steps.get(idx).isReadOnly && act.steps.get(idx).media.isEmpty()) {
-                            batch.add(act.steps.get(idx));
-                            idx++;
+                while (evIdx < act.events.size()) {
+                    Models.ActivityEvent ev = act.events.get(evIdx);
+                    if ("phase".equals(ev.type)) {
+                        if (ev.text != null && !ev.text.trim().isEmpty()) {
+                            body.addView(buildPhaseMilestoneRow(ctx, theme, ev.text.trim()));
                         }
-                        if (batch.size() >= 2) {
-                            final String expKey = item.stepIndex + ":" + (groupSeq++);
-                            final boolean expOpen = expandedExplores.contains(expKey);
-                            LinearLayout expRow = new LinearLayout(ctx);
-                            expRow.setOrientation(LinearLayout.HORIZONTAL);
-                            expRow.setGravity(Gravity.CENTER_VERTICAL);
-                            expRow.setPadding(0, Theme.dp(ctx, 3), 0, Theme.dp(ctx, 3));
-                            expRow.setClickable(true);
-                            Spring.attachPressSpring(expRow, 0.985f);
-                            FlipAnimator.tag(expRow, "act_exp_hdr:" + expKey);
-                            expRow.setOnClickListener(v -> {
-                                if (haptics != null) haptics.tick(v);
-                                if (expOpen) expandedExplores.remove(expKey);
-                                else expandedExplores.add(expKey);
-                                onToggleRefresh.run();
-                            });
-                            expRow.addView(text(ctx, "Explored " + batch.size() + " files", 12.5f, theme.MUTED, false));
-                            ImageView ec = new ImageView(ctx);
-                            ec.setImageDrawable(new AgIcons("chevron_right", theme.FAINT)
-                                .size(Theme.dp(ctx, 12)));
-                            ec.setRotation(expOpen ? 90f : 0f);
-                            LinearLayout.LayoutParams ecLp = new LinearLayout.LayoutParams(
-                                Theme.dp(ctx, 13), Theme.dp(ctx, 13));
-                            ecLp.leftMargin = Theme.dp(ctx, 4);
-                            expRow.addView(ec, ecLp);
-                            body.addView(expRow);
-
-                            if (expOpen) {
-                                LinearLayout sub = new LinearLayout(ctx);
-                                sub.setOrientation(LinearLayout.VERTICAL);
-                                sub.setPadding(Theme.dp(ctx, 12), 0, 0, Theme.dp(ctx, 4));
-                                FlipAnimator.tag(sub, "act_exp_sub:" + expKey);
-                                for (int bIdx = 0; bIdx < batch.size(); bIdx++) {
-                                    View sr = buildSingleStepRow(ctx, theme, api, convId, batch.get(bIdx),
-                                        toolClickListener, stepActionListener, haptics);
-                                    FlipAnimator.tag(sr, "act_step:" + item.stepIndex + ":" + batchStart + ":" + bIdx);
-                                    sub.addView(sr);
-                                }
-                                body.addView(sub);
+                        evIdx++;
+                    } else if ("thought".equals(ev.type)) {
+                        if (showThinking && ev.text != null && !ev.text.trim().isEmpty()) {
+                            String tKey = "th:" + item.stepIndex + ":" + evIdx;
+                            body.addView(buildThoughtBlock(ctx, theme, ev.text.trim(), tKey, inlineState, onToggleRefresh, haptics));
+                        }
+                        evIdx++;
+                    } else if ("step".equals(ev.type) && showTools
+                            && ev.stepIndex >= 0 && ev.stepIndex < act.steps.size()) {
+                        Models.ToolCallItem step = act.steps.get(ev.stepIndex);
+                        if (isAgentDelegationStep(step)) {
+                            int batchStart = evIdx;
+                            List<Models.ToolCallItem> agBatch = new ArrayList<>();
+                            List<Integer> agStepIndices = new ArrayList<>();
+                            while (evIdx < act.events.size()) {
+                                Models.ActivityEvent nxt = act.events.get(evIdx);
+                                if (!"step".equals(nxt.type) || nxt.stepIndex < 0 || nxt.stepIndex >= act.steps.size()) break;
+                                Models.ToolCallItem ns = act.steps.get(nxt.stepIndex);
+                                if (!isAgentDelegationStep(ns)) break;
+                                agBatch.add(ns);
+                                agStepIndices.add(nxt.stepIndex);
+                                evIdx++;
                             }
+                            appendAgentOrchestrationAccordion(ctx, theme, api, convId, item.stepIndex, batchStart,
+                                item.isLive, agBatch, agStepIndices, subagentMap, inlineState, onToggleRefresh,
+                                toolClickListener, stepActionListener, haptics, body);
+                        } else if (!fullProgressMode && step.isReadOnly && step.media.isEmpty()) {
+                            int batchStart = evIdx;
+                            List<Models.ToolCallItem> batch = new ArrayList<>();
+                            while (evIdx < act.events.size()) {
+                                Models.ActivityEvent nxt = act.events.get(evIdx);
+                                if (!"step".equals(nxt.type) || nxt.stepIndex < 0 || nxt.stepIndex >= act.steps.size()) break;
+                                Models.ToolCallItem ns = act.steps.get(nxt.stepIndex);
+                                if (!ns.isReadOnly || !ns.media.isEmpty() || isAgentDelegationStep(ns)) break;
+                                batch.add(ns);
+                                evIdx++;
+                            }
+                            appendCompactExploreOrStep(ctx, theme, api, convId, item.stepIndex, batchStart, groupSeq++,
+                                batch, expandedExplores, inlineState, onToggleRefresh, toolClickListener,
+                                stepActionListener, haptics, subagentMap, false, body);
                         } else {
-                            View sr = buildSingleStepRow(ctx, theme, api, convId, batch.get(0),
+                            String sKey = "st:" + item.stepIndex + ":" + ev.stepIndex;
+                            View sr = buildTimelineStepNode(ctx, theme, api, convId, step, sKey,
+                                subagentMap, fullProgressMode, inlineState, onToggleRefresh,
                                 toolClickListener, stepActionListener, haptics);
-                            FlipAnimator.tag(sr, "act_step:" + item.stepIndex + ":" + batchStart);
+                            FlipAnimator.tag(sr, "act_step:" + item.stepIndex + ":" + ev.stepIndex);
                             body.addView(sr);
+                            evIdx++;
                         }
                     } else {
-                        View sr = buildSingleStepRow(ctx, theme, api, convId, step,
-                            toolClickListener, stepActionListener, haptics);
-                        FlipAnimator.tag(sr, "act_step:" + item.stepIndex + ":" + idx);
-                        body.addView(sr);
-                        idx++;
+                        evIdx++;
+                    }
+                }
+            } else {
+                // Fallback for older cached transcripts without chronological events[]
+                if (hasThoughts) {
+                    for (int ti = 0; ti < act.thoughts.size(); ti++) {
+                        String tKey = "th:" + item.stepIndex + ":" + ti;
+                        body.addView(buildThoughtBlock(ctx, theme, act.thoughts.get(ti), tKey, inlineState, onToggleRefresh, haptics));
+                    }
+                }
+                if (hasTools) {
+                    int idx = 0;
+                    int groupSeq = 0;
+                    while (idx < act.steps.size()) {
+                        Models.ToolCallItem step = act.steps.get(idx);
+                        if (isAgentDelegationStep(step)) {
+                            int batchStart = idx;
+                            List<Models.ToolCallItem> agBatch = new ArrayList<>();
+                            List<Integer> agStepIndices = new ArrayList<>();
+                            while (idx < act.steps.size() && isAgentDelegationStep(act.steps.get(idx))) {
+                                agBatch.add(act.steps.get(idx));
+                                agStepIndices.add(idx);
+                                idx++;
+                            }
+                            appendAgentOrchestrationAccordion(ctx, theme, api, convId, item.stepIndex, batchStart,
+                                item.isLive, agBatch, agStepIndices, subagentMap, inlineState, onToggleRefresh,
+                                toolClickListener, stepActionListener, haptics, body);
+                        } else if (!fullProgressMode && step.isReadOnly && step.media.isEmpty()) {
+                            int batchStart = idx;
+                            List<Models.ToolCallItem> batch = new ArrayList<>();
+                            while (idx < act.steps.size() && act.steps.get(idx).isReadOnly
+                                    && act.steps.get(idx).media.isEmpty()
+                                    && !isAgentDelegationStep(act.steps.get(idx))) {
+                                batch.add(act.steps.get(idx));
+                                idx++;
+                            }
+                            appendCompactExploreOrStep(ctx, theme, api, convId, item.stepIndex, batchStart, groupSeq++,
+                                batch, expandedExplores, inlineState, onToggleRefresh, toolClickListener,
+                                stepActionListener, haptics, subagentMap, false, body);
+                        } else {
+                            String sKey = "st:" + item.stepIndex + ":" + idx;
+                            View sr = buildTimelineStepNode(ctx, theme, api, convId, step, sKey,
+                                subagentMap, fullProgressMode, inlineState, onToggleRefresh,
+                                toolClickListener, stepActionListener, haptics);
+                            FlipAnimator.tag(sr, "act_step:" + item.stepIndex + ":" + idx);
+                            body.addView(sr);
+                            idx++;
+                        }
                     }
                 }
             }
@@ -1503,6 +1819,121 @@ final class UiWidgets {
         wLp.bottomMargin = Theme.dp(ctx, 4);
         wrap.setLayoutParams(wLp);
         return wrap;
+    }
+
+    private static View buildPhaseMilestoneRow(Context ctx, Theme theme, String phaseText) {
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, Theme.dp(ctx, 5), 0, Theme.dp(ctx, 4));
+        View dot = new View(ctx);
+        dot.setBackground(Theme.circle(theme.BLUE_TEXT, Color.TRANSPARENT, 0));
+        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(Theme.dp(ctx, 5), Theme.dp(ctx, 5));
+        dLp.rightMargin = Theme.dp(ctx, 7);
+        row.addView(dot, dLp);
+        TextView tv = text(ctx, phaseText, 12.5f, theme.INK, true);
+        tv.setMaxLines(2);
+        tv.setEllipsize(TextUtils.TruncateAt.END);
+        row.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        return row;
+    }
+
+    private static View buildThoughtBlock(final Context ctx, final Theme theme, final String rawThought,
+                                          final String toggleKey, final Set<String> expandedSet,
+                                          final Runnable onToggleRefresh, final Haptics haptics) {
+        LinearLayout col = new LinearLayout(ctx);
+        col.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cLp.topMargin = Theme.dp(ctx, 2);
+        cLp.bottomMargin = Theme.dp(ctx, 8);
+        col.setLayoutParams(cLp);
+
+        String[] lines = rawThought.split("\\r?\\n");
+        final boolean isLong = rawThought.length() > 680 || lines.length > 10;
+        final boolean isOpen = expandedSet != null && expandedSet.contains(toggleKey);
+
+        TextView thinkTv = text(ctx, rawThought, 12.5f, theme.MUTED, false);
+        thinkTv.setLineSpacing(Theme.dp(ctx, 3), 1.06f);
+        thinkTv.setTextIsSelectable(true);
+        if (isLong && !isOpen) {
+            thinkTv.setMaxLines(10);
+            thinkTv.setEllipsize(TextUtils.TruncateAt.END);
+        }
+        col.addView(thinkTv);
+
+        if (isLong && expandedSet != null) {
+            String toggleLabel = isOpen
+                ? "Collapse thought"
+                : ("Show full thought (" + Math.max(lines.length, rawThought.length() / 65) + " lines)");
+            TextView moreTv = text(ctx, toggleLabel, 12f, theme.BLUE_TEXT, true);
+            moreTv.setPadding(0, Theme.dp(ctx, 6), Theme.dp(ctx, 12), Theme.dp(ctx, 6));
+            moreTv.setClickable(true);
+            moreTv.setOnClickListener(v -> {
+                if (haptics != null) haptics.tick(v);
+                if (expandedSet.contains(toggleKey)) expandedSet.remove(toggleKey);
+                else expandedSet.add(toggleKey);
+                if (onToggleRefresh != null) onToggleRefresh.run();
+            });
+            col.addView(moreTv);
+        }
+        return col;
+    }
+
+    private static void appendCompactExploreOrStep(Context ctx, Theme theme, ApiClient api, String convId,
+                                                   int turnStepIdx, int batchStart, int groupSeq,
+                                                   List<Models.ToolCallItem> batch,
+                                                   Set<String> expandedExplores, Set<String> inlineState,
+                                                   Runnable onToggleRefresh, ToolClickListener toolClickListener,
+                                                   StepActionListener stepActionListener, Haptics haptics,
+                                                   Map<String, Models.SubagentItem> subagentMap,
+                                                   boolean fullProgressMode, LinearLayout body) {
+        if (batch.size() >= 2) {
+            final String expKey = turnStepIdx + ":" + groupSeq;
+            final boolean expOpen = expandedExplores.contains(expKey);
+            LinearLayout expRow = new LinearLayout(ctx);
+            expRow.setOrientation(LinearLayout.HORIZONTAL);
+            expRow.setGravity(Gravity.CENTER_VERTICAL);
+            expRow.setPadding(0, Theme.dp(ctx, 3), 0, Theme.dp(ctx, 3));
+            expRow.setClickable(true);
+            Spring.attachPressSpring(expRow, 0.985f);
+            FlipAnimator.tag(expRow, "act_exp_hdr:" + expKey);
+            expRow.setOnClickListener(v -> {
+                if (haptics != null) haptics.tick(v);
+                if (expOpen) expandedExplores.remove(expKey);
+                else expandedExplores.add(expKey);
+                onToggleRefresh.run();
+            });
+            expRow.addView(text(ctx, "Explored " + batch.size() + " files", 12.5f, theme.MUTED, false));
+            ImageView ec = new ImageView(ctx);
+            ec.setImageDrawable(new AgIcons("chevron_right", theme.FAINT).size(Theme.dp(ctx, 12)));
+            ec.setRotation(expOpen ? 90f : 0f);
+            LinearLayout.LayoutParams ecLp = new LinearLayout.LayoutParams(Theme.dp(ctx, 13), Theme.dp(ctx, 13));
+            ecLp.leftMargin = Theme.dp(ctx, 4);
+            expRow.addView(ec, ecLp);
+            body.addView(expRow);
+
+            if (expOpen) {
+                LinearLayout sub = new LinearLayout(ctx);
+                sub.setOrientation(LinearLayout.VERTICAL);
+                sub.setPadding(Theme.dp(ctx, 12), 0, 0, Theme.dp(ctx, 4));
+                FlipAnimator.tag(sub, "act_exp_sub:" + expKey);
+                for (int bIdx = 0; bIdx < batch.size(); bIdx++) {
+                    View sr = buildTimelineStepNode(ctx, theme, api, convId, batch.get(bIdx),
+                        "st:" + turnStepIdx + ":" + batchStart + ":" + bIdx,
+                        subagentMap, fullProgressMode, inlineState, onToggleRefresh,
+                        toolClickListener, stepActionListener, haptics);
+                    sub.addView(sr);
+                }
+                body.addView(sub);
+            }
+        } else if (!batch.isEmpty()) {
+            View sr = buildTimelineStepNode(ctx, theme, api, convId, batch.get(0),
+                "st:" + turnStepIdx + ":" + batchStart,
+                subagentMap, fullProgressMode, inlineState, onToggleRefresh,
+                toolClickListener, stepActionListener, haptics);
+            body.addView(sr);
+        }
     }
 
     static View buildInlineMediaStrip(Context ctx, Theme theme, ApiClient api, String convId,
@@ -1522,8 +1953,8 @@ final class UiWidgets {
             final boolean isAud = !isVid && mi.isAudio();
 
             FrameLayout tile = new FrameLayout(ctx);
-            tile.setBackground(Theme.rect(isVid ? 0xFF0E1015 : theme.SURFACE, theme.BORDER,
-                Math.max(1, Theme.dp(ctx, 1f)), Theme.dp(ctx, 8)));
+            tile.setBackground(Theme.rect(isVid ? 0xFF0E1015 : theme.SURFACE_ALT, Color.TRANSPARENT,
+                0, Theme.dp(ctx, 10)));
             tile.setClipToOutline(true);
             LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
                 Theme.dp(ctx, thumbWdp), Theme.dp(ctx, thumbHdp));
@@ -1591,84 +2022,757 @@ final class UiWidgets {
                     : MarkdownRenderer.resolveImageUrl(convId, mi.path)));
             if (api != null && !thumbUrl.isEmpty()) {
                 iv.setTag(thumbUrl);
-                THUMB_EXEC.execute(() -> {
-                    try {
-                        Bitmap bmp = api.fetchBitmap(thumbUrl, 360);
-                        MAIN_HANDLER.post(() -> {
-                            if (thumbUrl.equals(iv.getTag())) {
-                                iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                                iv.setAlpha(0f);
-                                iv.setImageBitmap(bmp);
-                                Spring.springAlpha(iv, 1f, 620f, 34f, null);
-                            }
-                        });
-                    } catch (Exception ignored) {}
-                });
+                Bitmap memHit = api.getCachedBitmapMemoryOnly(thumbUrl, 360);
+                if (memHit != null) {
+                    iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                    iv.setAlpha(1f);
+                    iv.setImageBitmap(memHit);
+                } else {
+                    THUMB_EXEC.execute(() -> {
+                        try {
+                            Bitmap bmp = api.fetchBitmap(thumbUrl, 360);
+                            MAIN_HANDLER.post(() -> {
+                                if (iv.isAttachedToWindow() && thumbUrl.equals(iv.getTag())) {
+                                    iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                                    iv.setAlpha(0f);
+                                    iv.setImageBitmap(bmp);
+                                    Spring.springAlpha(iv, 1f, 620f, 34f, null);
+                                }
+                            });
+                        } catch (Exception ignored) {}
+                    });
+                }
             }
         }
         hsv.addView(strip);
         return hsv;
     }
 
-    private static View buildSingleStepRow(final Context ctx, Theme theme, ApiClient api, String convId,
-                                           final Models.ToolCallItem tc,
-                                           final ToolClickListener clickListener,
-                                           final StepActionListener stepActionListener,
-                                           final Haptics haptics) {
-        LinearLayout outer = new LinearLayout(ctx);
-        outer.setOrientation(LinearLayout.VERTICAL);
+    private static boolean resolveAccordionOpen(Set<String> state, String baseKey, boolean defaultOpen) {
+        if (state != null) {
+            if (state.contains(baseKey + "=1")) return true;
+            if (state.contains(baseKey + "=0")) return false;
+        }
+        return defaultOpen;
+    }
 
-        LinearLayout row = new LinearLayout(ctx);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, Theme.dp(ctx, 3.5f), Theme.dp(ctx, 4), Theme.dp(ctx, 3.5f));
-        row.setBackground(Theme.hoverBg(Color.TRANSPARENT, theme.SURFACE_HOVER, Theme.dp(ctx, 6)));
-        row.setClickable(true);
-        Spring.attachPressSpring(row, 0.985f);
-        row.setOnClickListener(v -> {
+    private static void toggleAccordionState(Set<String> state, String baseKey, boolean currentlyOpen) {
+        if (state == null) return;
+        state.remove(baseKey);
+        if (currentlyOpen) {
+            state.remove(baseKey + "=1");
+            state.add(baseKey + "=0");
+        } else {
+            state.remove(baseKey + "=0");
+            state.add(baseKey + "=1");
+        }
+    }
+
+    private static boolean isAgentDelegationStep(Models.ToolCallItem tc) {
+        if (tc == null) return false;
+        return "subagent".equals(tc.kind)
+            || "browser".equals(tc.kind)
+            || "workflow".equals(tc.kind)
+            || (tc.agentAction != null && !tc.agentAction.isEmpty());
+    }
+
+    private static String agentActionBadgeText(Models.ToolCallItem tc) {
+        String a = tc.agentAction != null ? tc.agentAction.toLowerCase(Locale.US) : "";
+        String t = tc.agentType != null ? tc.agentType.toLowerCase(Locale.US) : "";
+        if ("acp".equals(t) || "gemini_acp".equals(t)) return "ACP";
+        if ("delegate_cli".equals(a) || "cli_exec".equals(a)) return "CLI AGENT";
+        if ("message".equals(a)) return "MESSAGED";
+        if ("swarm".equals(a) || a.startsWith("swarm_")) return "SWARM";
+        if ("workflow".equals(a) || "workflow".equals(tc.kind)) return "WORKFLOW";
+        if ("wait".equals(a)) return "WAITING";
+        if ("stop".equals(a) || "kill".equals(a)) return "STOPPED";
+        if ("resume".equals(a)) return "RESUMED";
+        if ("manage".equals(a) || "define".equals(a)) return "AGENT";
+        if ("browser".equals(tc.kind)) return "BROWSER";
+        return "DELEGATED";
+    }
+
+    private static String agentRoleTitle(Models.ToolCallItem tc, Models.SubagentItem linkedSa) {
+        if (tc.agentRole != null && !tc.agentRole.isEmpty()) return tc.agentRole;
+        if (linkedSa != null && linkedSa.role != null && !linkedSa.role.isEmpty()) return linkedSa.role;
+        if (tc.summary != null && !tc.summary.isEmpty()) return tc.summary;
+        return tc.label != null ? tc.label : "Agent";
+    }
+
+    private static void appendAgentOrchestrationAccordion(final Context ctx, final Theme theme, final ApiClient api,
+                                                          final String convId, final int turnStepIdx, final int batchStart,
+                                                          final boolean turnIsLive,
+                                                          final List<Models.ToolCallItem> batch,
+                                                          final List<Integer> stepIndices,
+                                                          final Map<String, Models.SubagentItem> subagentMap,
+                                                          final Set<String> inlineState,
+                                                          final Runnable onToggleRefresh,
+                                                          final ToolClickListener clickListener,
+                                                          final StepActionListener stepActionListener,
+                                                          final Haptics haptics,
+                                                          final LinearLayout body) {
+        if (batch == null || batch.isEmpty()) return;
+        if (batch.size() == 1) {
+            Models.ToolCallItem tc = batch.get(0);
+            int sIdx = stepIndices.get(0);
+            Models.SubagentItem linkedSa = (subagentMap != null && tc.subagentConvId != null && !tc.subagentConvId.isEmpty())
+                ? subagentMap.get(tc.subagentConvId) : null;
+            View v = buildAgentDelegationCard(ctx, theme, api, convId, tc, linkedSa,
+                turnStepIdx + ":" + sIdx, inlineState, onToggleRefresh, false,
+                clickListener, stepActionListener, haptics);
+            FlipAnimator.tag(v, "act_step:" + turnStepIdx + ":" + sIdx);
+            body.addView(v);
+            return;
+        }
+
+        int runningCount = 0;
+        int errorCount = 0;
+        boolean allSwarm = true;
+        boolean allCli = true;
+        boolean anyAcp = false;
+        List<String> rolePreviewNames = new ArrayList<>();
+        for (int i = 0; i < batch.size(); i++) {
+            Models.ToolCallItem tc = batch.get(i);
+            Models.SubagentItem sa = (subagentMap != null && tc.subagentConvId != null && !tc.subagentConvId.isEmpty())
+                ? subagentMap.get(tc.subagentConvId) : null;
+            boolean run = "RUNNING".equalsIgnoreCase(tc.status) || (sa != null && "running".equalsIgnoreCase(sa.derivedState));
+            if (run) runningCount++;
+            if ("ERROR".equalsIgnoreCase(tc.status)) errorCount++;
+            String a = tc.agentAction != null ? tc.agentAction.toLowerCase(Locale.US) : "";
+            String t = tc.agentType != null ? tc.agentType.toLowerCase(Locale.US) : "";
+            if (!"swarm".equals(a) && !a.startsWith("swarm_")) allSwarm = false;
+            if (!"delegate_cli".equals(a) && !"cli_exec".equals(a)) allCli = false;
+            if ("acp".equals(t) || "gemini_acp".equals(t)) anyAcp = true;
+            String rn = agentRoleTitle(tc, sa);
+            if (!rn.isEmpty() && !rolePreviewNames.contains(rn)) rolePreviewNames.add(rn);
+        }
+
+        final String grpKey = "aggrp:" + turnStepIdx + ":" + batchStart;
+        final boolean defaultOpen = runningCount > 0 || errorCount > 0 || turnIsLive;
+        final boolean isOpen = resolveAccordionOpen(inlineState, grpKey, defaultOpen);
+
+        int accentFg = runningCount > 0 ? theme.GREEN
+            : (errorCount > 0 ? theme.RED : (allSwarm ? theme.PURPLE : theme.BLUE_TEXT));
+        int accentBg = runningCount > 0 ? theme.GREEN_BG
+            : (errorCount > 0 ? theme.RED_BG : (allSwarm ? theme.PURPLE_BG : theme.BLUE_SUBTLE));
+        int borderCol = runningCount > 0 ? Theme.withAlpha(theme.GREEN, 95)
+            : (errorCount > 0 ? Theme.withAlpha(theme.RED, 95) : theme.BORDER_SUBTLE);
+
+        LinearLayout grp = new LinearLayout(ctx);
+        grp.setOrientation(LinearLayout.VERTICAL);
+        grp.setBackground(Theme.rect(theme.SURFACE, borderCol, Math.max(1, Theme.dp(ctx, 1f)), Theme.dp(ctx, 13)));
+        FlipAnimator.tag(grp, "act_aggrp:" + turnStepIdx + ":" + batchStart);
+
+        LinearLayout hdr = new LinearLayout(ctx);
+        hdr.setOrientation(LinearLayout.HORIZONTAL);
+        hdr.setGravity(Gravity.CENTER_VERTICAL);
+        hdr.setPadding(Theme.dp(ctx, 11), Theme.dp(ctx, 9), Theme.dp(ctx, 10), Theme.dp(ctx, 9));
+        hdr.setClickable(true);
+        Spring.attachPressSpring(hdr, 0.988f);
+        hdr.setOnClickListener(v -> {
+            if (haptics != null) haptics.tick(v);
+            if (inlineState != null) {
+                toggleAccordionState(inlineState, grpKey, isOpen);
+                if (onToggleRefresh != null) onToggleRefresh.run();
+            }
+        });
+
+        ImageView icon = new ImageView(ctx);
+        icon.setImageDrawable(new AgIcons("subagent", accentFg).size(Theme.dp(ctx, 15)));
+        LinearLayout.LayoutParams icLp = new LinearLayout.LayoutParams(Theme.dp(ctx, 15), Theme.dp(ctx, 15));
+        icLp.rightMargin = Theme.dp(ctx, 8);
+        hdr.addView(icon, icLp);
+
+        String titlePrefix = allSwarm ? "Swarm \u00b7 "
+            : (anyAcp ? "ACP Orchestration \u00b7 " : (allCli ? "Delegated " : "Orchestrated "));
+        String unit = allSwarm ? "workers" : (allCli ? "CLI agents" : "agents");
+        String titleStr = titlePrefix + batch.size() + " " + unit;
+        TextView titleTv = boldText(ctx, titleStr, 12.8f, theme.INK);
+        titleTv.setSingleLine(true);
+        titleTv.setEllipsize(TextUtils.TruncateAt.END);
+        hdr.addView(titleTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        String statText = runningCount > 0 ? (runningCount + " live")
+            : (errorCount > 0 ? (errorCount + " failed") : (batch.size() + " done"));
+        TextView statPill = boldText(ctx, statText, 10f, accentFg);
+        statPill.setPadding(Theme.dp(ctx, 7), Theme.dp(ctx, 2), Theme.dp(ctx, 7), Theme.dp(ctx, 2));
+        statPill.setBackground(Theme.rect(accentBg, Color.TRANSPARENT, 0, Theme.dp(ctx, 99)));
+        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        stLp.leftMargin = Theme.dp(ctx, 6);
+        stLp.rightMargin = Theme.dp(ctx, 6);
+        hdr.addView(statPill, stLp);
+
+        ImageView chev = new ImageView(ctx);
+        chev.setImageDrawable(new AgIcons("chevron_right", theme.FAINT).size(Theme.dp(ctx, 14)));
+        chev.setRotation(isOpen ? 90f : 0f);
+        hdr.addView(chev, new LinearLayout.LayoutParams(Theme.dp(ctx, 14), Theme.dp(ctx, 14)));
+
+        grp.addView(hdr);
+
+        if (!isOpen) {
+            if (!rolePreviewNames.isEmpty()) {
+                StringBuilder prevSb = new StringBuilder();
+                int shown = Math.min(3, rolePreviewNames.size());
+                for (int i = 0; i < shown; i++) {
+                    if (i > 0) prevSb.append(" \u00b7 ");
+                    prevSb.append(rolePreviewNames.get(i));
+                }
+                if (rolePreviewNames.size() > shown) {
+                    prevSb.append(" \u00b7 +").append(rolePreviewNames.size() - shown);
+                }
+                TextView pTv = text(ctx, prevSb.toString(), 11.2f, theme.MUTED, false);
+                pTv.setSingleLine(true);
+                pTv.setEllipsize(TextUtils.TruncateAt.END);
+                pTv.setPadding(Theme.dp(ctx, 11), 0, Theme.dp(ctx, 11), Theme.dp(ctx, 9));
+                pTv.setClickable(true);
+                pTv.setOnClickListener(v -> hdr.performClick());
+                grp.addView(pTv);
+            }
+        } else {
+            LinearLayout innerRow = new LinearLayout(ctx);
+            innerRow.setOrientation(LinearLayout.HORIZONTAL);
+            innerRow.setPadding(Theme.dp(ctx, 10), 0, Theme.dp(ctx, 8), Theme.dp(ctx, 8));
+
+            View rail = new View(ctx);
+            rail.setBackgroundColor(runningCount > 0 ? Theme.withAlpha(theme.GREEN, 130) : theme.BORDER_SUBTLE);
+            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                Math.max(1, Theme.dp(ctx, 1.5f)), ViewGroup.LayoutParams.MATCH_PARENT);
+            rLp.leftMargin = Theme.dp(ctx, 6);
+            rLp.rightMargin = Theme.dp(ctx, 9);
+            rLp.topMargin = Theme.dp(ctx, 2);
+            rLp.bottomMargin = Theme.dp(ctx, 4);
+            innerRow.addView(rail, rLp);
+
+            LinearLayout childCol = new LinearLayout(ctx);
+            childCol.setOrientation(LinearLayout.VERTICAL);
+            for (int i = 0; i < batch.size(); i++) {
+                Models.ToolCallItem tc = batch.get(i);
+                int sIdx = stepIndices.get(i);
+                Models.SubagentItem linkedSa = (subagentMap != null && tc.subagentConvId != null && !tc.subagentConvId.isEmpty())
+                    ? subagentMap.get(tc.subagentConvId) : null;
+                View cv = buildAgentDelegationCard(ctx, theme, api, convId, tc, linkedSa,
+                    turnStepIdx + ":" + sIdx, inlineState, onToggleRefresh, true,
+                    clickListener, stepActionListener, haptics);
+                FlipAnimator.tag(cv, "act_step:" + turnStepIdx + ":" + sIdx);
+                childCol.addView(cv);
+            }
+            innerRow.addView(childCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            grp.addView(innerRow);
+        }
+
+        LinearLayout.LayoutParams gLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        gLp.topMargin = Theme.dp(ctx, 4);
+        gLp.bottomMargin = Theme.dp(ctx, 8);
+        grp.setLayoutParams(gLp);
+        body.addView(grp);
+    }
+
+    private static View buildInlineErrorCard(final Context ctx, final Theme theme,
+                                             final Models.ToolCallItem tc,
+                                             final ToolClickListener clickListener,
+                                             final Haptics haptics) {
+        LinearLayout card = new LinearLayout(ctx);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(Theme.dp(ctx, 11), Theme.dp(ctx, 9), Theme.dp(ctx, 11), Theme.dp(ctx, 9));
+        boolean isRateLimit = (tc.label != null && tc.label.contains("429"))
+            || (tc.summary != null && tc.summary.toLowerCase(Locale.US).contains("429"));
+        int fg = isRateLimit ? theme.AMBER : theme.RED;
+        int bg = isRateLimit ? theme.AMBER_BG : theme.RED_BG;
+        card.setBackground(Theme.rect(bg, Theme.withAlpha(fg, 90), Math.max(1, Theme.dp(ctx, 1f)), Theme.dp(ctx, 11)));
+        card.setClickable(true);
+        Spring.attachPressSpring(card, 0.985f);
+        card.setOnClickListener(v -> {
             if (haptics != null) haptics.tick(v);
             if (clickListener != null) clickListener.onToolClick(tc);
         });
 
-        String verb = (tc.label != null && !tc.label.isEmpty()) ? tc.label : tc.name;
-        TextView verbTv = text(ctx, verb, 12.5f, theme.FAINT, false);
-        row.addView(verbTv);
+        LinearLayout hdr = new LinearLayout(ctx);
+        hdr.setOrientation(LinearLayout.HORIZONTAL);
+        hdr.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView ic = new ImageView(ctx);
+        ic.setImageDrawable(new AgIcons("warning", fg).size(Theme.dp(ctx, 14)));
+        LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(Theme.dp(ctx, 14), Theme.dp(ctx, 14));
+        iLp.rightMargin = Theme.dp(ctx, 7);
+        hdr.addView(ic, iLp);
 
-        if ("edit".equals(tc.kind) || "write".equals(tc.kind) || "read".equals(tc.kind) || "artifact".equals(tc.kind)) {
-            View badge = fileExtensionBadge(ctx, tc.fileName.isEmpty() ? tc.summary : tc.fileName, theme);
-            LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+        String title = (tc.label != null && !tc.label.isEmpty()) ? tc.label : "API Error";
+        TextView tTv = boldText(ctx, title, 12f, fg);
+        tTv.setSingleLine(true);
+        tTv.setEllipsize(TextUtils.TruncateAt.END);
+        hdr.addView(tTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView detTv = text(ctx, "Details \u203a", 10.5f, fg, true);
+        hdr.addView(detTv);
+        card.addView(hdr);
+
+        String detail = (tc.summary != null && !tc.summary.isEmpty()) ? tc.summary : tc.lastOutputLine;
+        if (detail != null && !detail.trim().isEmpty() && !detail.equalsIgnoreCase(title)) {
+            TextView dTv = text(ctx, detail.trim(), 11.5f, theme.INK, false);
+            dTv.setMaxLines(3);
+            dTv.setEllipsize(TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            dLp.topMargin = Theme.dp(ctx, 4);
+            card.addView(dTv, dLp);
+        }
+
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cLp.topMargin = Theme.dp(ctx, 4);
+        cLp.bottomMargin = Theme.dp(ctx, 6);
+        card.setLayoutParams(cLp);
+        return card;
+    }
+
+    private static View buildAgentDelegationCard(final Context ctx, final Theme theme, final ApiClient api, final String convId,
+                                                 final Models.ToolCallItem tc, final Models.SubagentItem linkedSa,
+                                                 final String toggleKey, final Set<String> inlineState,
+                                                 final Runnable onToggleRefresh, final boolean insideGroup,
+                                                 final ToolClickListener clickListener,
+                                                 final StepActionListener stepActionListener,
+                                                 final Haptics haptics) {
+        final boolean isRunning = "RUNNING".equalsIgnoreCase(tc.status)
+            || (linkedSa != null && "running".equalsIgnoreCase(linkedSa.derivedState));
+        final boolean isError = "ERROR".equalsIgnoreCase(tc.status);
+        final boolean isStopped = "STOPPED".equalsIgnoreCase(tc.status);
+        final boolean isCliAgent = "delegate_cli".equalsIgnoreCase(tc.agentAction) || "cli_exec".equalsIgnoreCase(tc.agentAction);
+
+        final String accKey = "ag:" + (toggleKey != null ? toggleKey : "0:0");
+        final boolean defaultOpen = isRunning || isError;
+        final boolean isExpanded = resolveAccordionOpen(inlineState, accKey, defaultOpen);
+
+        int accentFg = isRunning ? theme.GREEN
+            : (isError ? theme.RED
+            : (isStopped ? theme.STOPPED
+            : ("workflow".equals(tc.kind) || "swarm".equalsIgnoreCase(tc.agentAction) || (tc.agentAction != null && tc.agentAction.startsWith("swarm_")) ? theme.PURPLE
+            : (isCliAgent ? theme.AMBER : theme.BLUE_TEXT))));
+        int accentBg = isRunning ? theme.GREEN_BG
+            : (isError ? theme.RED_BG
+            : (isStopped ? theme.STOPPED_BG
+            : ("workflow".equals(tc.kind) || "swarm".equalsIgnoreCase(tc.agentAction) || (tc.agentAction != null && tc.agentAction.startsWith("swarm_")) ? theme.PURPLE_BG
+            : (isCliAgent ? theme.AMBER_BG : theme.BLUE_SUBTLE))));
+        int borderCol = isRunning ? Theme.withAlpha(theme.GREEN, 95)
+            : (isError ? Theme.withAlpha(theme.RED, 95) : theme.BORDER_SUBTLE);
+        int cardBg = insideGroup ? theme.SURFACE_ALT : theme.SURFACE;
+
+        LinearLayout card = new LinearLayout(ctx);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(Theme.dp(ctx, 10), Theme.dp(ctx, 8), Theme.dp(ctx, 10), Theme.dp(ctx, 8));
+        card.setBackground(Theme.rect(cardBg, insideGroup && !isRunning && !isError ? Color.TRANSPARENT : borderCol,
+            Math.max(1, Theme.dp(ctx, 1f)), Theme.dp(ctx, insideGroup ? 10 : 12)));
+
+        // Accordion Header Row: Action Pill + Target Role + Live Timer / Finite Status + Chevron
+        LinearLayout hdr = new LinearLayout(ctx);
+        hdr.setOrientation(LinearLayout.HORIZONTAL);
+        hdr.setGravity(Gravity.CENTER_VERTICAL);
+        hdr.setClickable(true);
+        Spring.attachPressSpring(hdr, 0.985f);
+        hdr.setOnClickListener(v -> {
+            if (haptics != null) haptics.tick(v);
+            if (inlineState != null && onToggleRefresh != null) {
+                toggleAccordionState(inlineState, accKey, isExpanded);
+                onToggleRefresh.run();
+            } else if (linkedSa != null && stepActionListener != null) {
+                stepActionListener.onInspectSubagent(linkedSa);
+            } else if (clickListener != null) {
+                clickListener.onToolClick(tc);
+            }
+        });
+
+        TextView actionPill = boldText(ctx, agentActionBadgeText(tc), 9.5f, accentFg);
+        actionPill.setPadding(Theme.dp(ctx, 6), Theme.dp(ctx, 2), Theme.dp(ctx, 6), Theme.dp(ctx, 2));
+        actionPill.setBackground(Theme.rect(accentBg, Color.TRANSPARENT, 0, Theme.dp(ctx, 5)));
+        LinearLayout.LayoutParams apLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        apLp.rightMargin = Theme.dp(ctx, 7);
+        hdr.addView(actionPill, apLp);
+
+        final String roleTitle = agentRoleTitle(tc, linkedSa);
+        TextView roleTv = boldText(ctx, roleTitle, insideGroup ? 12.5f : 13f, theme.INK);
+        roleTv.setSingleLine(true);
+        roleTv.setEllipsize(TextUtils.TruncateAt.END);
+        hdr.addView(roleTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        long effStart = tc.startedMs > 0L ? tc.startedMs : (linkedSa != null ? linkedSa.startedMs : 0L);
+        if (isRunning) {
+            String liveTxt = effStart > 0L
+                ? ("Live \u00b7 " + Models.formatDuration((int) Math.max(0L, (System.currentTimeMillis() - effStart) / 1000L)))
+                : "Live";
+            TextView liveTv = boldText(ctx, liveTxt, 10.5f, theme.GREEN);
+            liveTv.setFontFeatureSettings("tnum");
+            if (effStart > 0L) liveTv.setTag("live_timer:" + effStart);
+            LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            bLp.leftMargin = Theme.dp(ctx, 6);
-            row.addView(badge, bLp);
+            lLp.leftMargin = Theme.dp(ctx, 6);
+            hdr.addView(liveTv, lLp);
+        } else if (isError) {
+            String errLbl = tc.exitCode != null ? ("Exit " + tc.exitCode) : "Failed";
+            TextView erTv = boldText(ctx, errLbl, 10.5f, theme.RED);
+            LinearLayout.LayoutParams eLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            eLp.leftMargin = Theme.dp(ctx, 6);
+            hdr.addView(erTv, eLp);
+        } else if (isStopped) {
+            TextView stTv = text(ctx, "Stopped", 10.5f, theme.STOPPED, true);
+            LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            sLp.leftMargin = Theme.dp(ctx, 6);
+            hdr.addView(stTv, sLp);
         } else {
-            String icName = stepKindIcon(tc.kind);
-            if (!icName.isEmpty()) {
-                ImageView si = new ImageView(ctx);
-                si.setImageDrawable(new AgIcons(icName, stepKindIconColor(theme, tc.kind)).size(Theme.dp(ctx, 13)));
-                LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(Theme.dp(ctx, 13), Theme.dp(ctx, 13));
-                sLp.leftMargin = Theme.dp(ctx, 6);
-                row.addView(si, sLp);
+            int dur = tc.durationSec > 0 ? tc.durationSec : (linkedSa != null ? linkedSa.durationSec : 0);
+            int stCnt = linkedSa != null ? linkedSa.stepCount : 0;
+            StringBuilder doneSb = new StringBuilder("Done");
+            if (dur > 0) doneSb.append(" \u00b7 ").append(Models.formatDuration(dur));
+            if (stCnt > 0) doneSb.append(" \u00b7 ").append(stCnt).append(stCnt == 1 ? " step" : " steps");
+            TextView dnTv = text(ctx, doneSb.toString(), 10.5f, theme.FAINT, false);
+            dnTv.setFontFeatureSettings("tnum");
+            LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            dLp.leftMargin = Theme.dp(ctx, 6);
+            hdr.addView(dnTv, dLp);
+        }
+
+        ImageView chev = new ImageView(ctx);
+        chev.setImageDrawable(new AgIcons("chevron_right", theme.FAINT).size(Theme.dp(ctx, 13)));
+        chev.setRotation(isExpanded ? 90f : 0f);
+        LinearLayout.LayoutParams chLp = new LinearLayout.LayoutParams(Theme.dp(ctx, 13), Theme.dp(ctx, 13));
+        chLp.leftMargin = Theme.dp(ctx, 5);
+        hdr.addView(chev, chLp);
+
+        card.addView(hdr);
+
+        // Metadata values + brief + live/reply
+        String effType = (tc.agentType != null && !tc.agentType.isEmpty())
+            ? tc.agentType : (linkedSa != null ? linkedSa.typeName : "");
+        String effModel = (tc.agentModel != null && !tc.agentModel.isEmpty())
+            ? tc.agentModel : (linkedSa != null ? linkedSa.model : "");
+        String brief = (tc.agentPrompt != null && !tc.agentPrompt.isEmpty())
+            ? tc.agentPrompt
+            : ((linkedSa != null && linkedSa.promptPreview != null && !linkedSa.promptPreview.isEmpty())
+                ? linkedSa.promptPreview
+                : ((!tc.summary.equalsIgnoreCase(roleTitle)) ? tc.summary : ""));
+        String liveOrReply = isRunning
+            ? ((linkedSa != null && linkedSa.activeTool != null && !linkedSa.activeTool.isEmpty())
+                ? linkedSa.activeTool
+                : ((tc.lastOutputLine != null && !tc.lastOutputLine.isEmpty()) ? tc.lastOutputLine : (linkedSa != null ? linkedSa.focus : "")))
+            : ((linkedSa != null && linkedSa.replySnippet != null && !linkedSa.replySnippet.isEmpty())
+                ? linkedSa.replySnippet
+                : tc.lastOutputLine);
+
+        if (!isExpanded) {
+            // Compact 1-line summary when collapsed
+            StringBuilder subSb = new StringBuilder();
+            if (effType != null && !effType.isEmpty() && !"agent".equalsIgnoreCase(effType)) subSb.append(effType);
+            if (effModel != null && !effModel.isEmpty() && !"inherit".equalsIgnoreCase(effModel)) {
+                if (subSb.length() > 0) subSb.append(" \u00b7 ");
+                subSb.append(Models.formatModelHuman(effModel));
+            }
+            String snippet = (liveOrReply != null && !liveOrReply.trim().isEmpty())
+                ? liveOrReply.trim().replaceAll("\\s+", " ")
+                : (brief != null ? brief.trim().replaceAll("\\s+", " ") : "");
+            if (!snippet.isEmpty()) {
+                if (subSb.length() > 0) subSb.append(" \u00b7 ");
+                subSb.append(snippet);
+            }
+            if (subSb.length() > 0) {
+                TextView subTv = text(ctx, subSb.toString(), 11.2f, theme.MUTED, false);
+                subTv.setSingleLine(true);
+                subTv.setEllipsize(TextUtils.TruncateAt.END);
+                subTv.setClickable(true);
+                subTv.setOnClickListener(v -> hdr.performClick());
+                LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                sLp.topMargin = Theme.dp(ctx, 3);
+                card.addView(subTv, sLp);
+            }
+        } else {
+            // Expanded Accordion Body
+            StringBuilder metaSb = new StringBuilder();
+            if (effType != null && !effType.isEmpty()) metaSb.append(effType);
+            if (effModel != null && !effModel.isEmpty() && !"inherit".equalsIgnoreCase(effModel)) {
+                if (metaSb.length() > 0) metaSb.append(" \u00b7 ");
+                metaSb.append(Models.formatModelHuman(effModel));
+            }
+            if (tc.subagentConvIds.size() > 1) {
+                if (metaSb.length() > 0) metaSb.append(" \u00b7 ");
+                metaSb.append(tc.subagentConvIds.size()).append(" agents");
+            }
+            String freshStr = isRunning && tc.logMtimeMs > 0L ? Models.formatFreshnessAgo(tc.logMtimeMs) : "";
+            if (!freshStr.isEmpty()) {
+                if (metaSb.length() > 0) metaSb.append(" \u00b7 ");
+                metaSb.append(freshStr);
+            }
+            if (metaSb.length() > 0) {
+                TextView mTv = text(ctx, metaSb.toString(), 11f, theme.FAINT, false);
+                mTv.setSingleLine(true);
+                mTv.setEllipsize(TextUtils.TruncateAt.END);
+                LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                mLp.topMargin = Theme.dp(ctx, 3);
+                card.addView(mTv, mLp);
+            }
+
+            if (brief != null && !brief.trim().isEmpty()) {
+                TextView bTv = text(ctx, "\u201c" + brief.trim().replaceAll("\\s+", " ") + "\u201d", 12f, theme.MUTED, false);
+                bTv.setMaxLines(2);
+                bTv.setEllipsize(TextUtils.TruncateAt.END);
+                LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                bLp.topMargin = Theme.dp(ctx, 5);
+                card.addView(bTv, bLp);
+            }
+
+            int innerBoxBg = insideGroup ? theme.SURFACE : theme.SURFACE_ALT;
+            if (isCliAgent && tc.commandLine != null && !tc.commandLine.isEmpty()) {
+                TextView cmdTv = text(ctx, "$ " + tc.commandLine, 10.5f, theme.FAINT, false);
+                cmdTv.setTypeface(Typeface.MONOSPACE);
+                cmdTv.setMaxLines(2);
+                cmdTv.setEllipsize(TextUtils.TruncateAt.END);
+                cmdTv.setPadding(Theme.dp(ctx, 8), Theme.dp(ctx, 4), Theme.dp(ctx, 8), Theme.dp(ctx, 4));
+                cmdTv.setBackground(Theme.rect(innerBoxBg, Color.TRANSPARENT, 0, Theme.dp(ctx, 7)));
+                LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                cLp.topMargin = Theme.dp(ctx, 5);
+                card.addView(cmdTv, cLp);
+            }
+
+            List<String> traceLines = new ArrayList<>();
+            if (linkedSa != null && !linkedSa.recentSteps.isEmpty()) {
+                int start = Math.max(0, linkedSa.recentSteps.size() - 3);
+                for (int i = start; i < linkedSa.recentSteps.size(); i++) {
+                    traceLines.add("\u21b3 " + linkedSa.recentSteps.get(i));
+                }
+            }
+            if (!traceLines.isEmpty() || (liveOrReply != null && !liveOrReply.trim().isEmpty())) {
+                LinearLayout traceBox = new LinearLayout(ctx);
+                traceBox.setOrientation(LinearLayout.VERTICAL);
+                traceBox.setPadding(Theme.dp(ctx, 9), Theme.dp(ctx, 6), Theme.dp(ctx, 9), Theme.dp(ctx, 6));
+                traceBox.setBackground(Theme.rect(innerBoxBg, Color.TRANSPARENT, 0, Theme.dp(ctx, 8)));
+                LinearLayout.LayoutParams tbLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                tbLp.topMargin = Theme.dp(ctx, 6);
+                for (String tl : traceLines) {
+                    TextView rTv = text(ctx, tl, 11f, theme.MUTED, false);
+                    rTv.setSingleLine(true);
+                    rTv.setEllipsize(TextUtils.TruncateAt.END);
+                    traceBox.addView(rTv);
+                }
+                if (liveOrReply != null && !liveOrReply.trim().isEmpty()) {
+                    String prefix = isRunning ? "\u25b8 " : "";
+                    TextView lrTv = text(ctx, prefix + liveOrReply.trim(), 11.5f, isRunning ? theme.INK : theme.MUTED, isRunning);
+                    lrTv.setMaxLines(2);
+                    lrTv.setEllipsize(TextUtils.TruncateAt.END);
+                    if (!traceLines.isEmpty()) {
+                        LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                        lLp.topMargin = Theme.dp(ctx, 3);
+                        traceBox.addView(lrTv, lLp);
+                    } else {
+                        traceBox.addView(lrTv);
+                    }
+                }
+                card.addView(traceBox, tbLp);
+            }
+
+            // Action Footer: Inspect Live / Stream Log / Details
+            LinearLayout foot = new LinearLayout(ctx);
+            foot.setOrientation(LinearLayout.HORIZONTAL);
+            foot.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            fLp.topMargin = Theme.dp(ctx, 7);
+
+            boolean hasInspect = (linkedSa != null || (tc.subagentConvId != null && !tc.subagentConvId.isEmpty())) && stepActionListener != null;
+            if (hasInspect) {
+                TextView inspBtn = boldText(ctx, isRunning ? "Inspect Live \u203a" : "Inspect Agent \u203a", 11.5f, theme.BLUE_TEXT);
+                inspBtn.setPadding(Theme.dp(ctx, 9), Theme.dp(ctx, 4), Theme.dp(ctx, 9), Theme.dp(ctx, 4));
+                inspBtn.setBackground(Theme.rect(theme.BLUE_SUBTLE, Color.TRANSPARENT, 0, Theme.dp(ctx, 7)));
+                inspBtn.setClickable(true);
+                Spring.attachPressSpring(inspBtn, 0.95f);
+                inspBtn.setOnClickListener(v -> {
+                    if (haptics != null) haptics.tick(v);
+                    if (linkedSa != null) stepActionListener.onInspectSubagent(linkedSa);
+                    else stepActionListener.onSubagentClick(tc.subagentConvId, roleTitle);
+                });
+                LinearLayout.LayoutParams ibLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                ibLp.rightMargin = Theme.dp(ctx, 8);
+                foot.addView(inspBtn, ibLp);
+            }
+            if (tc.taskId != null && !tc.taskId.isEmpty() && stepActionListener != null) {
+                TextView logBtn = boldText(ctx, "Stream Log \u203a", 11.5f, isRunning ? theme.GREEN : theme.BLUE_TEXT);
+                logBtn.setPadding(Theme.dp(ctx, 9), Theme.dp(ctx, 4), Theme.dp(ctx, 9), Theme.dp(ctx, 4));
+                logBtn.setBackground(Theme.rect(isRunning ? theme.GREEN_BG : innerBoxBg, Color.TRANSPARENT, 0, Theme.dp(ctx, 7)));
+                logBtn.setClickable(true);
+                Spring.attachPressSpring(logBtn, 0.95f);
+                logBtn.setOnClickListener(v -> {
+                    if (haptics != null) haptics.tick(v);
+                    stepActionListener.onTaskLogClick(tc.taskId, roleTitle);
+                });
+                LinearLayout.LayoutParams lbLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                lbLp.rightMargin = Theme.dp(ctx, 8);
+                foot.addView(logBtn, lbLp);
+            }
+            foot.addView(new View(ctx), new LinearLayout.LayoutParams(0, 1, 1f));
+            if (clickListener != null) {
+                TextView detBtn = text(ctx, "Details", 11f, theme.FAINT, true);
+                detBtn.setPadding(Theme.dp(ctx, 6), Theme.dp(ctx, 3), Theme.dp(ctx, 2), Theme.dp(ctx, 3));
+                detBtn.setClickable(true);
+                detBtn.setOnClickListener(v -> {
+                    if (haptics != null) haptics.tick(v);
+                    clickListener.onToolClick(tc);
+                });
+                foot.addView(detBtn);
+            }
+            card.addView(foot, fLp);
+
+            if (!tc.media.isEmpty()) {
+                View strip = buildInlineMediaStrip(ctx, theme, api, convId, tc.media, 76, 56, stepActionListener, haptics);
+                if (strip != null) {
+                    LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    stLp.topMargin = Theme.dp(ctx, 6);
+                    card.addView(strip, stLp);
+                }
             }
         }
 
-        String target = tc.summary;
-        TextView tgtTv = text(ctx, target, 12.5f,
-            "edit".equals(tc.kind) || "write".equals(tc.kind) ? theme.INK : theme.MUTED, false);
-        tgtTv.setSingleLine(true);
-        tgtTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-        LinearLayout.LayoutParams tgLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        tgLp.leftMargin = Theme.dp(ctx, 5);
-        row.addView(tgtTv, tgLp);
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cLp.topMargin = Theme.dp(ctx, insideGroup ? 3 : 4);
+        cLp.bottomMargin = Theme.dp(ctx, insideGroup ? 3 : 7);
+        card.setLayoutParams(cLp);
+        return card;
+    }
 
-        if (tc.subagentConvId != null && !tc.subagentConvId.isEmpty() && stepActionListener != null) {
-            TextView openSa = text(ctx, "Inspect \u203a", 11.5f, theme.BLUE_TEXT, true);
-            openSa.setPadding(Theme.dp(ctx, 6), Theme.dp(ctx, 2), Theme.dp(ctx, 2), Theme.dp(ctx, 2));
-            openSa.setOnClickListener(v -> {
-                if (haptics != null) haptics.tick(v);
-                stepActionListener.onSubagentClick(tc.subagentConvId, tc.summary);
-            });
-            row.addView(openSa);
+    private static View buildTimelineStepNode(final Context ctx, final Theme theme, final ApiClient api, final String convId,
+                                              final Models.ToolCallItem tc, final String stepKey,
+                                              final Map<String, Models.SubagentItem> subagentMap,
+                                              final boolean fullProgressMode, final Set<String> inlineState,
+                                              final Runnable onToggleRefresh,
+                                              final ToolClickListener clickListener,
+                                              final StepActionListener stepActionListener,
+                                              final Haptics haptics) {
+        if ("error".equals(tc.kind)) {
+            return buildInlineErrorCard(ctx, theme, tc, clickListener, haptics);
         }
+
+        final boolean isRunning = "RUNNING".equalsIgnoreCase(tc.status);
+        final boolean isDaemon = "DAEMON".equalsIgnoreCase(tc.status);
+        final boolean isError = "ERROR".equalsIgnoreCase(tc.status);
+        final boolean isStopped = "STOPPED".equalsIgnoreCase(tc.status);
+        final boolean isCommand = "command".equals(tc.kind);
+        final boolean isSubagent = "subagent".equals(tc.kind) || "browser".equals(tc.kind) || "workflow".equals(tc.kind);
+        final Models.SubagentItem linkedSa = (subagentMap != null && tc.subagentConvId != null && !tc.subagentConvId.isEmpty())
+            ? subagentMap.get(tc.subagentConvId) : null;
+
+        if (isAgentDelegationStep(tc)) {
+            return buildAgentDelegationCard(ctx, theme, api, convId, tc, linkedSa,
+                stepKey != null ? stepKey : "0:0", inlineState, onToggleRefresh, false,
+                clickListener, stepActionListener, haptics);
+        }
+
+        LinearLayout outer = new LinearLayout(ctx);
+        outer.setOrientation(LinearLayout.VERTICAL);
+
+        final boolean saRunning = false;
+
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, Theme.dp(ctx, 4), Theme.dp(ctx, 4), Theme.dp(ctx, 4));
+        row.setBackground(Theme.hoverBg(Color.TRANSPARENT, theme.SURFACE_HOVER, Theme.dp(ctx, 8)));
+        row.setClickable(true);
+        Spring.attachPressSpring(row, 0.985f);
+        row.setOnClickListener(v -> {
+            if (haptics != null) haptics.tick(v);
+            if (clickListener != null) {
+                clickListener.onToolClick(tc);
+            }
+        });
+
+        String verb = (tc.label != null && !tc.label.isEmpty()) ? tc.label : tc.name;
+        if (isCommand) {
+            // Concrete process status pill instead of vague "Ran command"
+            String modeBadge;
+            int mbFg;
+            int mbBg;
+            if (isRunning) {
+                modeBadge = (tc.taskId != null && !tc.taskId.isEmpty()) ? "BG LIVE" : "RUNNING";
+                mbFg = theme.GREEN;
+                mbBg = theme.GREEN_BG;
+            } else if (isDaemon) {
+                modeBadge = "DAEMON";
+                mbFg = theme.BLUE_TEXT;
+                mbBg = theme.BLUE_SUBTLE;
+            } else if (isError) {
+                modeBadge = tc.exitCode != null ? ("EXIT " + tc.exitCode) : "FAILED";
+                mbFg = theme.RED;
+                mbBg = theme.RED_BG;
+            } else if (isStopped) {
+                modeBadge = "STOPPED";
+                mbFg = theme.STOPPED;
+                mbBg = theme.STOPPED_BG;
+            } else if (tc.exitCode != null) {
+                modeBadge = "EXIT " + tc.exitCode;
+                mbFg = tc.exitCode == 0 ? theme.MUTED : theme.RED;
+                mbBg = tc.exitCode == 0 ? theme.SURFACE_ALT : theme.RED_BG;
+            } else {
+                modeBadge = "CMD";
+                mbFg = theme.MUTED;
+                mbBg = theme.SURFACE_ALT;
+            }
+            TextView mbTv = boldText(ctx, modeBadge, 9.5f, mbFg);
+            mbTv.setPadding(Theme.dp(ctx, 5.5f), Theme.dp(ctx, 1.5f), Theme.dp(ctx, 5.5f), Theme.dp(ctx, 1.5f));
+            mbTv.setBackground(Theme.rect(mbBg, Color.TRANSPARENT, 0, Theme.dp(ctx, 5)));
+            LinearLayout.LayoutParams mbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            mbLp.rightMargin = Theme.dp(ctx, 6);
+            row.addView(mbTv, mbLp);
+        } else {
+            TextView verbTv = text(ctx, verb, 12.5f, theme.FAINT, false);
+            row.addView(verbTv);
+
+            if ("edit".equals(tc.kind) || "write".equals(tc.kind) || "read".equals(tc.kind) || "artifact".equals(tc.kind)) {
+                View badge = fileExtensionBadge(ctx, tc.fileName.isEmpty() ? tc.summary : tc.fileName, theme);
+                LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                bLp.leftMargin = Theme.dp(ctx, 6);
+                row.addView(badge, bLp);
+            } else {
+                String icName = stepKindIcon(tc.kind);
+                if (!icName.isEmpty()) {
+                    ImageView si = new ImageView(ctx);
+                    si.setImageDrawable(new AgIcons(icName, stepKindIconColor(theme, tc.kind)).size(Theme.dp(ctx, 13)));
+                    LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(Theme.dp(ctx, 13), Theme.dp(ctx, 13));
+                    sLp.leftMargin = Theme.dp(ctx, 6);
+                    row.addView(si, sLp);
+                }
+            }
+        }
+
+        String target = tc.summary != null ? tc.summary : "";
+        if (isCommand && target.isEmpty() && tc.commandLine != null) target = tc.commandLine;
+        if (!target.isEmpty() && (isCommand || !target.equalsIgnoreCase(verb))) {
+            TextView tgtTv = text(ctx, target, 12.5f,
+                ("edit".equals(tc.kind) || "write".equals(tc.kind) || isCommand) ? theme.INK : theme.MUTED, isCommand && isRunning);
+            if (isCommand && fullProgressMode) {
+                tgtTv.setMaxLines(2);
+                tgtTv.setEllipsize(TextUtils.TruncateAt.END);
+            } else {
+                tgtTv.setSingleLine(true);
+                tgtTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+            }
+            LinearLayout.LayoutParams tgLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            tgLp.leftMargin = Theme.dp(ctx, isCommand ? 0 : 6);
+            row.addView(tgtTv, tgLp);
+        } else {
+            row.addView(new View(ctx), new LinearLayout.LayoutParams(0, 1, 1f));
+        }
+
         if (tc.addedLines > 0) {
             TextView addTv = text(ctx, "+" + tc.addedLines, 11.5f, theme.GREEN, true);
             LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(
@@ -1683,43 +2787,178 @@ final class UiWidgets {
             rLp.leftMargin = Theme.dp(ctx, 4);
             row.addView(remTv, rLp);
         }
-        if ("RUNNING".equalsIgnoreCase(tc.status)) {
-            String liveTxt = "LIVE";
+        // Clean borderless tabular status/duration metadata
+        if (isRunning || saRunning) {
+            String liveTxt = "Live";
             if (tc.startedMs > 0) {
                 int sec = (int) Math.max(0L, (System.currentTimeMillis() - tc.startedMs) / 1000L);
-                liveTxt = "LIVE \u00b7 " + Models.formatDuration(sec);
+                liveTxt = "Live \u00b7 " + Models.formatDuration(sec);
             }
-            TextView livePill = text(ctx, liveTxt, 9.5f, theme.GREEN, true);
-            if (tc.startedMs > 0) livePill.setTag("live_timer:" + tc.startedMs);
-            livePill.setPadding(Theme.dp(ctx, 6), Theme.dp(ctx, 1.5f), Theme.dp(ctx, 6), Theme.dp(ctx, 1.5f));
-            livePill.setBackground(Theme.rect(theme.GREEN_BG, Color.TRANSPARENT, 0, Theme.dp(ctx, 5)));
+            TextView liveTv = text(ctx, liveTxt, 11f, theme.GREEN, true);
+            liveTv.setFontFeatureSettings("tnum");
+            if (tc.startedMs > 0) liveTv.setTag("live_timer:" + tc.startedMs);
             LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            dLp.leftMargin = Theme.dp(ctx, 6);
-            row.addView(livePill, dLp);
-        } else if ("STOPPED".equalsIgnoreCase(tc.status)) {
-            ImageView st = new ImageView(ctx);
-            st.setImageDrawable(new AgIcons("stop_circle", theme.STOPPED).size(Theme.dp(ctx, 11)));
-            LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(Theme.dp(ctx, 11), Theme.dp(ctx, 11));
-            sLp.leftMargin = Theme.dp(ctx, 6);
-            row.addView(st, sLp);
+            dLp.leftMargin = Theme.dp(ctx, 7);
+            row.addView(liveTv, dLp);
+        } else if (isDaemon && !isCommand) {
+            TextView dmTv = text(ctx, "Daemon", 11f, theme.BLUE_TEXT, true);
+            LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            dLp.leftMargin = Theme.dp(ctx, 7);
+            row.addView(dmTv, dLp);
+        } else if (isError && !isCommand) {
+            TextView erTv = text(ctx, "Failed", 11f, theme.RED, true);
+            LinearLayout.LayoutParams eLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            eLp.leftMargin = Theme.dp(ctx, 7);
+            row.addView(erTv, eLp);
+        } else if (isStopped && !isCommand) {
+            TextView stTv = text(ctx, "Stopped", 11f, theme.STOPPED, false);
+            LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            sLp.leftMargin = Theme.dp(ctx, 7);
+            row.addView(stTv, sLp);
         } else if ("WAITING".equalsIgnoreCase(tc.status)) {
-            ImageView wi = new ImageView(ctx);
-            wi.setImageDrawable(new AgIcons("info", theme.BLUE_TEXT).size(Theme.dp(ctx, 12)));
-            LinearLayout.LayoutParams wLp = new LinearLayout.LayoutParams(Theme.dp(ctx, 12), Theme.dp(ctx, 12));
-            wLp.leftMargin = Theme.dp(ctx, 6);
-            row.addView(wi, wLp);
-        } else if ("DAEMON".equalsIgnoreCase(tc.status)) {
-            TextView dmPill = text(ctx, "DAEMON", 9.5f, theme.BLUE_TEXT, true);
-            dmPill.setPadding(Theme.dp(ctx, 6), Theme.dp(ctx, 1.5f), Theme.dp(ctx, 6), Theme.dp(ctx, 1.5f));
-            dmPill.setBackground(Theme.rect(theme.BLUE_SUBTLE, Color.TRANSPARENT, 0, Theme.dp(ctx, 5)));
+            TextView wTv = text(ctx, "Waiting", 11f, theme.BLUE_TEXT, true);
+            LinearLayout.LayoutParams wLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            wLp.leftMargin = Theme.dp(ctx, 7);
+            row.addView(wTv, wLp);
+        } else if (tc.durationSec > 0) {
+            TextView durTv = text(ctx, Models.formatDuration(tc.durationSec), 11f, theme.FAINT, false);
+            durTv.setFontFeatureSettings("tnum");
             LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            dLp.leftMargin = Theme.dp(ctx, 6);
-            row.addView(dmPill, dLp);
+            dLp.leftMargin = Theme.dp(ctx, 7);
+            row.addView(durTv, dLp);
         }
 
         outer.addView(row);
+
+        // Concrete command details: exact $ commandLine, log freshness, and direct "Stream live log ›" button
+        if (isCommand) {
+            boolean showCmdLine = tc.commandLine != null && !tc.commandLine.isEmpty()
+                && !tc.commandLine.equalsIgnoreCase(target)
+                && (fullProgressMode || isRunning || isDaemon || isError);
+            if (showCmdLine) {
+                TextView clTv = text(ctx, "$ " + tc.commandLine, 10.5f, theme.FAINT, false);
+                clTv.setTypeface(Typeface.MONOSPACE);
+                clTv.setMaxLines(2);
+                clTv.setEllipsize(TextUtils.TruncateAt.END);
+                LinearLayout.LayoutParams clLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                clLp.leftMargin = Theme.dp(ctx, 4);
+                clLp.bottomMargin = Theme.dp(ctx, 3);
+                outer.addView(clTv, clLp);
+            }
+            boolean hasTaskId = tc.taskId != null && !tc.taskId.isEmpty() && stepActionListener != null;
+            boolean hasFresh = (isRunning || isDaemon) && tc.logMtimeMs > 0L;
+            if (hasTaskId || hasFresh) {
+                LinearLayout procMeta = new LinearLayout(ctx);
+                procMeta.setOrientation(LinearLayout.HORIZONTAL);
+                procMeta.setGravity(Gravity.CENTER_VERTICAL);
+                LinearLayout.LayoutParams pmLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                pmLp.leftMargin = Theme.dp(ctx, 4);
+                pmLp.topMargin = Theme.dp(ctx, 1);
+                pmLp.bottomMargin = Theme.dp(ctx, 4);
+                if (hasFresh) {
+                    boolean quiet = (System.currentTimeMillis() - tc.logMtimeMs) >= 60_000L;
+                    TextView frTv = text(ctx, Models.formatFreshnessAgo(tc.logMtimeMs), 10.5f, quiet ? theme.AMBER : theme.GREEN, true);
+                    frTv.setTag("live_fresh:" + tc.logMtimeMs);
+                    LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    fLp.rightMargin = Theme.dp(ctx, 10);
+                    procMeta.addView(frTv, fLp);
+                }
+                if (hasTaskId) {
+                    TextView streamBtn = boldText(ctx, isRunning || isDaemon ? "Stream live log \u203a" : "View task log \u203a",
+                        11f, (isRunning || isDaemon) ? theme.GREEN : theme.BLUE_TEXT);
+                    streamBtn.setPadding(Theme.dp(ctx, 8), Theme.dp(ctx, 3), Theme.dp(ctx, 8), Theme.dp(ctx, 3));
+                    streamBtn.setBackground(Theme.rect((isRunning || isDaemon) ? theme.GREEN_BG : theme.BLUE_SUBTLE,
+                        Color.TRANSPARENT, 0, Theme.dp(ctx, 7)));
+                    streamBtn.setClickable(true);
+                    Spring.attachPressSpring(streamBtn, 0.95f);
+                    final String logTitle = !target.isEmpty() ? target : tc.taskId;
+                    streamBtn.setOnClickListener(v -> {
+                        if (haptics != null) haptics.tick(v);
+                        stepActionListener.onTaskLogClick(tc.taskId, logTitle);
+                    });
+                    procMeta.addView(streamBtn);
+                }
+                outer.addView(procMeta, pmLp);
+            }
+        }
+
+        // Inline borderless recessed command/tool output block (stays visible when DONE in Full Progress Mode!)
+        boolean showInlineOut = tc.output != null && !tc.output.trim().isEmpty()
+            && ((isCommand && (fullProgressMode || isRunning || isDaemon || isError))
+                || ("plan".equals(tc.kind) && fullProgressMode));
+        if (showInlineOut) {
+            final String outKey = "out:" + stepKey;
+            final boolean outExpanded = inlineState != null && inlineState.contains(outKey);
+            String cleanedOut = extractCleanLines(tc.output);
+            if (!cleanedOut.isEmpty()) {
+                String[] outLines = cleanedOut.split("\\r?\\n");
+                final int previewLineCap = 8;
+                final boolean hasMoreLines = outLines.length > previewLineCap;
+                String displayOut = (outExpanded || !hasMoreLines)
+                    ? cleanedOut
+                    : joinLinesSlice(outLines, isRunning ? Math.max(0, outLines.length - previewLineCap) : 0, previewLineCap);
+
+                LinearLayout outWrap = new LinearLayout(ctx);
+                outWrap.setOrientation(LinearLayout.VERTICAL);
+                outWrap.setPadding(Theme.dp(ctx, 10), Theme.dp(ctx, 7), Theme.dp(ctx, 10), Theme.dp(ctx, 7));
+                outWrap.setBackground(Theme.rect(theme.SURFACE_ALT, Color.TRANSPARENT, 0, Theme.dp(ctx, 10)));
+                LinearLayout.LayoutParams owLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                owLp.leftMargin = Theme.dp(ctx, 2);
+                owLp.topMargin = Theme.dp(ctx, 3);
+                owLp.bottomMargin = Theme.dp(ctx, 6);
+
+                TextView logTv = text(ctx, displayOut, 11f, theme.MUTED, false);
+                logTv.setTypeface(Typeface.MONOSPACE);
+                logTv.setLineSpacing(Theme.dp(ctx, 2), 1.05f);
+                logTv.setTextIsSelectable(true);
+                outWrap.addView(logTv);
+
+                if (hasMoreLines || tc.outputTruncated) {
+                    LinearLayout foot = new LinearLayout(ctx);
+                    foot.setOrientation(LinearLayout.HORIZONTAL);
+                    foot.setGravity(Gravity.CENTER_VERTICAL);
+                    LinearLayout.LayoutParams ftLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    ftLp.topMargin = Theme.dp(ctx, 5);
+                    if (hasMoreLines && inlineState != null) {
+                        int totalL = Math.max(outLines.length, tc.totalOutputLines);
+                        String lbl = outExpanded ? "Show less" : ("Show all " + totalL + " lines");
+                        TextView toggleTv = text(ctx, lbl, 11f, theme.BLUE_TEXT, true);
+                        toggleTv.setPadding(0, Theme.dp(ctx, 2), Theme.dp(ctx, 12), Theme.dp(ctx, 2));
+                        toggleTv.setClickable(true);
+                        toggleTv.setOnClickListener(v -> {
+                            if (haptics != null) haptics.tick(v);
+                            if (inlineState.contains(outKey)) inlineState.remove(outKey);
+                            else inlineState.add(outKey);
+                            if (onToggleRefresh != null) onToggleRefresh.run();
+                        });
+                        foot.addView(toggleTv);
+                    }
+                    if (tc.outputTruncated && clickListener != null) {
+                        TextView fullTv = text(ctx, "Inspect full \u203a", 11f, theme.MUTED, true);
+                        fullTv.setPadding(0, Theme.dp(ctx, 2), 0, Theme.dp(ctx, 2));
+                        fullTv.setClickable(true);
+                        fullTv.setOnClickListener(v -> {
+                            if (haptics != null) haptics.tick(v);
+                            clickListener.onToolClick(tc);
+                        });
+                        foot.addView(fullTv);
+                    }
+                    outWrap.addView(foot, ftLp);
+                }
+                outer.addView(outWrap, owLp);
+            }
+        }
 
         if (!tc.media.isEmpty()) {
             View strip = buildInlineMediaStrip(ctx, theme, api, convId, tc.media, 76, 56, stepActionListener, haptics);
@@ -1734,6 +2973,32 @@ final class UiWidgets {
         return outer;
     }
 
+    private static String extractCleanLines(String text) {
+        if (text == null || text.trim().isEmpty()) return "";
+        String[] raw = text.split("\\r?\\n");
+        StringBuilder sb = new StringBuilder();
+        for (String line : raw) {
+            String t = line.trim();
+            if (t.startsWith("Tool is running as a background task")) continue;
+            if (t.startsWith("Task logs are available at:")) continue;
+            if (t.startsWith("YOU MUST TAKE ONE OF THE FOLLOWING")) continue;
+            if (t.equals("DO NOTHING ELSE.")) continue;
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(line);
+        }
+        return sb.toString().trim();
+    }
+
+    private static String joinLinesSlice(String[] lines, int start, int count) {
+        StringBuilder sb = new StringBuilder();
+        int end = Math.min(lines.length, start + count);
+        for (int i = Math.max(0, start); i < end; i++) {
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(lines[i]);
+        }
+        return sb.toString();
+    }
+
     private static String stepKindIcon(String kind) {
         if ("browser".equals(kind) || "web_search".equals(kind)) return "globe";
         if ("workflow".equals(kind)) return "workflow";
@@ -1742,6 +3007,7 @@ final class UiWidgets {
         if ("search".equals(kind)) return "search";
         if ("image".equals(kind)) return "image";
         if ("question".equals(kind)) return "info";
+        if ("plan".equals(kind)) return "doc";
         return "";
     }
 
@@ -1751,127 +3017,6 @@ final class UiWidgets {
         }
         if ("workflow".equals(kind)) return theme.PURPLE;
         return theme.FAINT;
-    }
-
-    private static View buildLiveTaskCard(final Context ctx, final Theme theme,
-                                        final Models.ToolCallItem tc,
-                                        final Models.SubagentItem subagent,
-                                        final ToolClickListener clickListener,
-                                        final StepActionListener stepActionListener,
-                                        final Haptics haptics) {
-        LinearLayout card = new LinearLayout(ctx);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(Theme.dp(ctx, 12), Theme.dp(ctx, 9), Theme.dp(ctx, 12), Theme.dp(ctx, 9));
-        int liveBorder = "RUNNING".equalsIgnoreCase(tc.status) && !"browser".equals(tc.kind) ? theme.GREEN : theme.BLUE;
-        card.setBackground(Theme.rect(theme.SURFACE, Theme.withAlpha(liveBorder, 130),
-            Math.max(1, Theme.dp(ctx, 1f)), Theme.dp(ctx, 12)));
-        card.setClickable(true);
-        Spring.attachPressSpring(card, 0.985f);
-        card.setOnClickListener(v -> {
-            if (haptics != null) haptics.tick(v);
-            if (tc.subagentConvId != null && !tc.subagentConvId.isEmpty() && stepActionListener != null) {
-                stepActionListener.onSubagentClick(tc.subagentConvId, tc.summary);
-            } else if (clickListener != null) {
-                clickListener.onToolClick(tc);
-            }
-        });
-
-        LinearLayout top = new LinearLayout(ctx);
-        top.setOrientation(LinearLayout.HORIZONTAL);
-        top.setGravity(Gravity.CENTER_VERTICAL);
-
-        String icName = stepKindIcon(tc.kind);
-        if (icName.isEmpty()) icName = "clock";
-        int icCol = "browser".equals(tc.kind) ? theme.BLUE_TEXT
-            : ("command".equals(tc.kind) ? theme.GREEN : stepKindIconColor(theme, tc.kind));
-        ImageView iv = new ImageView(ctx);
-        iv.setImageDrawable(new AgIcons(icName, icCol).size(Theme.dp(ctx, 14)));
-        LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(Theme.dp(ctx, 14), Theme.dp(ctx, 14));
-        iLp.rightMargin = Theme.dp(ctx, 8);
-        top.addView(iv, iLp);
-
-        String titleText = (tc.label != null && !tc.label.isEmpty()) ? tc.label : tc.name;
-        TextView titleTv = text(ctx, titleText, 13f, theme.INK, true);
-        titleTv.setSingleLine(true);
-        titleTv.setEllipsize(TextUtils.TruncateAt.END);
-        top.addView(titleTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        boolean isDaemon = "DAEMON".equalsIgnoreCase(tc.status);
-        String pillLabel = isDaemon ? "Daemon" : "Live";
-        if (!isDaemon && tc.startedMs > 0) {
-            int sec = (int) Math.max(0L, (System.currentTimeMillis() - tc.startedMs) / 1000L);
-            pillLabel = "Live \u00b7 " + Models.formatDuration(sec);
-        }
-        int pillFg = isDaemon ? theme.BLUE_TEXT : theme.GREEN;
-        int pillBg = isDaemon ? theme.BLUE_SUBTLE : theme.GREEN_BG;
-        TextView pill = text(ctx, pillLabel, 10.5f, pillFg, true);
-        if (!isDaemon && tc.startedMs > 0) pill.setTag("live_timer:" + tc.startedMs);
-        pill.setPadding(Theme.dp(ctx, 7), Theme.dp(ctx, 2), Theme.dp(ctx, 7), Theme.dp(ctx, 2));
-        pill.setBackground(Theme.rect(pillBg, Color.TRANSPARENT, 0, Theme.dp(ctx, 99)));
-        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        pLp.leftMargin = Theme.dp(ctx, 8);
-        top.addView(pill, pLp);
-
-        card.addView(top);
-
-        String detail = "";
-        if (subagent != null && subagent.focus != null && !subagent.focus.isEmpty()) {
-            detail = subagent.focus;
-            if (subagent.stepCount > 0) detail += " (" + subagent.stepCount + " steps)";
-        } else if (tc.summary != null && !tc.summary.isEmpty()) {
-            detail = tc.summary;
-        }
-        if (!detail.isEmpty()) {
-            TextView dTv = text(ctx, detail, 12f, theme.MUTED, false);
-            dTv.setMaxLines(2);
-            dTv.setEllipsize(TextUtils.TruncateAt.END);
-            LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            dLp.topMargin = Theme.dp(ctx, 4);
-            card.addView(dTv, dLp);
-        }
-
-        String tailPreview = extractTailLines(tc.output, 2);
-        if (!tailPreview.isEmpty()) {
-            TextView logTv = text(ctx, tailPreview, 11f, theme.FAINT, false);
-            logTv.setTypeface(Typeface.MONOSPACE);
-            logTv.setMaxLines(2);
-            logTv.setEllipsize(TextUtils.TruncateAt.END);
-            LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            lLp.topMargin = Theme.dp(ctx, 4);
-            card.addView(logTv, lLp);
-        }
-
-        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        cLp.bottomMargin = Theme.dp(ctx, 7);
-        card.setLayoutParams(cLp);
-        return card;
-    }
-
-    private static String extractTailLines(String text, int maxLines) {
-        if (text == null || text.trim().isEmpty()) return "";
-        String[] raw = text.split("\\r?\\n");
-        List<String> useful = new ArrayList<>();
-        for (String line : raw) {
-            String t = line.trim();
-            if (t.isEmpty()) continue;
-            if (t.startsWith("Tool is running as a background task")) continue;
-            if (t.startsWith("Task logs are available at:")) continue;
-            if (t.startsWith("YOU MUST TAKE ONE OF THE FOLLOWING")) continue;
-            if (t.equals("DO NOTHING ELSE.")) continue;
-            useful.add(t);
-        }
-        if (useful.isEmpty()) return "";
-        int start = Math.max(0, useful.size() - maxLines);
-        StringBuilder sb = new StringBuilder();
-        for (int i = start; i < useful.size(); i++) {
-            if (sb.length() > 0) sb.append('\n');
-            sb.append(useful.get(i));
-        }
-        return sb.toString();
     }
 
     private static int dpPx(Context ctx, int dp) {
@@ -1886,8 +3031,7 @@ final class UiWidgets {
         LinearLayout card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(Theme.dp(ctx, 14), Theme.dp(ctx, 12), Theme.dp(ctx, 14), Theme.dp(ctx, 12));
-        card.setBackground(Theme.rect(theme.SURFACE, theme.BORDER,
-            Math.max(1, Theme.dp(ctx, 1f)), Theme.dp(ctx, 12)));
+        card.setBackground(Theme.rect(theme.SURFACE, Color.TRANSPARENT, 0, Theme.dp(ctx, 14)));
         card.setClickable(true);
         Spring.attachPressSpring(card, 0.98f);
         card.setOnClickListener(v -> {
@@ -1975,8 +3119,7 @@ final class UiWidgets {
             TextView reqBtn = text(ctx, "Request Changes", 12.5f, theme.INK, true);
             reqBtn.setGravity(Gravity.CENTER);
             reqBtn.setPadding(Theme.dp(ctx, 14), Theme.dp(ctx, 8), Theme.dp(ctx, 14), Theme.dp(ctx, 8));
-            reqBtn.setBackground(Theme.hoverBorderedBg(theme.SURFACE, theme.SURFACE_HOVER,
-                theme.BORDER, Math.max(1, Theme.dp(ctx, 1f)), Theme.dp(ctx, 99)));
+            reqBtn.setBackground(Theme.hoverBg(theme.SURFACE_ALT, theme.SURFACE_HOVER, Theme.dp(ctx, 99)));
             reqBtn.setClickable(true);
             Spring.attachPressSpring(reqBtn, 0.95f);
             reqBtn.setOnClickListener(v -> {
@@ -2012,9 +3155,8 @@ final class UiWidgets {
         LinearLayout bar = new LinearLayout(ctx);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(Theme.dp(ctx, 12), Theme.dp(ctx, 9), Theme.dp(ctx, 9), Theme.dp(ctx, 9));
-        bar.setBackground(Theme.rect(theme.SURFACE, theme.BORDER,
-            Math.max(1, Theme.dp(ctx, 1f)), Theme.dp(ctx, 12)));
+        bar.setPadding(Theme.dp(ctx, 13), Theme.dp(ctx, 9), Theme.dp(ctx, 10), Theme.dp(ctx, 9));
+        bar.setBackground(Theme.rect(theme.SURFACE, Color.TRANSPARENT, 0, Theme.dp(ctx, 12)));
         bar.setClickable(true);
         Spring.attachPressSpring(bar, 0.985f);
         bar.setOnClickListener(v -> {
@@ -2041,20 +3183,13 @@ final class UiWidgets {
             bar.addView(remTv, rLp);
         }
 
-        ImageView chev = new ImageView(ctx);
-        chev.setImageDrawable(new AgIcons("chevron_right", theme.FAINT).size(Theme.dp(ctx, 13)));
-        LinearLayout.LayoutParams chLp = new LinearLayout.LayoutParams(Theme.dp(ctx, 13), Theme.dp(ctx, 13));
-        chLp.leftMargin = Theme.dp(ctx, 4);
-        bar.addView(chev, chLp);
-
         bar.addView(new View(ctx), new LinearLayout.LayoutParams(0, 1, 1f));
 
         LinearLayout reviewBtn = new LinearLayout(ctx);
         reviewBtn.setOrientation(LinearLayout.HORIZONTAL);
         reviewBtn.setGravity(Gravity.CENTER_VERTICAL);
         reviewBtn.setPadding(Theme.dp(ctx, 10), Theme.dp(ctx, 5), Theme.dp(ctx, 10), Theme.dp(ctx, 5));
-        reviewBtn.setBackground(Theme.hoverBorderedBg(theme.SURFACE, theme.SURFACE_HOVER,
-            theme.BORDER, Math.max(1, Theme.dp(ctx, 1f)), Theme.dp(ctx, 7)));
+        reviewBtn.setBackground(Theme.hoverBg(theme.CHIP_BG, theme.SURFACE_HOVER, Theme.dp(ctx, 8)));
         ImageView ri = new ImageView(ctx);
         ri.setImageDrawable(new AgIcons("diff", theme.MUTED).size(Theme.dp(ctx, 13)));
         reviewBtn.addView(ri, new LinearLayout.LayoutParams(Theme.dp(ctx, 13), Theme.dp(ctx, 13)));
@@ -2075,36 +3210,68 @@ final class UiWidgets {
 
     static View buildTurnFooter(final Context ctx, Theme theme, String timestamp, final String copyText,
                                 final QuoteClickListener quoteListener, final Haptics haptics) {
+        return buildTurnFooter(ctx, theme, timestamp, copyText, null, quoteListener, haptics);
+    }
+
+    static View buildTurnFooter(final Context ctx, Theme theme, String timestamp, final String copyText,
+                                final Models.TimelineItem item,
+                                final QuoteClickListener quoteListener, final Haptics haptics) {
         LinearLayout row = new LinearLayout(ctx);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-        row.setPadding(0, Theme.dp(ctx, 6), 0, Theme.dp(ctx, 20));
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, Theme.dp(ctx, 4), 0, Theme.dp(ctx, 18));
 
-        String ago = Models.formatIsoAgo(timestamp);
-        if (!ago.isEmpty()) {
-            TextView tv = text(ctx, ago, 11.5f, theme.FAINT, false);
-            LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            tLp.rightMargin = Theme.dp(ctx, 8);
-            row.addView(tv, tLp);
+        if (copyText != null && !copyText.isEmpty()) {
+            final FrameLayout cp = framelessIconBtn(ctx, theme, "copy", theme.MUTED, 15, 38, "Copy reply", v -> {
+                if (haptics != null) haptics.tick(v);
+                copyText(ctx, copyText);
+                if (v instanceof FrameLayout && ((FrameLayout) v).getChildCount() > 0 && ((FrameLayout) v).getChildAt(0) instanceof ImageView) {
+                    ImageView iv = (ImageView) ((FrameLayout) v).getChildAt(0);
+                    iv.setImageDrawable(new AgIcons("check", theme.GREEN).size(Theme.dp(ctx, 15)));
+                    iv.postDelayed(() -> {
+                        if (iv.isAttachedToWindow()) {
+                            iv.setImageDrawable(new AgIcons("copy", theme.MUTED).size(Theme.dp(ctx, 15)));
+                        }
+                    }, 1200L);
+                }
+            });
+            row.addView(cp);
         }
 
         if (copyText != null && !copyText.isEmpty() && quoteListener != null) {
-            FrameLayout qt = framelessIconBtn(ctx, theme, "quote", theme.FAINT, 15, 28, v -> {
+            FrameLayout qt = framelessIconBtn(ctx, theme, "quote", theme.MUTED, 15, 38, "Quote reply", v -> {
                 if (haptics != null) haptics.tick(v);
                 String sn = copyText.trim();
                 if (sn.length() > 360) sn = sn.substring(0, 360) + "\u2026";
                 quoteListener.onQuote("Reply excerpt", sn);
             });
-            row.addView(qt);
+            LinearLayout.LayoutParams qLp = new LinearLayout.LayoutParams(Theme.dp(ctx, 38), Theme.dp(ctx, 38));
+            qLp.leftMargin = Theme.dp(ctx, 4);
+            row.addView(qt, qLp);
         }
 
-        if (copyText != null && !copyText.isEmpty()) {
-            FrameLayout cp = framelessIconBtn(ctx, theme, "copy", theme.FAINT, 15, 28, v -> {
-                if (haptics != null) haptics.tick(v);
-                copyText(ctx, copyText);
-            });
-            row.addView(cp);
+        row.addView(new View(ctx), new LinearLayout.LayoutParams(0, 1, 1f));
+
+        StringBuilder meta = new StringBuilder();
+        String ago = Models.formatIsoAgo(timestamp);
+        if (!ago.isEmpty()) meta.append(ago);
+        if (item != null && (item.turnInputTokens > 0 || item.turnOutputTokens > 0 || item.turnEstCostUsd > 0.0005)) {
+            long tot = item.turnInputTokens + item.turnOutputTokens;
+            if (tot > 0) {
+                if (meta.length() > 0) meta.append(" \u00b7 ");
+                meta.append(Models.formatTokensCompact(tot)).append(" tok");
+            }
+            if (item.turnEstCostUsd >= 0.001) {
+                if (meta.length() > 0) meta.append(" \u00b7 ");
+                meta.append(Models.formatUsdCompact(item.turnEstCostUsd));
+            }
+        }
+        if (meta.length() > 0) {
+            TextView tv = text(ctx, meta.toString(), 11.5f, theme.MUTED, false);
+            tv.setFontFeatureSettings("tnum");
+            tv.setSingleLine(true);
+            tv.setEllipsize(TextUtils.TruncateAt.END);
+            row.addView(tv);
         }
         return row;
     }
@@ -2112,17 +3279,43 @@ final class UiWidgets {
     static void updateLiveTimers(View root) {
         if (root == null) return;
         Object tag = root.getTag();
-        if (tag instanceof String && ((String) tag).startsWith("live_timer:") && root instanceof TextView) {
-            try {
-                long startedMs = Long.parseLong(((String) tag).substring(11));
-                if (startedMs > 0L) {
-                    int sec = (int) Math.max(0L, (System.currentTimeMillis() - startedMs) / 1000L);
-                    TextView tv = (TextView) root;
-                    String cur = tv.getText() != null ? tv.getText().toString() : "";
-                    String prefix = cur.startsWith("LIVE") ? "LIVE \u00b7 " : "Live \u00b7 ";
-                    tv.setText(prefix + Models.formatDuration(sec));
-                }
-            } catch (Exception ignored) {}
+        if (tag instanceof String && root instanceof TextView) {
+            String tStr = (String) tag;
+            if (tStr.startsWith("live_timer:")) {
+                try {
+                    long startedMs = Long.parseLong(tStr.substring(11));
+                    if (startedMs > 0L) {
+                        int sec = (int) Math.max(0L, (System.currentTimeMillis() - startedMs) / 1000L);
+                        TextView tv = (TextView) root;
+                        String cur = tv.getText() != null ? tv.getText().toString() : "";
+                        String prefix = cur.startsWith("LIVE") ? "LIVE \u00b7 " : "Live \u00b7 ";
+                        tv.setText(prefix + Models.formatDuration(sec));
+                    }
+                } catch (Exception ignored) {}
+            } else if (tStr.startsWith("live_dur:")) {
+                try {
+                    long startedMs = Long.parseLong(tStr.substring(9));
+                    if (startedMs > 0L) {
+                        int sec = (int) Math.max(0L, (System.currentTimeMillis() - startedMs) / 1000L);
+                        ((TextView) root).setText(Models.formatDuration(sec));
+                    }
+                } catch (Exception ignored) {}
+            } else if (tStr.startsWith("live_dot_dur:")) {
+                try {
+                    long startedMs = Long.parseLong(tStr.substring(13));
+                    if (startedMs > 0L) {
+                        int sec = (int) Math.max(0L, (System.currentTimeMillis() - startedMs) / 1000L);
+                        ((TextView) root).setText(" \u00b7 " + Models.formatDuration(sec));
+                    }
+                } catch (Exception ignored) {}
+            } else if (tStr.startsWith("live_fresh:")) {
+                try {
+                    long mtimeMs = Long.parseLong(tStr.substring(11));
+                    if (mtimeMs > 0L) {
+                        ((TextView) root).setText(Models.formatFreshnessAgo(mtimeMs));
+                    }
+                } catch (Exception ignored) {}
+            }
         }
         if (root instanceof ViewGroup) {
             ViewGroup vg = (ViewGroup) root;
@@ -2130,6 +3323,125 @@ final class UiWidgets {
                 updateLiveTimers(vg.getChildAt(i));
             }
         }
+    }
+
+    /**
+     * Calm pulsing skeleton placeholder for sheets & lists (auto-stops when detached or hidden).
+     */
+    static View buildSkeletonList(Context ctx, Theme theme, int rowCount, String subtitle) {
+        final LinearLayout wrap = new LinearLayout(ctx);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setPadding(Theme.dp(ctx, 2), Theme.dp(ctx, 8), Theme.dp(ctx, 2), Theme.dp(ctx, 12));
+
+        int fill = Theme.withAlpha(theme.INK, theme.lightMode ? 18 : 22);
+        int fillSoft = Theme.withAlpha(theme.INK, theme.lightMode ? 11 : 14);
+        float[][] widths = {
+            {0.62f, 0.38f},
+            {0.78f, 0.48f},
+            {0.54f, 0.42f},
+            {0.70f, 0.34f}
+        };
+        int count = Math.max(1, Math.min(6, rowCount));
+        for (int i = 0; i < count; i++) {
+            LinearLayout row = new LinearLayout(ctx);
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.setPadding(Theme.dp(ctx, 12), Theme.dp(ctx, 11), Theme.dp(ctx, 12), Theme.dp(ctx, 11));
+            row.setBackground(Theme.rect(theme.SURFACE, Color.TRANSPARENT, 0, Theme.dp(ctx, 12)));
+            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (i > 0) rLp.topMargin = Theme.dp(ctx, 8);
+
+            float[] wf = widths[i % widths.length];
+            row.addView(makeSkeletonBar(ctx, fill, Theme.dp(ctx, 11), wf[0], 0));
+            row.addView(makeSkeletonBar(ctx, fillSoft, Theme.dp(ctx, 8), wf[1], Theme.dp(ctx, 8)));
+            wrap.addView(row, rLp);
+        }
+
+        if (subtitle != null && !subtitle.isEmpty()) {
+            TextView lbl = text(ctx, subtitle, 12f, theme.FAINT, false);
+            lbl.setPadding(Theme.dp(ctx, 4), Theme.dp(ctx, 10), Theme.dp(ctx, 4), 0);
+            wrap.addView(lbl);
+        }
+
+        attachSkeletonPulse(wrap);
+        return wrap;
+    }
+
+    /**
+     * Realistic skeleton placeholder while loading a cold conversation transcript.
+     */
+    static View buildTranscriptSkeleton(Context ctx, Theme theme) {
+        final LinearLayout wrap = new LinearLayout(ctx);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setPadding(Theme.dp(ctx, 2), Theme.dp(ctx, 14), Theme.dp(ctx, 2), Theme.dp(ctx, 20));
+
+        int fill = Theme.withAlpha(theme.INK, theme.lightMode ? 18 : 22);
+        int fillSoft = Theme.withAlpha(theme.INK, theme.lightMode ? 11 : 14);
+
+        // Right-aligned user message bubble placeholder
+        LinearLayout userRow = new LinearLayout(ctx);
+        userRow.setOrientation(LinearLayout.HORIZONTAL);
+        userRow.setGravity(Gravity.END);
+        LinearLayout userBubble = new LinearLayout(ctx);
+        userBubble.setOrientation(LinearLayout.VERTICAL);
+        userBubble.setPadding(Theme.dp(ctx, 14), Theme.dp(ctx, 11), Theme.dp(ctx, 14), Theme.dp(ctx, 11));
+        userBubble.setBackground(Theme.rect(theme.SURFACE, Color.TRANSPARENT, 0, Theme.dp(ctx, 16)));
+        userBubble.addView(makeSkeletonBar(ctx, fill, Theme.dp(ctx, 10), 1f, 0));
+        userRow.addView(userBubble, new LinearLayout.LayoutParams(Theme.dp(ctx, 190), ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams uLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        uLp.bottomMargin = Theme.dp(ctx, 18);
+        wrap.addView(userRow, uLp);
+
+        // Assistant response lines + code card placeholder
+        wrap.addView(makeSkeletonBar(ctx, fill, Theme.dp(ctx, 11), 0.88f, 0));
+        wrap.addView(makeSkeletonBar(ctx, fillSoft, Theme.dp(ctx, 10), 0.74f, Theme.dp(ctx, 9)));
+        wrap.addView(makeSkeletonBar(ctx, fillSoft, Theme.dp(ctx, 10), 0.52f, Theme.dp(ctx, 9)));
+
+        LinearLayout codeCard = new LinearLayout(ctx);
+        codeCard.setOrientation(LinearLayout.VERTICAL);
+        codeCard.setPadding(Theme.dp(ctx, 12), Theme.dp(ctx, 12), Theme.dp(ctx, 12), Theme.dp(ctx, 12));
+        codeCard.setBackground(Theme.rect(theme.SURFACE, theme.BORDER_SUBTLE, Math.max(1, Theme.dp(ctx, 1)), Theme.dp(ctx, 12)));
+        codeCard.addView(makeSkeletonBar(ctx, fillSoft, Theme.dp(ctx, 9), 0.34f, 0));
+        codeCard.addView(makeSkeletonBar(ctx, fill, Theme.dp(ctx, 9), 0.82f, Theme.dp(ctx, 10)));
+        codeCard.addView(makeSkeletonBar(ctx, fillSoft, Theme.dp(ctx, 9), 0.64f, Theme.dp(ctx, 8)));
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cLp.topMargin = Theme.dp(ctx, 14);
+        wrap.addView(codeCard, cLp);
+
+        attachSkeletonPulse(wrap);
+        return wrap;
+    }
+
+    private static View makeSkeletonBar(Context ctx, int fill, int heightPx, float widthFraction, int topMarginPx) {
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setWeightSum(1f);
+        View bar = new View(ctx);
+        bar.setBackground(Theme.rect(fill, Color.TRANSPARENT, 0, heightPx * 0.5f));
+        float clamped = Math.max(0.12f, Math.min(1f, widthFraction));
+        row.addView(bar, new LinearLayout.LayoutParams(0, heightPx, clamped));
+        if (clamped < 0.99f) {
+            row.addView(new View(ctx), new LinearLayout.LayoutParams(0, 1, 1f - clamped));
+        }
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = topMarginPx;
+        row.setLayoutParams(lp);
+        return row;
+    }
+
+    private static void attachSkeletonPulse(final View target) {
+        final ValueAnimator anim = ValueAnimator.ofFloat(0.45f, 0.92f);
+        anim.setDuration(920L);
+        anim.setRepeatMode(ValueAnimator.REVERSE);
+        anim.setRepeatCount(ValueAnimator.INFINITE);
+        anim.addUpdateListener(a -> target.setAlpha((Float) a.getAnimatedValue()));
+        target.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View v) { if (!anim.isStarted()) anim.start(); }
+            @Override public void onViewDetachedFromWindow(View v) { anim.cancel(); }
+        });
     }
 
     static void copyText(Context ctx, String txt) {

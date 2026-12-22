@@ -11,6 +11,7 @@ export class MessageQueueManager {
   #versions = new Map(); // convId -> number
   #loaded = false;
   #inFlightDispatch = new Set();
+  #saveSeq = 0;
 
   constructor(arg = DEFAULT_QUEUE_FILE) {
     this.#filePath = typeof arg === "string"
@@ -48,6 +49,7 @@ export class MessageQueueManager {
 
   #save(convId = "") {
     if (convId) this.#bump(convId);
+    const tmp = `${this.#filePath}.${process.pid}.${Date.now()}.${++this.#saveSeq}.tmp`;
     try {
       fs.mkdirSync(path.dirname(this.#filePath), { recursive: true });
       const obj = {};
@@ -56,10 +58,18 @@ export class MessageQueueManager {
           obj[id] = rec;
         }
       }
-      const tmp = `${this.#filePath}.${process.pid}.${Date.now()}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(obj, null, 2), "utf8");
-      fs.renameSync(tmp, this.#filePath);
-    } catch {}
+      const body = JSON.stringify(obj, null, 2);
+      fs.writeFileSync(tmp, body, "utf8");
+      try {
+        fs.renameSync(tmp, this.#filePath);
+      } catch {
+        // Windows EPERM/EBUSY fallback when AV/indexer touches file
+        fs.writeFileSync(this.#filePath, body, "utf8");
+        try { fs.unlinkSync(tmp); } catch {}
+      }
+    } catch {
+      try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
+    }
   }
 
   getQueue(convId) {
@@ -110,7 +120,7 @@ export class MessageQueueManager {
       this.#queues.set(convId, rec);
     }
     rec.items.unshift(updated);
-    rec.paused = !retryable;
+    rec.paused = Boolean(rec.paused) || !retryable;
     this.#save(convId);
     return { paused: rec.paused, attempts, nextRetryInMs: retryable ? delayMs : 0 };
   }
@@ -146,13 +156,19 @@ export class MessageQueueManager {
 
   updateItem(convId, itemId, { text, prompt, move, direction, index, mode, paused } = {}) {
     this.#ensureLoaded();
-    const rec = this.#queues.get(convId);
+    let rec = this.#queues.get(convId);
     if (typeof paused === "boolean") {
       if (!rec) {
         if (!paused) return { item: null, queue: this.getQueue(convId) };
-        this.#queues.set(convId, { paused: true, items: [] });
+        rec = { paused: true, items: [] };
+        this.#queues.set(convId, rec);
       } else {
         rec.paused = paused;
+        if (!paused && rec.items.length > 0) {
+          rec.items[0].attempts = 0;
+          rec.items[0].nextRetryAt = 0;
+          rec.items[0].lastError = "";
+        }
       }
     }
     let updatedItem = null;
@@ -164,6 +180,9 @@ export class MessageQueueManager {
       const nextText = text ?? prompt;
       if (typeof nextText === "string" && nextText.trim()) {
         rec.items[idx].text = nextText.trim();
+        rec.items[idx].attempts = 0;
+        rec.items[idx].nextRetryAt = 0;
+        rec.items[idx].lastError = "";
       }
       if (typeof mode === "string" && mode.trim()) {
         rec.items[idx].mode = mode.trim();
@@ -202,6 +221,11 @@ export class MessageQueueManager {
       this.#queues.set(convId, rec);
     }
     rec.paused = Boolean(paused);
+    if (!rec.paused && rec.items.length > 0) {
+      rec.items[0].attempts = 0;
+      rec.items[0].nextRetryAt = 0;
+      rec.items[0].lastError = "";
+    }
     this.#save(convId);
     return this.getQueue(convId);
   }

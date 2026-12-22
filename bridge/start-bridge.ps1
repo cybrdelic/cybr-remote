@@ -22,7 +22,8 @@ param(
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
-$cfgPath = Join-Path $PSScriptRoot "bridge-config.json"
+$configDir = if ($env:CYBR_CONFIG_DIR) { $env:CYBR_CONFIG_DIR } else { $PSScriptRoot }
+$cfgPath = Join-Path $configDir "bridge-config.json"
 $port = 4420
 $lanHost = ""
 $tsHost = ""
@@ -39,7 +40,7 @@ if (Test-Path $cfgPath) {
 
 $taskName = "CybrRemoteBridge"
 $serverJs = Join-Path $PSScriptRoot "server.mjs"
-$lsEnvPath = Join-Path $PSScriptRoot "ls-env.json"
+$lsEnvPath = Join-Path $configDir "ls-env.json"
 $pidFile = Join-Path $PSScriptRoot "bridge.pid"
 
 function Get-LiveAntigravityDaemonLs {

@@ -8,25 +8,30 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
-import { antigravityRead, claimAntigravityBankedReset, codexRead, createUsageService, readClaudeAccountMeta, readUsageCapture, resolveCodexExecutable } from "./provider-usage.mjs";
+import { antigravityRead, claimAntigravityBankedReset, codexRead, createUsageService, readClaudeAccountMeta, readUsageCapture, resolveCodexExecutable, resolveWorkingCodexExecutable } from "./provider-usage.mjs";
+import { computeCreditBurnAnalytics, recordCreditSnapshot } from "./credit-ledger.mjs";
 import { ProviderHistory } from "./provider-history.mjs";
 import { NativeProviderHistory, codexStdio, loadClaudeDiscovery } from "./native-provider-history.mjs";
-import { createProviderModelService, readCodexModels, readLocalClaudeModelCatalogue } from "./provider-models.mjs";
+import { createProviderModelService, readCodexModels, managedCodexModels, readLocalClaudeModelCatalogue } from "./provider-models.mjs";
 import { ProviderAnnotations } from "./provider-annotations.mjs";
 import { ProviderSettingsStore, normalizeApprovalMode } from "./provider-settings.mjs";
-import { CodexManager } from "./codex-manager.mjs";
-import { ClaudeManager } from "./claude-manager.mjs";
+import { CodexManager, codexConvId } from "./codex-manager.mjs";
+import { ClaudeManager, claudeConvId } from "./claude-manager.mjs";
 import { AcpManager } from "./acp-manager.mjs";
 import { MessageQueueManager } from "./message-queue.mjs";
 import { executeGitAction, inspectGitRepos } from "./git-workspace.mjs";
 import { buildHandoffPrompt, buildSseHub, cleanTitle, parseTaskLogTail } from "./conversation-tools.mjs";
+import { createTerminalRunner } from "./terminal-runner.mjs";
+import { detectListeningDevPorts, extractPortsFromText, parseValidDevPort, proxyLocalDevRequest } from "./dev-preview.mjs";
+import { createPromptMacrosStore } from "./prompt-macros.mjs";
 import { createProviderRegistry } from "./provider-adapters.mjs";
-import { formatQuestionReplyText, warnOnError } from "./shared-utils.mjs";
+import { warnOnError } from "./shared-utils.mjs";
 import { createChatFeedCache } from "./chat-feed-cache.mjs";
 import { createLocalGeminiFeed } from "./local-antigravity-feed.mjs";
-import { createFeedCoordinator, enrichDesktopConversations } from "./feed-progress.mjs";
+import { createFeedCoordinator, enrichDesktopConversations, linkOrchestratedConversations } from "./feed-progress.mjs";
 import {
   buildCascadeAskQuestionPayload,
+  findActiveGeminiQuestion,
   buildGeminiModelCandidates,
   buildModelPlaceholderMap,
   discoverLiveLsEnvAsync,
@@ -59,7 +64,7 @@ let sseHub = null;
 const readChatFeed = createChatFeedCache({
   freshMs: 25_000,
   budgetMs: 3500,
-  staleWaitMs: 0,
+  staleWaitMs: 650,
   onRefresh: (key) => {
     const scope = String(key || "").split(":")[0] || "";
     sseHub?.emit?.("conversations_dirty", scope ? { scope } : {});
@@ -71,8 +76,9 @@ const HOME_DIR = os.homedir();
 const BRIDGE_STARTED_AT = new Date().toISOString();
 const HOST_BOOT_TIME = new Date(Date.now() - Math.round(os.uptime() * 1000)).toISOString();
 const BRIDGE_SESSION_MODE = String(process.env.CYBR_BRIDGE_SESSION_MODE || "interactive").trim() || "interactive";
-const CONFIG_PATH = path.join(__dirname, "bridge-config.json");
-const LS_ENV_PATH = path.join(__dirname, "ls-env.json");
+const configDir = process.env.CYBR_CONFIG_DIR || __dirname;
+const CONFIG_PATH = path.join(configDir, "bridge-config.json");
+const LS_ENV_PATH = path.join(configDir, "ls-env.json");
 const BRAIN_ROOT = process.env.ANTIGRAVITY_BRAIN_ROOT || path.join(HOME_DIR, ".gemini", "antigravity", "brain");
 const DAEMON_DIR = process.env.ANTIGRAVITY_DAEMON_DIR || path.join(path.dirname(BRAIN_ROOT), "daemon");
 const localGeminiHistory = createLocalGeminiFeed({
@@ -91,9 +97,11 @@ const desktopConvCache = new Map();
 const etagPayloadCache = new Map();
 const idleGemHttpCache = new Map();
 const desktopFeedPreviews = new Map();
+const pendingDesktopSends = new Map();
 let desktopFeedPreviewJob = null;
 const DESKTOP_FEED_TAIL_BYTES = 64 * 1024;
 let usageMemo = { ts: 0, sig: "", data: null, encoded: null, dirty: false };
+let usageDirtyGen = 0;
 let usageRefreshPending = false;
 let lsModelPlaceholderBySlug = new Map();
 
@@ -101,6 +109,7 @@ const {
   listArtifactFiles,
   parseTranscriptQuick,
   parseTranscriptFull,
+  readFullStepDetail,
 } = createDesktopTranscriptTools({
   brainRoot: BRAIN_ROOT,
   artifactCache,
@@ -119,6 +128,7 @@ function loadOrCreateConfig() {
     warnOnError("config:load", e);
   }
   if (!cfg || !cfg.token) {
+    if (process.env.CYBR_CONFIG_DIR) throw new Error("External bridge configuration missing or invalid");
     cfg = {
       token: crypto.randomBytes(16).toString("hex"),
       port: 4420,
@@ -237,12 +247,16 @@ const providerHistory = new ProviderHistory(config.providerHistory);
 const providerAnnotations = new ProviderAnnotations();
 const providerSettings = new ProviderSettingsStore();
 const nativeHistoryConfig = config.providerHistory?.native || {};
+const resolvedCodexExe = nativeHistoryConfig.codexExecutable
+  ? resolveWorkingCodexExecutable(nativeHistoryConfig.codexExecutable)
+  : "";
 const nativeSetupErrors = [];
 let nativeCodex, nativeClaude, catalogCodex;
-if (nativeHistoryConfig.codexExecutable) {
+if (resolvedCodexExe) {
   try {
-    nativeCodex = codexStdio(nativeHistoryConfig.codexExecutable);
-    catalogCodex = () => readCodexModels({ exe: nativeHistoryConfig.codexExecutable });
+    nativeCodex = codexStdio(resolvedCodexExe);
+    catalogCodex = () => managedCodexModels(codexManager)
+      .catch(() => readCodexModels({ exe: resolvedCodexExe, timeoutMs: 8000 }));
   } catch { nativeSetupErrors.push("Codex: native history executable configuration is invalid"); }
 }
 if (nativeHistoryConfig.claudeEnabled === true) {
@@ -252,6 +266,8 @@ if (nativeHistoryConfig.claudeEnabled === true) {
 
 const messageQueue = new MessageQueueManager();
 const queueDrainCooldown = new Map();
+const queueDrainTimers = new Map();
+const dirWatchers = [];
 sseHub = buildSseHub({ heartbeatMs: 12000, coalesceMs: 200 });
 const feedCoordinator = createFeedCoordinator({
   readChatFeed,
@@ -280,46 +296,65 @@ function handleBridgeEvent(ev) {
   feedCoordinator.handleBridgeEvent(ev);
 }
 
-feedCoordinator.watchDirectory({
+const brainWatcher = feedCoordinator.watchDirectory({
   dir: BRAIN_ROOT,
   scopePrefix: "desktop:",
   emitTranscriptDirty: true,
   delayMs: 180,
-  shouldInvalidateFeed: (convId) => Boolean(convId),
+  shouldInvalidateFeed: (convId, rel) => Boolean(convId) && !/(?:^|\/)scratch\//i.test(String(rel || "")),
   extractConvId: (rel) => {
     const convId = rel.split("/")[0] || "";
     return (!convId || convId.startsWith("_") || convId.startsWith(".")) ? "" : convId;
   },
 });
+if (brainWatcher) dirWatchers.push(brainWatcher);
 
-feedCoordinator.watchDirectory({
+const claudeWatcher = feedCoordinator.watchDirectory({
   dir: path.join(HOME_DIR, ".claude", "projects"),
   scopePrefix: "claude:",
-  emitTranscriptDirty: false,
+  emitTranscriptDirty: true,
   delayMs: 320,
-  onChange: () => {
+  extractConvId: (rel) => {
+    const uuid = rel.match(/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\.jsonl$/i);
+    return uuid ? claudeConvId(uuid[1]) : "";
+  },
+  onChange: (id) => {
     claudeManager?.listCache?.clear();
-    claudeManager?.invalidateTranscript?.();
+    const raw = id ? claudeManager?.rawByConvId?.get(id) : "";
+    if (raw) claudeManager?.invalidateTranscript?.(raw);
+    else claudeManager?.invalidateTranscript?.();
   },
 });
+if (claudeWatcher) dirWatchers.push(claudeWatcher);
 
-feedCoordinator.watchDirectory({
+const codexWatcher = feedCoordinator.watchDirectory({
   dir: path.join(HOME_DIR, ".codex", "sessions"),
   scopePrefix: "codex:",
-  emitTranscriptDirty: false,
+  extractConvId: rel => {
+    const uuid = rel.match(/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\.jsonl$/i);
+    return uuid ? codexConvId(uuid[1]) : "";
+  },
+  emitTranscriptDirty: true,
   delayMs: 320,
-  onChange: () => {
-    codexManager?.invalidateTranscript?.();
+  onChange: id => {
+    const raw = codexManager.rawByConvId.get(id);
+    if (raw) codexManager.invalidateTranscript(raw);
   },
 });
+if (codexWatcher) dirWatchers.push(codexWatcher);
 
 const codexManager = new CodexManager({
-  exe: nativeHistoryConfig.codexExecutable || "",
+  exe: resolvedCodexExe,
   annotations: providerAnnotations,
   providerSettings,
   onTurnCompleted: (convId) => scheduleQueueDrain(convId, 200),
   onEvent: handleBridgeEvent,
 });
+// Desktop sessions use another app-server, so their progress has no local RPC stream.
+const codexExternalProgressTimer = setInterval(() => {
+  if (sseHub.getClientCount()) void codexManager.refreshExternalProgress();
+}, 1500);
+codexExternalProgressTimer.unref();
 const claudeManager = new ClaudeManager({
   executable: nativeHistoryConfig.claudeEnabled === true ? (nativeHistoryConfig.claudeExecutable || "") : "",
   annotations: providerAnnotations,
@@ -363,93 +398,43 @@ async function dispatchMessageToConversation(id, {
 }
 
 async function resolveGeminiPermission(id, body = {}) {
-  const {
-    requestId = "",
-    cancelled = false,
-    answers = null,
-    fallbackToMessage = false,
-    formattedAnswer = "",
-  } = body || {};
-  const replyText = formatQuestionReplyText(answers, formattedAnswer);
-
-  let trajectoryId = "";
-  let waitingStep = null;
-  let stepIndex = null;
-  const reqIdxMatch = String(requestId || "").match(/^(?:askq:)?(\d+)$/);
-  if (reqIdxMatch) stepIndex = Number(reqIdxMatch[1]);
-
+  const { requestId = "", cancelled = false, answers = null } = body || {};
+  const service = "exa.language_server_pb.LanguageServerService/";
+  let trajRes, stepsRes;
   try {
-    const [trajRes, stepsRes] = await Promise.all([
-      postLsRpc("exa.language_server_pb.LanguageServerService/GetAllCascadeTrajectories", {}, { timeoutMs: 3500 }).catch(() => ({})),
-      postLsRpc("exa.language_server_pb.LanguageServerService/GetCascadeTrajectorySteps", { cascadeId: id }, { timeoutMs: 3500 }).catch(() => ({})),
+    [trajRes, stepsRes] = await Promise.all([
+      postLsRpc(service + "GetAllCascadeTrajectories", {}, { timeoutMs: 3500 }),
+      postLsRpc(service + "GetCascadeTrajectorySteps", { cascadeId: id }, { timeoutMs: 3500 }),
     ]);
-    const summary = trajRes?.trajectorySummaries?.[id] || null;
-    trajectoryId = String(summary?.trajectoryId || "");
-    const steps = Array.isArray(stepsRes?.steps) ? stepsRes.steps : [];
-    const waitingFromSummary = Array.isArray(summary?.waitingSteps) ? summary.waitingSteps.map((w) => w?.step).filter(Boolean) : [];
-    const candidates = [...waitingFromSummary, ...steps].filter(
-      (s) => s && (s.type === "CORTEX_STEP_TYPE_ASK_QUESTION" || s.requestedInteraction?.askQuestion || s.askQuestion),
-    );
-    waitingStep = candidates.find((s) => s.status === "CORTEX_STEP_STATUS_WAITING") || candidates[candidates.length - 1] || null;
-    if (waitingStep?.metadata?.sourceTrajectoryStepInfo) {
-      const info = waitingStep.metadata.sourceTrajectoryStepInfo;
-      trajectoryId = String(info.trajectoryId || trajectoryId);
-      if (Number.isFinite(Number(info.stepIndex))) stepIndex = Number(info.stepIndex);
-    }
-    if (waitingStep && stepIndex === null && steps.includes(waitingStep)) {
-      stepIndex = steps.indexOf(waitingStep);
-    }
-  } catch (e) {
-    warnOnError("gemini:lsPermissionLookup", e);
+  } catch {
+    throw Object.assign(new Error("Could not check the open Antigravity question. Your answer was not sent."), { statusCode: 502 });
   }
 
-  if (waitingStep && Number.isFinite(stepIndex)) {
-    const reqBody = buildCascadeAskQuestionPayload({
-      cascadeId: id,
-      step: waitingStep,
-      trajectoryId,
-      stepIndex,
-      answers,
-      cancelled,
-    });
-    try {
-      await postLsRpc("exa.language_server_pb.LanguageServerService/HandleCascadeUserInteraction", reqBody, { timeoutMs: 5000 });
-      transcriptCache.delete(id);
-      quickCache.delete(id);
-      desktopFeedPreviews.delete(id);
-      return { ok: true, resolvedPopup: true };
-    } catch (lsErr) {
-      const msg = String(lsErr?.message || "LS interaction failed");
-      const canFallback = !cancelled && Boolean(fallbackToMessage) && Boolean(replyText);
-      if (!canFallback) {
-        throw Object.assign(
-          new Error(lsErr?.status === 403
-            ? "Desktop question popup must be answered on laptop (bridge LS token lacks UI permission)."
-            : msg),
-          { statusCode: lsErr?.status || 502 },
-        );
-      }
-      await runAgentApi(["send-message", id, `[MOBILE_USER] ${replyText}`]);
-      transcriptCache.delete(id);
-      quickCache.delete(id);
-      desktopFeedPreviews.delete(id);
-      return {
-        ok: true,
-        resolvedPopup: false,
-        queuedMessage: true,
-        notice: "Sent reply to chat, but desktop popup still requires clicking on laptop.",
-      };
+  const question = findActiveGeminiQuestion(trajRes?.trajectorySummaries?.[id], stepsRes?.steps, requestId);
+  if (!question) {
+    throw Object.assign(new Error("This question is no longer waiting in Antigravity. Your answer was not sent."), { statusCode: 409 });
+  }
+  const reqBody = buildCascadeAskQuestionPayload({ cascadeId: id, ...question, answers, cancelled });
+  if (!cancelled && !reqBody.interaction.askQuestion.responses.some((response) => !response.skipped)) {
+    throw Object.assign(new Error("The selected answer did not match this question. Your answer was not sent."), { statusCode: 422 });
+  }
+  try {
+    const result = await postLsRpc(service + "HandleCascadeUserInteraction", reqBody, { timeoutMs: 5000, retryConnection: false });
+    if (result?.ok === false || result?.success === false || result?.error) {
+      throw Object.assign(new Error("Antigravity rejected the answer."), { status: 422 });
     }
+  } catch (err) {
+    const message = err?.status === 401 || err?.status === 403
+      ? "Antigravity requires this question to be answered on the laptop. It was not sent as a chat message."
+      : err?.status
+        ? "Antigravity did not accept this answer."
+        : "Could not confirm whether Antigravity received the answer. Check the chat before retrying.";
+    throw Object.assign(new Error(message), { statusCode: err?.status || 502 });
   }
-
-  if (!cancelled && fallbackToMessage && replyText) {
-    await runAgentApi(["send-message", id, `[MOBILE_USER] ${replyText}`]);
-    transcriptCache.delete(id);
-    quickCache.delete(id);
-    desktopFeedPreviews.delete(id);
-    return { ok: true, resolvedPopup: false, queuedMessage: true, notice: "Sent reply in conversation." };
-  }
-  throw Object.assign(new Error("No active question or approval request waiting in this conversation."), { statusCode: 409 });
+  transcriptCache.delete(id);
+  quickCache.delete(id);
+  desktopFeedPreviews.delete(id);
+  return { ok: true, resolvedPopup: true };
 }
 
 async function isConversationReadyForQueue(id) {
@@ -461,40 +446,51 @@ async function isConversationReadyForQueue(id) {
 async function drainConversationQueue(id) {
   if (!id || messageQueue.isDispatching(id)) return false;
   if (!messageQueue.canAttempt(id)) return false;
-  if (!(await isConversationReadyForQueue(id))) return false;
-
-  const item = messageQueue.popItem(id);
-  if (!item) return false;
   messageQueue.markDispatching(id, true);
   try {
-    queueDrainCooldown.set(id, Date.now() + 3500);
-    await dispatchMessageToConversation(id, {
-      prompt: item.text, attachments: item.attachments, model: item.model,
-      effort: item.effort, approvalMode: item.approvalMode, mode: item.mode || "send",
-    });
-    feedCoordinator.notifyListChanged(id, { extraEvents: ["transcript_dirty"] });
-    return true;
-  } catch (err) {
-    const code = Number(err?.statusCode || 0);
-    if (![400, 404, 405].includes(code)) {
-      const msg = String(err?.message || "Queue dispatch failed");
-      const hardAuthOrQuota = code === 401 || code === 403 || /unauth|forbidden|quota|billing/i.test(msg);
-      messageQueue.recordRetryOrPause(id, item, {
-        error: msg,
-        maxAttempts: 3,
-        baseDelayMs: 4000,
-        pauseImmediately: hardAuthOrQuota,
+    if (!(await isConversationReadyForQueue(id))) return false;
+    const item = messageQueue.popItem(id);
+    if (!item) return false;
+    try {
+      queueDrainCooldown.set(id, Date.now() + 3500);
+      await dispatchMessageToConversation(id, {
+        prompt: item.text, attachments: item.attachments, model: item.model,
+        effort: item.effort, approvalMode: item.approvalMode, mode: item.mode || "send",
       });
+      feedCoordinator.notifyListChanged(id, { extraEvents: ["transcript_dirty"] });
+      return true;
+    } catch (err) {
+      const code = Number(err?.statusCode || 0);
+      const msg = String(err?.message || "Queue dispatch failed");
+      if (code === 400) {
+        // Invalid/empty prompt cannot succeed; pause and record so user can edit
+        messageQueue.recordRetryOrPause(id, item, { error: msg, pauseImmediately: true });
+      } else {
+        const hardError = [401, 403, 404, 405].includes(code) || /unauth|forbidden|quota|billing|disabled|not found/i.test(msg);
+        messageQueue.recordRetryOrPause(id, item, {
+          error: msg,
+          maxAttempts: 3,
+          baseDelayMs: 4000,
+          pauseImmediately: hardError,
+        });
+      }
+      feedCoordinator.notifyListChanged(id, { extraEvents: ["transcript_dirty"] });
+      return false;
     }
-    feedCoordinator.notifyListChanged(id, { extraEvents: ["transcript_dirty"] });
-    return false;
   } finally {
     messageQueue.markDispatching(id, false);
   }
 }
 
 function scheduleQueueDrain(convId, delayMs = 200) {
-  const timer = setTimeout(() => { drainConversationQueue(convId).catch(() => {}); }, delayMs);
+  if (!convId) return;
+  const prev = queueDrainTimers.get(convId);
+  if (prev) clearTimeout(prev);
+  const timer = setTimeout(() => {
+    queueDrainTimers.delete(convId);
+    drainConversationQueue(convId).catch(() => {});
+  }, delayMs);
+  queueDrainTimers.set(convId, timer);
   if (typeof timer.unref === "function") timer.unref();
 }
 
@@ -513,7 +509,7 @@ const providerUsage = (codexManager.isConfigured() || claudeManager.isConfigured
             try { return await codexManager.readRateLimits(); }
             catch (e) { warnOnError("codex:readRateLimits", e); }
           }
-          return await codexRead({ exe: nativeHistoryConfig.codexExecutable || resolveCodexExecutable() });
+          return await codexRead({ exe: resolvedCodexExe || resolveCodexExecutable() });
         },
         "claude-code": async () => {
           const mem = claudeManager.getUsageSnapshot();
@@ -664,7 +660,7 @@ lsReloadHooks.push(() => {
   providerModels?.invalidate?.();
 });
 
-async function postLsRpc(servicePath, body = {}, { signal = null, timeoutMs = 12000 } = {}) {
+async function postLsRpc(servicePath, body = {}, { signal = null, timeoutMs = 12000, retryConnection = true } = {}) {
   let curLs = getLiveLsEnv();
   if (!curLs.lsAddress || !curLs.csrfToken) {
     const discovered = await rediscoverLiveLsEnv({ reason: "rpc_missing", force: true });
@@ -703,7 +699,7 @@ async function postLsRpc(servicePath, body = {}, { signal = null, timeoutMs = 12
     }
     return out;
   } catch (err) {
-    if (!signal?.aborted && isLsConnectionError(err)) {
+    if (retryConnection && !signal?.aborted && isLsConnectionError(err)) {
       const prevAddr = curLs.lsAddress;
       const prevTok = curLs.csrfToken;
       const wasReachable = lsReachable;
@@ -760,12 +756,13 @@ async function runAgentApi(args) {
     if (isLsConnectionError(err)) {
       const prevAddr = curLs.lsAddress;
       const prevTok = curLs.csrfToken;
+      const wasReachable = lsReachable;
       const refreshed = await rediscoverLiveLsEnv({ reason: "agentapi_retry", force: true });
       if (
         refreshed?.reachable
         && refreshed.lsAddress
         && refreshed.csrfToken
-        && (refreshed.lsAddress !== prevAddr || refreshed.csrfToken !== prevTok)
+        && (refreshed.lsAddress !== prevAddr || refreshed.csrfToken !== prevTok || !wasReachable)
       ) {
         ({ stdout, stderr } = await execWithEnv(refreshed));
       } else {
@@ -777,12 +774,15 @@ async function runAgentApi(args) {
   }
   const txt = String(stdout || "").trim();
   if (txt) {
+    let parsed = null;
     try {
-      const parsed = JSON.parse(txt);
-      if (parsed?.error) throw new Error(String(parsed.error));
+      parsed = JSON.parse(txt);
+    } catch {
+      parsed = null;
+    }
+    if (parsed !== null) {
+      if (parsed?.error) throw new Error(typeof parsed.error === "string" ? parsed.error : JSON.stringify(parsed.error));
       return parsed;
-    } catch (e) {
-      if (e?.message && txt.includes('"error"')) throw e;
     }
   }
   return (stderr && String(stderr).trim()) ? { ok: true, stderr: String(stderr).trim() } : { ok: true };
@@ -807,6 +807,7 @@ async function createConversationWithFallback(payload) {
       return await callConversationService("CreateConversation", { ...payload, model: modelCandidate });
     } catch (err) {
       lastErr = err;
+      if (isLsConnectionError(err)) throw err;
     }
   }
   throw lastErr;
@@ -890,6 +891,7 @@ const usageWorkerWaiters = new Map();
 let usageRefreshPromise = null;
 let cachedClaudeMeta = { ts: 0, plan: "", tier: "" };
 let lastAntigravityPlan = "";
+let lastCodexPlan = "";
 async function getClaudePlanCached({ force = false } = {}) {
   const now = Date.now();
   if (!force && now - cachedClaudeMeta.ts < 60_000) return cachedClaudeMeta;
@@ -922,7 +924,7 @@ async function buildEnrichedProviderUsage({ force = false } = {}) {
       }
       const hasApiKey = Boolean(process.env.ANTHROPIC_API_KEY && String(process.env.ANTHROPIC_API_KEY).trim());
       const authMode = hasApiKey ? "api_key" : "cli_session";
-      const authSuffix = hasApiKey ? " · API key auth" : " · Local CLI auth (use API key for SDK commercial terms)";
+      const authSuffix = hasApiKey ? " · API key auth" : " · Local CLI auth";
       p = {
         ...p,
         authMode,
@@ -931,8 +933,33 @@ async function buildEnrichedProviderUsage({ force = false } = {}) {
           ? (p.status === "stale" ? "Last captured SDK quota windows (tap Refresh to probe live)." : "Live Claude Agent SDK quota windows.")
           : (claudeManager.isConfigured() ? "Tap Refresh or send a Claude message to capture live 5h & 7d limits." : "Claude CLI unavailable on bridge.")) + authSuffix,
       };
+      if (p.credits?.available && (typeof p.credits.primaryBalance === "number" || typeof p.credits.usedCredits === "number")) {
+        recordCreditSnapshot({
+          provider: "claude",
+          balance: typeof p.credits.primaryBalance === "number" ? p.credits.primaryBalance : null,
+          unit: p.credits.primaryUnit || "USD",
+          extraUsed: typeof p.credits.usedCredits === "number" ? p.credits.usedCredits : null,
+          extraLimit: typeof p.credits.monthlyLimit === "number" ? p.credits.monthlyLimit : null,
+        });
+      }
     } else if (row.id === "codex") {
-      p = { ...p, plan: "ChatGPT / Codex", note: p.windows?.length ? "Live Codex app-server rate limits." : "" };
+      const observedCodexPlan = typeof p.plan === "string" ? p.plan.trim() : "";
+      if (observedCodexPlan && observedCodexPlan !== lastCodexPlan) {
+        lastCodexPlan = observedCodexPlan;
+        usageMemo.dirty = true;
+      }
+      p = {
+        ...p,
+        plan: observedCodexPlan || lastCodexPlan || "ChatGPT / Codex",
+        note: p.windows?.length ? "Live Codex app-server rate limits." : "",
+      };
+      if (p.credits?.available && typeof p.credits.primaryBalance === "number") {
+        recordCreditSnapshot({
+          provider: "codex",
+          balance: p.credits.primaryBalance,
+          unit: p.credits.primaryUnit || "credits",
+        });
+      }
     } else if (row.id === "gemini") {
       const observedPlan = typeof p.plan === "string" ? p.plan.trim() : "";
       if (observedPlan && observedPlan !== lastAntigravityPlan) {
@@ -944,10 +971,19 @@ async function buildEnrichedProviderUsage({ force = false } = {}) {
         plan: observedPlan || lastAntigravityPlan || "Antigravity",
         note: p.note || (p.windows?.length ? "Live Antigravity model pools." : "Antigravity LS offline; 5h & 7d token load is tracked below."),
       };
+      if (p.credits?.available) {
+        recordCreditSnapshot({
+          provider: "gemini",
+          balance: typeof p.credits.primaryBalance === "number" ? p.credits.primaryBalance : null,
+          unit: p.credits.primaryUnit || "credits",
+          promptCredits: typeof p.credits.promptCredits === "number" ? p.credits.promptCredits : null,
+          flowCredits: typeof p.credits.flowCredits === "number" ? p.credits.flowCredits : null,
+        });
+      }
     }
     providers.push(p);
   }
-  return { version: 1, providers };
+  return { version: 1, providers, ledger: computeCreditBurnAnalytics() };
 }
 
 function ensureUsageWorker() {
@@ -973,26 +1009,32 @@ function ensureUsageWorker() {
 }
 
 function getNonBlockingDesktopConversations() {
-  const peeked = typeof readChatFeed.peek === "function" ? readChatFeed.peek("desktop:active:25") : null;
+  if (desktopConvCache.size > 0) return Array.from(desktopConvCache.values());
+  const peeked = typeof readChatFeed.peek === "function" ? readChatFeed.peek("desktop:active:100") : null;
   if (peeked?.available && Array.isArray(peeked.data?.conversations)) return peeked.data.conversations;
-  return Array.from(desktopConvCache.values());
+  return [];
 }
 
 async function refreshUsageMemoAsync() {
   if (usageRefreshPromise) return usageRefreshPromise;
   usageRefreshPromise = (async () => {
-    const convs = getNonBlockingDesktopConversations();
+    const startGen = usageDirtyGen;
     const claudeMeta = await getClaudePlanCached();
     if (!lastAntigravityPlan) {
       await buildEnrichedProviderUsage().catch(() => null);
     }
+    const convs = getNonBlockingDesktopConversations();
     const now = Date.now();
     const cliEvents = acpManager.getCliUsageEvents();
-    const codexRunning = Array.from(codexManager.liveByRawId.values()).filter((s) => s.running).length;
-    const claudeRunning = Array.from(claudeManager.liveByRawId.values()).filter((s) => s.running).length;
-    const geminiRunning = convs.filter((c) => c.state?.runState === "RUN_STATE_RUNNING").length
-      + acpManager.getStatusSummary().acpActiveCount;
-    const sig = `${cliEvents.length}:${geminiRunning}:${codexRunning}:${claudeRunning}:${claudeMeta.plan}:${lastAntigravityPlan}`;
+    const codexRunning = Array.from(codexManager.liveByRawId.values()).filter((s) => s.running && (s.pendingPermissions?.size || 0) === 0).length;
+    const claudeRunning = Array.from(claudeManager.liveByRawId.values()).filter((s) => s.running && (s.pendingPermissions?.size || 0) === 0).length;
+    const geminiRunning = convs.filter((c) => {
+      if (c?.annotations?.archived) return false;
+      const ds = c?.telemetry?.derivedState || "";
+      if (["waiting_input", "waiting_question", "waiting_permission", "stopped", "stopping", "completed", "idle"].includes(ds)) return false;
+      return c?.telemetry?.isWorking === true || c?.state?.runState === "RUN_STATE_RUNNING";
+    }).length + acpManager.getStatusSummary().acpActiveCount;
+    const sig = `${cliEvents.length}:${geminiRunning}:${codexRunning}:${claudeRunning}:${claudeMeta.plan}:${lastAntigravityPlan}:${lastCodexPlan}`;
     if (usageMemo.data && usageMemo.sig === sig && !usageMemo.dirty && now - usageMemo.ts < 30_000) {
       return usageMemo.data;
     }
@@ -1012,6 +1054,7 @@ async function refreshUsageMemoAsync() {
         codexRunning,
         claudeRunning,
         geminiPlan: lastAntigravityPlan,
+        codexPlan: lastCodexPlan,
         claudePlan: claudeMeta.plan,
         now,
       });
@@ -1022,7 +1065,7 @@ async function refreshUsageMemoAsync() {
       sig,
       data: res.data,
       encoded: { rawBuf: toBuf(res.rawBuf), gzBuf: toBuf(res.gzBuf) },
-      dirty: false,
+      dirty: usageDirtyGen !== startGen,
     };
     return res.data;
   })().finally(() => { usageRefreshPromise = null; });
@@ -1051,8 +1094,9 @@ function searchConversationsFullText(conversations, query) {
     if (title.toLowerCase().includes(q)) { matchSource = "title"; snippet = title; }
     else if (proj.toLowerCase().includes(q)) { matchSource = "project"; snippet = proj; }
     else {
-      const logPath = path.join(BRAIN_ROOT, c.id, ".system_generated", "logs", "transcript.jsonl");
-      if (fs.existsSync(logPath)) {
+      const safeId = safeConvDirName(c.id);
+      const logPath = safeId ? path.join(BRAIN_ROOT, safeId, ".system_generated", "logs", "transcript.jsonl") : "";
+      if (logPath && fs.existsSync(logPath)) {
         try {
           for (const line of fs.readFileSync(logPath, "utf8").split(/\r?\n/)) {
             if (!line) continue;
@@ -1141,12 +1185,39 @@ function readJsonBody(req, maxBytes = MAX_JSON_BODY_BYTES) {
   });
 }
 
+function tokenMatches(candidate) {
+  const raw = String(candidate || "").trim();
+  if (!raw || !config.token) return false;
+  const a = Buffer.from(raw, "utf8");
+  const b = Buffer.from(config.token, "utf8");
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
 function isAuthorized(req) {
   const auth = req.headers["authorization"] || "";
   if (!auth.startsWith("Bearer ")) return false;
-  const a = Buffer.from(auth.slice(7).trim(), "utf8");
-  const b = Buffer.from(config.token, "utf8");
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
+  return tokenMatches(auth.slice(7));
+}
+
+function getPreviewCookieToken(req) {
+  const rawCookie = String(req.headers["cookie"] || "");
+  for (const part of rawCookie.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx <= 0) continue;
+    if (part.slice(0, idx).trim() === "cybr_preview_token") {
+      try { return decodeURIComponent(part.slice(idx + 1).trim()); } catch { return part.slice(idx + 1).trim(); }
+    }
+  }
+  return "";
+}
+
+function isPreviewRequestAuthorized(req, url) {
+  if (isAuthorized(req)) return { ok: true, fromQuery: false };
+  const qTok = url.searchParams.get("token") || "";
+  if (qTok && tokenMatches(qTok)) return { ok: true, fromQuery: true };
+  const cTok = getPreviewCookieToken(req);
+  if (cTok && tokenMatches(cTok)) return { ok: true, fromQuery: false };
+  return { ok: false, fromQuery: false };
 }
 
 const workspaceTools = createWorkspaceFileTools({
@@ -1161,55 +1232,103 @@ const workspaceTools = createWorkspaceFileTools({
   sendJson,
 });
 
+const terminalRunner = createTerminalRunner({
+  sseHub,
+  resolveCwd: (rawCwd) => {
+    const resolved = workspaceTools.resolveWorkspaceCwd({ cwd: rawCwd || "" });
+    if (rawCwd && !workspaceTools.isPathAllowedForConv("_workspace", resolved, [], [])) {
+      throw Object.assign(new Error("Workspace path not allowed for terminal"), { statusCode: 403 });
+    }
+    return resolved;
+  },
+});
+
+const promptMacros = createPromptMacrosStore(path.join(configDir, "prompt-macros.json"));
+
 function computeTranscriptEtag(id, payload, extraKey = "") {
+  if (id.startsWith("provider:native:codex:") && (payload.isWorking || payload.activeSteps?.length)) {
+    extraKey += JSON.stringify([payload.activeSteps, payload.items?.filter(t => t.isLive)]);
+  }
   const conv = payload.conversation || {};
   const runState = conv?.state?.runState || payload.derivedState || "";
   const updateTime = conv?.state?.updateTime || "";
   const items = Array.isArray(payload.items) ? payload.items : [];
   const last = items.length ? items[items.length - 1] : null;
   const lastSteps = last?.activity?.steps || [];
-  const lastStep = lastSteps.length ? lastSteps[lastSteps.length - 1] : null;
+  const lastThoughts = last?.activity?.thoughts || [];
+  const lastThoughtTail = lastThoughts.length ? lastThoughts[lastThoughts.length - 1] : "";
+  const stepsSig = lastSteps
+    .map((s) => `${s.status || ""}:${s.output?.length || 0}:${s.logMtimeMs || 0}:${s.lastOutputLine?.length || 0}`)
+    .join(",");
+  const permSig = (payload.pendingPermissions || [])
+    .map((p) => `${p.requestId || ""}:${p.kind || ""}`)
+    .join(",");
+  const activeStepSig = (payload.activeSteps || [])
+    .map((s) => `${s.title || ""}:${s.status || ""}`)
+    .join(",");
+  const bgSig = (payload.backgroundTasks || [])
+    .map((b) => `${b.taskId || ""}:${b.status || ""}:${b.logMtimeMs || 0}:${b.output?.length || 0}`)
+    .join(",");
   const subSig = (payload.subagents || [])
-    .map((s) => `${s.id}:${s.derivedState}:${s.stepCount}:${s.updateTime || ""}`)
+    .map((s) => `${s.id}:${s.derivedState}:${s.stepCount}:${s.focus || ""}:${s.updateTime || ""}`)
     .join(",");
   const qVer = messageQueue.getVersion(id);
-  const annModel = conv?.annotations?.model || payload?.context?.activeModel || "";
-  const tailKey = `${items.length}:${last?.kind || ""}:${last?.isLive ? 1 : 0}:${last?.text?.length || 0}:${lastSteps.length}:${lastStep?.status || ""}:${lastStep?.output?.length || 0}`;
-  const raw = `${id}|${runState}|${updateTime}|${payload.totalSteps || 0}|${payload.derivedState || ""}|${payload.latestFocus || ""}|${tailKey}|${payload.media?.length || 0}|${payload.artifacts?.length || 0}|${subSig}|q:${qVer}|m:${annModel}|${extraKey}`;
+  const ann = conv?.annotations || {};
+  const annSig = `${ann.title || ""}|${ann.pinned ? 1 : 0}|${ann.starred ? 1 : 0}|${ann.archived ? 1 : 0}|${ann.model || payload?.context?.activeModel || ""}|${ann.effort || ""}|${ann.approvalMode || ""}`;
+  const tailKey = `${items.length}:${last?.kind || ""}:${last?.isLive ? 1 : 0}:${last?.wasStopped ? 1 : 0}:${last?.text?.length || 0}:${lastThoughts.length}:${lastThoughtTail.length}:${stepsSig}`;
+  const raw = `${id}|${runState}|${updateTime}|${payload.totalSteps || 0}|${payload.derivedState || ""}|${payload.isWorking ? 1 : 0}|${payload.stoppedMidTurn ? 1 : 0}|${payload.statusLabel || ""}|${payload.statusDetail || ""}|${payload.latestFocus || ""}|${tailKey}|p:${permSig}|as:${activeStepSig}|bg:${bgSig}|fc:${payload.filesChanged?.length || 0}|m:${payload.media?.length || 0}|a:${payload.artifacts?.length || 0}|s:${subSig}|q:${qVer}|ann:${annSig}|${extraKey}`;
   return `"tr-${crypto.createHash("sha1").update(raw).digest("base64url")}"`;
 }
 
 function compactTranscriptTurns(payload) {
   if (!payload || typeof payload !== "object") return payload;
   const items = Array.isArray(payload.items) ? payload.items : [];
-  const tailKeepStart = Math.max(0, items.length - 2);
-  const clipStr = (v, n) => (v ? String(v).slice(0, n) : "");
+  const tailKeepStart = Math.max(0, items.length - 4);
+  const clipStr = (v, n) => {
+    if (!v) return "";
+    const s = String(v);
+    return s.length > n ? s.slice(0, n) + "\n…(truncated)" : s;
+  };
   const compactItems = items.map((it, idx) => {
     const inTail = idx >= tailKeepStart;
     const fc = Array.isArray(it.filesChanged)
-      ? it.filesChanged.slice(0, inTail ? 24 : 10).map((f) => ({ ...f, diff: clipStr(f.diff, inTail ? 2000 : 120) }))
+      ? it.filesChanged.slice(0, inTail ? 32 : 16).map((f) => ({ ...f, diff: clipStr(f.diff, inTail ? 12000 : 4000) }))
       : it.filesChanged;
     const act = it.activity
       ? {
           ...it.activity,
           thoughts: Array.isArray(it.activity.thoughts)
-            ? it.activity.thoughts.slice(-12).map((t) => (inTail ? clipStr(t, 1600) : clipStr(t, 160)))
+            ? it.activity.thoughts.slice(-24).map((t) => clipStr(t, inTail ? 16000 : 8000))
+            : [],
+          events: Array.isArray(it.activity.events)
+            ? it.activity.events.map((ev) => (ev?.type === "thought" && ev.text
+                ? { ...ev, text: clipStr(ev.text, inTail ? 16000 : 8000) }
+                : ev))
             : [],
           steps: Array.isArray(it.activity.steps)
             ? it.activity.steps.map((s) => {
                 const liveStep = inTail && (s.status === "RUNNING" || s.status === "DAEMON" || s.status === "WAITING");
+                const argsLimit = liveStep ? 8192 : (inTail ? 6144 : 4096);
+                const outLimit = liveStep ? 12288 : (inTail ? 8192 : 4096);
+                const diffLimit = liveStep ? 16384 : (inTail ? 10000 : 4096);
+                const rawArgs = s.args ? String(s.args) : "";
+                const rawOut = s.output ? String(s.output) : "";
+                const rawDiff = s.diffSnippet ? String(s.diffSnippet) : "";
+                const { _fullArgs, _fullOutput, _startedMs, ...cleanStep } = s;
                 return {
-                  ...s,
-                  args: clipStr(s.args, liveStep ? 2400 : (inTail ? 900 : 120)),
-                  output: clipStr(s.output, liveStep ? 3200 : (inTail ? 1200 : 120)),
-                  diffSnippet: clipStr(s.diffSnippet, liveStep ? 2400 : (inTail ? 1200 : 140)),
+                  ...cleanStep,
+                  args: clipStr(rawArgs, argsLimit),
+                  output: clipStr(rawOut, outLimit),
+                  diffSnippet: clipStr(rawDiff, diffLimit),
+                  argsTruncated: Boolean(s.argsTruncated || rawArgs.length > argsLimit),
+                  outputTruncated: Boolean(s.outputTruncated || rawOut.length > outLimit || rawDiff.length > diffLimit),
                 };
               })
             : [],
         }
       : it.activity;
-    const clippedText = typeof it.text === "string" && it.text.length > (inTail ? 48000 : 14000)
-      ? it.text.slice(0, inTail ? 48000 : 14000) + "\n…(truncated)"
+    const clippedText = typeof it.text === "string" && it.text.length > (inTail ? 65536 : 24000)
+      ? it.text.slice(0, inTail ? 65536 : 24000) + "\n…(truncated)"
       : it.text;
     return { ...it, text: clippedText, filesChanged: fc, activity: act };
   });
@@ -1223,7 +1342,7 @@ function compactTranscriptTurns(payload) {
       const k = b?.taskId || mergedBg.length;
       if (!seenBg.has(k)) {
         seenBg.add(k);
-        mergedBg.push({ ...b, output: b?.output ? String(b.output).slice(0, 400) : "" });
+        mergedBg.push({ ...b, output: b?.output ? String(b.output).slice(0, 4096) : "" });
       }
       if (mergedBg.length >= 30) break;
     }
@@ -1232,7 +1351,7 @@ function compactTranscriptTurns(payload) {
   const filesChanged = Array.isArray(payload.filesChanged)
     ? payload.filesChanged.slice(0, 48).map((f, idx) => ({
         ...f,
-        diff: idx < 20 ? clipStr(f.diff, 1600) : "",
+        diff: idx < 24 ? clipStr(f.diff, 8192) : "",
       }))
     : payload.filesChanged;
   const media = Array.isArray(payload.media) && payload.media.length > 48
@@ -1276,6 +1395,7 @@ const providerRegistry = createProviderRegistry({
   workspaceTools,
   desktopConvCache,
   desktopFeedPreviews,
+  pendingDesktopSends,
   localGeminiHistory,
   idleGemHttpCache,
   quickCache,
@@ -1292,6 +1412,7 @@ const providerRegistry = createProviderRegistry({
   resolveGeminiPermission,
   parseTranscriptQuick,
   parseTranscriptFull,
+  readFullStepDetail,
   normalizeDesktopConversation,
   createNormalizedGeminiConversation,
   invalidateIdleGemCache,
@@ -1351,7 +1472,7 @@ async function handleListConversations(req, res, url) {
   const nativeRows = [];
   for (const result of [desktop, ...providers]) {
     if (result.delayed) errors.push(`${result.label} is still syncing`);
-    else if (!result.available && result.label === "Antigravity") errors.push("Antigravity history unavailable");
+    else if (!result.available) errors.push(result.label + " history unavailable");
   }
   for (const result of providers) {
     if (!result.available) continue;
@@ -1360,7 +1481,7 @@ async function handleListConversations(req, res, url) {
     Object.assign(nextCursors, result.data.nextCursors);
   }
   const data = desktop.available ? desktop.data : {};
-  const localDesktopRows = !desktop.available && !includeArchived ? localGeminiHistory.list().slice(0, pageSize) : [];
+  const localDesktopRows = (!desktop.available || desktop.delayed) && !includeArchived ? localGeminiHistory.list().slice(0, pageSize) : [];
   if (localDesktopRows.length) errors.push("Gemini: showing locally stored history while live sync is unavailable");
 
   const convs = Array.isArray(data.conversations) ? data.conversations : [];
@@ -1374,7 +1495,25 @@ async function handleListConversations(req, res, url) {
     extraConvIds: feedCoordinator.recentlyTouchedIds,
   };
   const enriched = enrichDesktopConversations(convs, enrichOpts).map((c) => {
-    const norm = normalizeDesktopConversation(c);
+    let norm = normalizeDesktopConversation(c);
+    const pending = norm.id ? pendingDesktopSends.get(norm.id) : null;
+    if (pending) {
+      if (Date.now() - pending.sentAtMs > 45_000) {
+        pendingDesktopSends.delete(norm.id);
+      } else {
+        norm = normalizeDesktopConversation(norm, {
+          runState: "RUN_STATE_RUNNING",
+          updateTime: new Date(pending.sentAtMs).toISOString(),
+          telemetry: {
+            derivedState: "running",
+            statusLabel: "Working",
+            currentFocus: "Sending to Antigravity…",
+            isWorking: true,
+            activeSinceMs: pending.sentAtMs,
+          },
+        });
+      }
+    }
     if (norm.id) lruSet(desktopConvCache, norm.id, norm, 250);
     return norm;
   });
@@ -1385,9 +1524,22 @@ async function handleListConversations(req, res, url) {
   const localCandidates = localDesktopRows.filter((c) => !existingDesktopIds.has(c.id));
   scheduleDesktopFeedPreviews(localCandidates);
   const localWithPreview = enrichDesktopConversations(localCandidates, enrichOpts)
-    .map((c) => normalizeDesktopConversation(c, { providerLabel: c.providerLabel || "Gemini (local history)" }));
+    .map((c) => {
+      const norm = normalizeDesktopConversation(c, { providerLabel: c.providerLabel || "Gemini (local history)" });
+      if (norm.id) lruSet(desktopConvCache, norm.id, norm, 250);
+      return norm;
+    });
+  const liveRun = [...acpItems, ...enriched, ...localWithPreview, ...nativeRows]
+    .filter((c) => !c?.annotations?.archived && (c?.telemetry?.derivedState === "running" || c?.telemetry?.isWorking === true)).length;
+  if (!usageMemo.data || liveRun !== usageMemo.data.runningCount) {
+    usageDirtyGen++;
+    usageMemo.dirty = true;
+  }
 
-  const allConvs = [...acpItems, ...enriched, ...localWithPreview, ...nativeRows].map((c) => {
+  const allConvs = linkOrchestratedConversations(
+    [...acpItems, ...enriched, ...localWithPreview, ...nativeRows],
+    providerAnnotations,
+  ).map((c) => {
     const qCount = messageQueue.getQueue(c.id).items.length;
     return qCount > 0 ? { ...c, queuedCount: qCount } : c;
   });
@@ -1431,6 +1583,8 @@ async function handleCreateConversation(req, res) {
   const resolvedModel = String(body.model || provDefaults.model || "").trim();
   const resolvedEffort = String(body.effort || body.reasoningEffort || provDefaults.effort || "").trim();
   const resolvedApproval = normalizeApprovalMode(body.approvalMode, "") || provDefaults.approvalMode || "ask";
+  const parentConversationId = String(body.parentConversationId || "").trim();
+  const spawnedBy = String(body.spawnedBy || (parentConversationId ? "orchestrator" : "")).trim();
 
   if (targetProvider === "codex" || targetProvider === "claude") {
     ensureConfiguredManager(targetProvider);
@@ -1447,8 +1601,15 @@ async function handleCreateConversation(req, res) {
       images: isCodex ? split.codexImages : split.claudeImages,
     };
     const created = await mgr.createSession(opts);
+    const createdId = created?.conversationId || created?.conversation?.id || "";
+    if (createdId && parentConversationId) {
+      providerAnnotations.update(createdId, { parentConversationId, spawnedBy });
+      if (created?.conversation) {
+        created.conversation.metadata = { ...(created.conversation.metadata || {}), parentConversationId, spawnedBy };
+      }
+    }
     readChatFeed.invalidate();
-    sseHub.emit("conversations_dirty", { convId: created?.conversationId || created?.conversation?.id || "" });
+    sseHub.emit("conversations_dirty", { convId: createdId });
     return sendJson(res, 200, created);
   }
 
@@ -1461,6 +1622,8 @@ async function handleCreateConversation(req, res) {
       model: resolvedModel || "orchestrator",
       effort: resolvedEffort,
       approvalMode: resolvedApproval,
+      parentConversationId,
+      spawnedBy,
     });
     readChatFeed.invalidate();
     sseHub.emit("conversations_dirty", { convId: acpRes?.conversationId || acpRes?.conversation?.id || "" });
@@ -1475,12 +1638,16 @@ async function handleCreateConversation(req, res) {
   }
   if (Array.isArray(body.tags) && body.tags.length) payload.tags = body.tags;
   const { data, newConvId, normConv } = await createNormalizedGeminiConversation(payload, promptText);
-  if (newConvId && (resolvedEffort || resolvedApproval)) {
+  if (newConvId && (resolvedEffort || resolvedApproval || parentConversationId)) {
     providerAnnotations.update(newConvId, {
       ...(resolvedModel ? { model: resolvedModel } : {}),
       ...(resolvedEffort ? { effort: resolvedEffort } : {}),
       ...(resolvedApproval ? { approvalMode: resolvedApproval } : {}),
+      ...(parentConversationId ? { parentConversationId, spawnedBy } : {}),
     });
+    if (parentConversationId && normConv) {
+      normConv.metadata = { ...(normConv.metadata || {}), parentConversationId, spawnedBy };
+    }
   }
   return sendJson(res, 200, { ...data, ...(newConvId ? { conversationId: newConvId, conversation: normConv } : {}) });
 }
@@ -1537,6 +1704,13 @@ async function handleHandoff(req, res, id) {
     const resolvedAppr = normalizeApprovalMode(body.approvalMode, "") || providerSettings.resolveApprovalMode(targetProvider) || "ask";
     const opts = { cwd, model: targetModel, reasoningEffort: resolvedEff, approvalMode: resolvedAppr, prompt: handoffText, title: newTitle };
     const created = await mgr.createSession(opts);
+    if (created?.conversationId) {
+      providerAnnotations.update(created.conversationId, { parentConversationId: id, spawnedBy: "handoff" });
+      if (created?.conversation) {
+        created.conversation.metadata = { ...(created.conversation.metadata || {}), parentConversationId: id, spawnedBy: "handoff" };
+      }
+    }
+    readChatFeed.invalidate(targetProvider === "codex" ? "codex:" : "claude:");
     sseHub.emit("conversations_dirty", { convId: created.conversationId });
     return sendJson(res, 200, { ok: true, targetProvider, ...created });
   }
@@ -1547,6 +1721,7 @@ async function handleHandoff(req, res, id) {
     const resolvedAppr = normalizeApprovalMode(body.approvalMode, "") || providerSettings.resolveApprovalMode("gemini") || "ask";
     const created = await acpManager.createSession({
       cwd, model: acpModel, effort: resolvedEff, approvalMode: resolvedAppr, prompt: handoffText, title: newTitle,
+      parentConversationId: id, spawnedBy: "handoff",
     });
     sseHub.emit("conversations_dirty", { convId: created.conversationId });
     return sendJson(res, 200, { ok: true, targetProvider: "acp", ...created });
@@ -1556,6 +1731,10 @@ async function handleHandoff(req, res, id) {
   const proj = sourceProjectId || (cwd ? path.basename(cwd) : "");
   if (proj && proj !== "outside-of-project") createPayload.projectId = proj;
   const { data, newConvId, normConv } = await createNormalizedGeminiConversation(createPayload, handoffText);
+  if (newConvId) {
+    providerAnnotations.update(newConvId, { parentConversationId: id, spawnedBy: "handoff" });
+    if (normConv) normConv.metadata = { ...(normConv.metadata || {}), parentConversationId: id, spawnedBy: "handoff" };
+  }
   return sendJson(res, 200, {
     ...data, ok: true, targetProvider: "gemini", conversationId: newConvId,
     ...(newConvId ? { conversation: normConv } : {}),
@@ -1657,12 +1836,13 @@ async function handleUsageAndModelRoute(req, res, url, pathname) {
       sendEncodedJson(res, 200, usageMemo.encoded, req);
       return true;
     }
-    if (usageMemo.encoded) {
+    if (usageMemo.encoded && !usageMemo.dirty) {
       scheduleUsageRefresh();
       sendEncodedJson(res, 200, usageMemo.encoded, req);
       return true;
     }
     await refreshUsageMemoAsync();
+    if (usageMemo.dirty) await refreshUsageMemoAsync();
     sendEncodedJson(res, 200, usageMemo.encoded, req);
     return true;
   }
@@ -1698,8 +1878,12 @@ async function handleWorkspaceAndArtifactRoute(req, res, url, pathname) {
   }
 
   const fileMatch = pathname.match(/^\/api\/conversations\/([^/]+)\/file$/);
-  if ((req.method === "GET" || req.method === "HEAD" || req.method === "DELETE") && fileMatch) {
-    await workspaceTools.serveConversationFile(req, res, url, decodeURIComponent(fileMatch[1]));
+  if ((req.method === "GET" || req.method === "HEAD" || req.method === "DELETE" || req.method === "PUT") && fileMatch) {
+    const id = decodeURIComponent(fileMatch[1]);
+    await workspaceTools.serveConversationFile(req, res, url, id);
+    if (req.method === "PUT" && res.statusCode === 200) {
+      sseHub.emit("transcript_dirty", { convId: id });
+    }
     return true;
   }
 
@@ -1725,7 +1909,9 @@ async function handleWorkspaceAndArtifactRoute(req, res, url, pathname) {
     try {
       const result = await executeGitAction({
         roots, workspace: body.workspace || "", action: body.action || "", filePath: body.filePath || "",
-        message: body.message || "", stageAll: Boolean(body.stageAll), branch: body.branch || "", confirm: body.confirm === true,
+        message: body.message || "", stageAll: Boolean(body.stageAll), branch: body.branch || "",
+        hunkIndex: Number.isInteger(Number(body.hunkIndex)) ? Number(body.hunkIndex) : -1,
+        confirm: body.confirm === true,
       });
       const repos = await inspectGitRepos(roots);
       sseHub.emit("transcript_dirty", { convId: id });
@@ -1755,9 +1941,12 @@ async function handleWorkspaceAndArtifactRoute(req, res, url, pathname) {
   const artifactMatch = pathname.match(/^\/api\/conversations\/([^/]+)\/artifacts\/([^/]+)$/);
   if (req.method === "GET" && artifactMatch) {
     const id = decodeURIComponent(artifactMatch[1]);
+    const safeId = safeConvDirName(id);
     const rawRel = decodeURIComponent(artifactMatch[2]).replace(/\\/g, "/");
-    if (!rawRel || rawRel.includes("..")) { sendJson(res, 400, { error: "Invalid artifact filename" }); return true; }
-    const convRoot = path.resolve(path.join(BRAIN_ROOT, id));
+    if (!safeId || !rawRel || rawRel.includes("..")) { sendJson(res, 400, { error: "Invalid artifact filename" }); return true; }
+    const brainBase = path.resolve(BRAIN_ROOT);
+    const convRoot = path.resolve(path.join(brainBase, safeId));
+    if (!convRoot.startsWith(brainBase + path.sep)) { sendJson(res, 400, { error: "Invalid conversation id" }); return true; }
     const fullPath = path.resolve(path.join(convRoot, rawRel));
     if (!fullPath.startsWith(convRoot + path.sep) || !fs.existsSync(fullPath)) { sendJson(res, 404, { error: "Artifact not found" }); return true; }
     const st = fs.statSync(fullPath);
@@ -1790,20 +1979,29 @@ async function handleQueueRoute(req, res, pathname) {
       const body = await readJsonBody(req);
       try {
         if (body.action === "send_now" || body.action === "steer") {
-          const removed = messageQueue.removeItem(id, qid);
-          if (!removed.removed) { sendJson(res, 404, { error: "Queued message not found" }); return true; }
-          const item = removed.removed;
-          const textToSend = typeof body.text === "string" && body.text.trim() ? body.text : item.text;
+          if (messageQueue.isDispatching(id)) {
+            sendJson(res, 409, { error: "Already sending a queued message for this chat" });
+            return true;
+          }
+          messageQueue.markDispatching(id, true);
           try {
-            const dispatched = await dispatchMessageToConversation(id, {
-              prompt: textToSend, attachments: item.attachments, model: item.model,
-              effort: item.effort, approvalMode: item.approvalMode, mode: body.action === "steer" ? "steer" : (item.mode || "send"),
-            });
-            feedCoordinator.notifyListChanged(id, { extraEvents: ["transcript_dirty"] });
-            sendJson(res, 200, { ok: true, dispatched, queue: removed.queue });
-          } catch (err) {
-            messageQueue.requeueFront(id, item);
-            sendJson(res, err?.statusCode || 500, { error: err?.message || "Dispatch failed", queue: messageQueue.getQueue(id) });
+            const removed = messageQueue.removeItem(id, qid);
+            if (!removed.removed) { sendJson(res, 404, { error: "Queued message not found" }); return true; }
+            const item = removed.removed;
+            const textToSend = typeof body.text === "string" && body.text.trim() ? body.text : item.text;
+            try {
+              const dispatched = await dispatchMessageToConversation(id, {
+                prompt: textToSend, attachments: item.attachments, model: item.model,
+                effort: item.effort, approvalMode: item.approvalMode, mode: body.action === "steer" ? "steer" : (item.mode || "send"),
+              });
+              feedCoordinator.notifyListChanged(id, { extraEvents: ["transcript_dirty"] });
+              sendJson(res, 200, { ok: true, dispatched, queue: removed.queue });
+            } catch (err) {
+              messageQueue.requeueFront(id, item);
+              sendJson(res, err?.statusCode || 500, { error: err?.message || "Dispatch failed", queue: messageQueue.getQueue(id) });
+            }
+          } finally {
+            messageQueue.markDispatching(id, false);
           }
           return true;
         }
@@ -1877,10 +2075,26 @@ async function handleConversationActionRoute(req, res, url, pathname) {
     return true;
   }
 
+  const stepFullMatch = pathname.match(/^\/api\/conversations\/([^/]+)\/steps\/([^/]+)\/full$/);
+  if (req.method === "GET" && stepFullMatch) {
+    const id = decodeURIComponent(stepFullMatch[1]);
+    const stepId = decodeURIComponent(stepFullMatch[2]);
+    try {
+      const detail = await providerRegistry.forConversation(id).getFullStepDetail(id, stepId);
+      if (!detail) { sendJson(res, 404, { error: "Step detail not found" }); return true; }
+      sendJson(res, 200, detail, req);
+    } catch (err) {
+      sendJson(res, err?.statusCode || 500, { error: err?.message || "Failed to load full step detail" });
+    }
+    return true;
+  }
+
   const commandsListMatch = pathname.match(/^\/api\/conversations\/([^/]+)\/commands$/);
   if (req.method === "GET" && commandsListMatch) {
     const id = decodeURIComponent(commandsListMatch[1]);
-    sendJson(res, 200, await providerRegistry.forConversation(id).getCommands(id));
+    const rawRev = String(url.searchParams.get("includeRevertPoints") || "").toLowerCase();
+    const includeRevertPoints = rawRev !== "0" && rawRev !== "false";
+    sendJson(res, 200, await providerRegistry.forConversation(id).getCommands(id, { includeRevertPoints }), req);
     return true;
   }
 
@@ -1889,7 +2103,7 @@ async function handleConversationActionRoute(req, res, url, pathname) {
     const id = decodeURIComponent(subagentTranscriptMatch[1]);
     const subId = decodeURIComponent(subagentTranscriptMatch[2]);
     try {
-      sendJson(res, 200, await providerRegistry.forConversation(id).getSubagentTranscript(id, subId));
+      sendJson(res, 200, await providerRegistry.forConversation(id).getSubagentTranscript(id, subId), req);
     } catch (err) {
       sendJson(res, err?.statusCode || 404, { error: err?.message || "Subagent transcript unavailable" });
     }
@@ -1899,7 +2113,7 @@ async function handleConversationActionRoute(req, res, url, pathname) {
   const subagentsMatch = pathname.match(/^\/api\/conversations\/([^/]+)\/subagents$/);
   if (req.method === "GET" && subagentsMatch) {
     const id = decodeURIComponent(subagentsMatch[1]);
-    sendJson(res, 200, { subagents: await providerRegistry.forConversation(id).getSubagents(id) });
+    sendJson(res, 200, { subagents: await providerRegistry.forConversation(id).getSubagents(id) }, req);
     return true;
   }
 
@@ -1948,9 +2162,9 @@ async function handleConversationActionRoute(req, res, url, pathname) {
     try {
       const result = await dispatchMessageToConversation(id, await readJsonBody(req));
       quickCache.delete(id);
-      readChatFeed.invalidate();
-      sseHub.emit("transcript_dirty", { convId: id });
-      sseHub.emit("conversations_dirty", { convId: id });
+      invalidateIdleGemCache(id);
+      feedCoordinator.markRecentlyTouched?.(id);
+      feedCoordinator.notifyListChanged(id, { extraEvents: ["transcript_dirty"] });
       sendJson(res, 200, result);
     } catch (err) {
       sendJson(res, err?.statusCode || 500, { error: err?.message || "Send failed" });
@@ -2003,8 +2217,8 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === "GET" && (pathname === "/health" || (pathname === "/api/health" && isAuthorized(req)))) {
       const curLs = getLiveLsEnv();
-      const codexRunning = Array.from(codexManager.liveByRawId.values()).filter((s) => s.running).length;
-      const claudeRunning = Array.from(claudeManager.liveByRawId.values()).filter((s) => s.running).length;
+      const codexRunning = Array.from(codexManager.liveByRawId.values()).filter((s) => s.running && (s.pendingPermissions?.size || 0) === 0).length;
+      const claudeRunning = Array.from(claudeManager.liveByRawId.values()).filter((s) => s.running && (s.pendingPermissions?.size || 0) === 0).length;
       return sendJson(res, 200, {
         ok: true, bridge: "antigravity-native", authenticated: isAuthorized(req),
         lsConnected: Boolean(curLs.lsAddress && curLs.csrfToken),
@@ -2021,7 +2235,101 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
+    // Preview proxy allows header Bearer token, ?token= bootstrap, or HttpOnly preview cookie so WebView assets load cleanly
+    const previewProxyMatch = pathname.match(/^\/api\/preview\/proxy\/(\d{4,5})(\/.*)?$/);
+    if (previewProxyMatch) {
+      const authRes = isPreviewRequestAuthorized(req, url);
+      if (!authRes.ok) return sendJson(res, 401, { error: "Unauthorized" });
+      const excluded = new Set([Number(config.port)]);
+      const lsMatch = String(lsEnv?.lsAddress || "").match(/:(\d+)$/);
+      if (lsMatch) excluded.add(Number(lsMatch[1]));
+      const targetPort = parseValidDevPort(previewProxyMatch[1], excluded);
+      if (!targetPort) return sendJson(res, 400, { error: "Port is unavailable for preview" });
+      if (authRes.fromQuery) {
+        res.setHeader("Set-Cookie", `cybr_preview_token=${encodeURIComponent(config.token)}; Path=/api/preview/proxy/; HttpOnly; SameSite=Lax`);
+      }
+      const cleanParams = new URLSearchParams(url.searchParams);
+      cleanParams.delete("token");
+      const qs = cleanParams.toString();
+      const subPath = (previewProxyMatch[2] || "/") + (qs ? `?${qs}` : "");
+      proxyLocalDevRequest(req, res, targetPort, subPath, { proxyPrefix: `/api/preview/proxy/${targetPort}` });
+      return;
+    }
+
     if (pathname.startsWith("/api/") && !isAuthorized(req)) return sendJson(res, 401, { error: "Unauthorized" });
+
+    // Direct Remote Terminal endpoints
+    if (req.method === "GET" && pathname === "/api/terminal/sessions") {
+      return sendJson(res, 200, { sessions: terminalRunner.listSessions(), history: terminalRunner.getHistory() });
+    }
+    if (req.method === "GET" && pathname === "/api/terminal/history") {
+      return sendJson(res, 200, { history: terminalRunner.getHistory() });
+    }
+    if (req.method === "POST" && pathname === "/api/terminal/run") {
+      const body = await readJsonBody(req);
+      const sess = terminalRunner.run({
+        command: body.command || "",
+        cwd: body.cwd || "",
+        timeoutMs: body.timeoutMs,
+      });
+      return sendJson(res, 200, { ok: true, session: sess });
+    }
+    const termKillMatch = pathname.match(/^\/api\/terminal\/([^/]+)\/kill$/);
+    if (req.method === "POST" && termKillMatch) {
+      return sendJson(res, 200, terminalRunner.killSession(decodeURIComponent(termKillMatch[1])));
+    }
+    const termGetMatch = pathname.match(/^\/api\/terminal\/([^/]+)$/);
+    if (req.method === "GET" && termGetMatch) {
+      const sess = terminalRunner.getSession(decodeURIComponent(termGetMatch[1]));
+      if (!sess) return sendJson(res, 404, { error: "Terminal session not found" });
+      return sendJson(res, 200, { session: sess });
+    }
+
+    // Localhost Dev-Server Port Detection
+    if (req.method === "GET" && pathname === "/api/preview/ports") {
+      const excluded = [Number(config.port)];
+      const lsMatch = String(lsEnv?.lsAddress || "").match(/:(\d+)$/);
+      if (lsMatch) excluded.push(Number(lsMatch[1]));
+      const detected = await detectListeningDevPorts({ excludePorts: excluded });
+      const seen = new Set(detected.map((p) => p.port));
+      const exSet = new Set(excluded);
+      for (const s of terminalRunner.listSessions().slice(0, 6)) {
+        const full = terminalRunner.getSession(s.id);
+        for (const p of extractPortsFromText(full?.output || "", exSet)) {
+          if (!seen.has(p)) {
+            seen.add(p);
+            detected.unshift({
+              port: p,
+              label: `Terminal (${p})`,
+              localUrl: `http://127.0.0.1:${p}/`,
+              proxyPath: `/api/preview/proxy/${p}/`,
+              common: true,
+            });
+          }
+        }
+      }
+      return sendJson(res, 200, { ports: detected });
+    }
+
+    // Custom Prompt Macros CRUD
+    if (req.method === "GET" && pathname === "/api/macros") {
+      return sendJson(res, 200, { macros: promptMacros.list() });
+    }
+    if (req.method === "POST" && pathname === "/api/macros") {
+      const body = await readJsonBody(req);
+      const saved = promptMacros.upsert({
+        id: body.id || "",
+        trigger: body.trigger || "",
+        title: body.title || "",
+        body: body.body || "",
+      });
+      return sendJson(res, 200, { ok: true, macro: saved, macros: promptMacros.list() });
+    }
+    const macroDelMatch = pathname.match(/^\/api\/macros\/([^/]+)$/);
+    if (req.method === "DELETE" && macroDelMatch) {
+      const resDel = promptMacros.remove(decodeURIComponent(macroDelMatch[1]));
+      return sendJson(res, 200, { ...resDel, macros: promptMacros.list() });
+    }
 
     if (pathname === "/api/provider-history/page") {
       res.setHeader("Cache-Control", "no-store");
@@ -2124,7 +2432,17 @@ function gracefulShutdown(signal) {
   console.log(`[${new Date().toISOString()}] [bridge] Received ${signal}, shutting down...`);
   try { lsEnvWatcher?.close?.(); } catch {}
   try { daemonWatcher?.close?.(); } catch {}
+  for (const w of dirWatchers) { try { w?.close?.(); } catch {} }
   try { if (lsDiscoveryInterval) clearInterval(lsDiscoveryInterval); } catch {}
+  try { clearInterval(queueWatcherTimer); } catch {}
+  try { clearInterval(codexExternalProgressTimer); } catch {}
+  for (const t of queueDrainTimers.values()) clearTimeout(t);
+  queueDrainTimers.clear();
+  try { terminalRunner?.closeAll?.(); } catch {}
+  try { sseHub?.close?.(); } catch {}
+  try { codexManager?.stopClient?.(); } catch {}
+  try { claudeManager?.closeAll?.(); } catch {}
+  try { acpManager?.saveNow?.(); } catch {}
   try { server.close(() => process.exit(0)); } catch { process.exit(0); }
   setTimeout(() => process.exit(0), 3000).unref?.();
 }
@@ -2146,7 +2464,7 @@ server.listen(config.port, "0.0.0.0", () => {
   console.log(`LS connected: ${Boolean(lsEnv.lsAddress && lsEnv.csrfToken)}`);
   try {
     let lsWatchTimer = null;
-    lsEnvWatcher = fs.watch(__dirname, (_ev, filename) => {
+    lsEnvWatcher = fs.watch(configDir, (_ev, filename) => {
       if (filename && String(filename) !== "ls-env.json") return;
       clearTimeout(lsWatchTimer);
       lsWatchTimer = setTimeout(() => {
@@ -2211,7 +2529,7 @@ server.listen(config.port, "0.0.0.0", () => {
   if (process.env.CYBR_BRIDGE_DISABLE_WARMUP !== "1") {
     setTimeout(async () => {
       await rediscoverLiveLsEnv({ reason: "startup", force: true }).catch(() => null);
-      readChatFeed("desktop:active:25", () => callConversationService("ListConversations", { pageSize: 25, includeArchived: false }, AbortSignal.timeout(30000))).catch(() => {});
+      readChatFeed("desktop:active:100", () => callConversationService("ListConversations", { pageSize: 100, includeArchived: false }, AbortSignal.timeout(30000))).catch(() => {});
       if (codexManager.isConfigured()) {
         readChatFeed("codex:active", async () => {
           const active = await codexManager.listThreads({ limit: 35, archived: false });

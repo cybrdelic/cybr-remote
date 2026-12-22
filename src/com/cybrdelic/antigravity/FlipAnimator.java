@@ -224,8 +224,19 @@ final class FlipAnimator {
 
                 List<View> targets = collectPlayTargets(root, cfg.includeDirectChildren);
                 if ((first == null || first.isEmpty()) && targets.size() > 28) {
+                    for (View v : targets) {
+                        if (v.getVisibility() == View.VISIBLE && v.getAlpha() < 1f) {
+                            Spring.cancelAll(v);
+                            v.setAlpha(1f);
+                            v.setTranslationX(0f);
+                            v.setTranslationY(0f);
+                            v.setScaleX(1f);
+                            v.setScaleY(1f);
+                        }
+                    }
                     return true;
                 }
+                float maxShift = Theme.dp(root.getContext(), 240);
                 int newIdx = 0;
                 for (final View v : targets) {
                     if (v.getVisibility() != View.VISIBLE) continue;
@@ -237,11 +248,12 @@ final class FlipAnimator {
                         RectState now = measureRelative(v, root, false);
                         float ancTx = ancestorTranslationX(v, root);
                         float ancTy = ancestorTranslationY(v, root);
-                        float dx = prev.left - (now.left + ancTx);
-                        float dy = prev.top - (now.top + ancTy);
+                        float dx = Math.max(-maxShift, Math.min(maxShift, prev.left - (now.left + ancTx)));
+                        float dy = Math.max(-maxShift, Math.min(maxShift, prev.top - (now.top + ancTy)));
                         if (Math.abs(dx) > 0.75f || Math.abs(dy) > 0.75f
                                 || Math.abs(v.getTranslationX()) > 0.75f
                                 || Math.abs(v.getTranslationY()) > 0.75f) {
+                            Spring.cancelAll(v);
                             v.setTranslationX(dx);
                             v.setTranslationY(dy);
                             Spring.springTranslate(v, 0f, 0f, cfg.stiffness, cfg.damping);
@@ -256,19 +268,39 @@ final class FlipAnimator {
                         final int delay = (cfg.staggerMs > 0)
                             ? Math.min(newIdx, cfg.maxStagger) * cfg.staggerMs : 0;
                         newIdx++;
+                        Spring.cancelAll(v);
                         v.setAlpha(0f);
                         v.setTranslationX(cfg.enterX);
                         v.setTranslationY(cfg.enterY);
                         v.setScaleX(cfg.enterScale);
                         v.setScaleY(cfg.enterScale);
                         Runnable runEnter = () -> {
-                            if (currentGen(root) != gen || !v.isAttachedToWindow()) return;
+                            if (!v.isAttachedToWindow()) {
+                                v.setAlpha(1f);
+                                v.setTranslationX(0f);
+                                v.setTranslationY(0f);
+                                v.setScaleX(1f);
+                                v.setScaleY(1f);
+                                return;
+                            }
+                            if (currentGen(root) != gen) {
+                                if (v.getAlpha() < 0.05f) {
+                                    v.setAlpha(1f);
+                                    v.setTranslationX(0f);
+                                    v.setTranslationY(0f);
+                                    v.setScaleX(1f);
+                                    v.setScaleY(1f);
+                                }
+                                return;
+                            }
                             Spring.springAlpha(v, 1f, 640f, 34f, null);
                             Spring.springTranslate(v, 0f, 0f, cfg.stiffness, cfg.damping);
                             Spring.springScale(v, 1f, cfg.stiffness, cfg.damping);
                         };
                         if (delay <= 0) runEnter.run();
                         else v.postDelayed(runEnter, delay);
+                    } else if (v.getAlpha() < 1f) {
+                        Spring.springAlpha(v, 1f, 680f, 36f, null);
                     }
                 }
                 return true;
@@ -343,6 +375,7 @@ final class FlipAnimator {
         for (int i = 0; i < n; i++) {
             final View c = container.getChildAt(i);
             if (c.getVisibility() != View.VISIBLE) continue;
+            Spring.cancelAll(c);
             c.setAlpha(0f);
             c.setTranslationX(enterX);
             c.setTranslationY(enterY);
@@ -350,7 +383,14 @@ final class FlipAnimator {
             c.setScaleY(enterScale);
             int delay = Math.min(i, 10) * staggerMs;
             Runnable go = () -> {
-                if (!c.isAttachedToWindow()) return;
+                if (!c.isAttachedToWindow()) {
+                    c.setAlpha(1f);
+                    c.setTranslationX(0f);
+                    c.setTranslationY(0f);
+                    c.setScaleX(1f);
+                    c.setScaleY(1f);
+                    return;
+                }
                 Spring.springAlpha(c, 1f, 640f, 34f, null);
                 Spring.springTranslate(c, 0f, 0f, 760f, 34f);
                 Spring.springScale(c, 1f, 760f, 32f);
@@ -363,7 +403,9 @@ final class FlipAnimator {
     /** Spring show/hide for floating overlay views that don't move siblings. */
     static void popShow(View v, float offsetY) {
         if (v == null) return;
-        if (v.getVisibility() == View.VISIBLE && v.getAlpha() > 0.9f) return;
+        if (Boolean.TRUE.equals(v.getTag(R.id.flip_meta)) && v.getVisibility() == View.VISIBLE) return;
+        v.setTag(R.id.flip_meta, Boolean.TRUE);
+        Spring.cancelAll(v);
         v.setVisibility(View.VISIBLE);
         v.setAlpha(0f);
         v.setTranslationY(offsetY);
@@ -375,11 +417,17 @@ final class FlipAnimator {
     }
 
     static void popHide(final View v, float offsetY) {
-        if (v == null || v.getVisibility() != View.VISIBLE) return;
+        if (v == null) return;
+        if (Boolean.FALSE.equals(v.getTag(R.id.flip_meta)) || v.getVisibility() != View.VISIBLE) {
+            v.setTag(R.id.flip_meta, Boolean.FALSE);
+            return;
+        }
+        v.setTag(R.id.flip_meta, Boolean.FALSE);
+        Spring.cancelAll(v);
         Spring.springScale(v, 0.78f, 820f, 34f);
         Spring.springTranslate(v, 0f, offsetY, 780f, 34f);
         Spring.springAlpha(v, 0f, 780f, 36f, () -> {
-            if (v.getAlpha() <= 0.05f) {
+            if (Boolean.FALSE.equals(v.getTag(R.id.flip_meta))) {
                 v.setVisibility(View.GONE);
                 v.setScaleX(1f);
                 v.setScaleY(1f);

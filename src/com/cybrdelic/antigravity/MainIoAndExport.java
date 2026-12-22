@@ -46,7 +46,8 @@ final class MainIoAndExport {
                     if (onOk != null) onOk.accept(res);
                 });
             } catch (Exception e) {
-                final String msg = e.getMessage();
+                final String msg = (e.getMessage() != null && !e.getMessage().isEmpty())
+                    ? e.getMessage() : e.getClass().getSimpleName();
                 main.post(() -> {
                     if (isDestroyed.getAsBoolean()) return;
                     if (onErr != null) onErr.accept(msg);
@@ -96,7 +97,7 @@ final class MainIoAndExport {
             try (InputStream is = cr.openInputStream(uri)) {
                 return is != null ? BitmapFactory.decodeStream(is, null, opts) : null;
             }
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
             return null;
         }
     }
@@ -128,7 +129,7 @@ final class MainIoAndExport {
         if (items != null) {
             for (Models.TimelineItem ti : items) {
                 if ("user".equals(ti.kind)) {
-                    sb.append("## User\n\n").append(ti.text).append("\n\n");
+                    sb.append("## User\n\n").append(ti.text != null ? ti.text : "").append("\n\n");
                 } else {
                     sb.append("## Assistant");
                     if (ti.model != null && !ti.model.isEmpty()) {
@@ -153,18 +154,37 @@ final class MainIoAndExport {
     }
 
     static void shareOrCopyMarkdown(Context ctx, String title, String md, boolean share) {
+        String safeMd = md != null ? md : "";
+        final int maxBinderChars = 350_000;
+        if (safeMd.length() > maxBinderChars) {
+            safeMd = safeMd.substring(0, maxBinderChars) + "\n\n\u2026 [truncated for Android share limit]";
+        }
         if (!share) {
-            UiWidgets.copyText(ctx, md);
+            try {
+                UiWidgets.copyText(ctx, safeMd);
+            } catch (RuntimeException e) {
+                android.widget.Toast.makeText(ctx, "Transcript too large to copy", android.widget.Toast.LENGTH_SHORT).show();
+            }
             return;
         }
-        Intent sendIntent = new Intent(Intent.ACTION_SEND);
-        sendIntent.setType("text/markdown");
-        sendIntent.putExtra(Intent.EXTRA_SUBJECT, title);
-        sendIntent.putExtra(Intent.EXTRA_TEXT, md);
-        ctx.startActivity(Intent.createChooser(sendIntent, "Export Markdown"));
+        try {
+            Intent sendIntent = new Intent(Intent.ACTION_SEND);
+            sendIntent.setType("text/plain");
+            sendIntent.putExtra(Intent.EXTRA_SUBJECT, title != null ? title : "Conversation");
+            sendIntent.putExtra(Intent.EXTRA_TEXT, safeMd);
+            ctx.startActivity(Intent.createChooser(sendIntent, "Export Markdown"));
+        } catch (RuntimeException e) {
+            try {
+                UiWidgets.copyText(ctx, safeMd);
+                android.widget.Toast.makeText(ctx, "Share unavailable \u2014 copied to clipboard", android.widget.Toast.LENGTH_SHORT).show();
+            } catch (RuntimeException ignored) {
+                android.widget.Toast.makeText(ctx, "Export failed: transcript too large", android.widget.Toast.LENGTH_SHORT).show();
+            }
+        }
     }
 
     static boolean matchesListFilter(Models.ConversationItem c, String listFilter, long todayStartMs) {
+        if ("active".equals(listFilter) && !(c.isRunning() || c.isStopping() || c.isNeedsAttention())) return false;
         if ("today".equals(listFilter) && !Models.isConversationToday(c, todayStartMs)) return false;
         if ("running".equals(listFilter) && !c.isRunning()) return false;
         if ("attention".equals(listFilter) && !c.isNeedsAttention()) return false;
@@ -179,26 +199,11 @@ final class MainIoAndExport {
         return true;
     }
 
+    static long effectiveTreeActivityMs(Models.ConversationItem c, List<Models.ConversationItem> kids) {
+        return Models.effectiveTreeActivityMs(c, kids);
+    }
+
     static void sortConversationsList(List<Models.ConversationItem> list, final boolean sortByRecent) {
-        Collections.sort(list, new Comparator<Models.ConversationItem>() {
-            @Override
-            public int compare(Models.ConversationItem a, Models.ConversationItem b) {
-                if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
-                if (!sortByRecent) {
-                    long ca = Models.parseIsoMs(a.createTime);
-                    long cb = Models.parseIsoMs(b.createTime);
-                    if (ca <= 0L) ca = Models.parseIsoMs(a.updateTime);
-                    if (cb <= 0L) cb = Models.parseIsoMs(b.updateTime);
-                    int cmp = Long.compare(cb, ca);
-                    if (cmp != 0) return cmp;
-                } else {
-                    long ua = Models.parseIsoMs(a.updateTime);
-                    long ub = Models.parseIsoMs(b.updateTime);
-                    int cmp = Long.compare(ub, ua);
-                    if (cmp != 0) return cmp;
-                }
-                return a.id.compareTo(b.id);
-            }
-        });
+        Models.sortConversationsList(list, sortByRecent);
     }
 }

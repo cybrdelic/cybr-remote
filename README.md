@@ -46,11 +46,16 @@ Native Android remote companion (`com.cybrdelic.antigravity`) and local Node.js 
 
 - **Unified Multi-Provider Control**
   - Monitor and interact with **Antigravity (Gemini)** (Desktop Language Server + `agy` ACP), **Codex**, and **Claude Code** from one feed.
-  - Per-provider model, reasoning effort, and approval mode controls, cross-provider handoff, background task log streaming, and live usage/quota meters.
+  - Per-provider model, reasoning effort, and approval mode controls, cross-provider handoff, background task log streaming, live usage/quota meters, and token-by-token delta SSE streaming.
+- **Remote Developer Workflow Tools**
+  - **Direct PC Terminal** (`/terminal`): workspace-scoped zero-token shell runner with live SSE output streaming, history, and kill controls.
+  - **PC `localhost` Preview Proxy** (`/preview`): auto-detects local dev-server ports and proxies loopback HTTP traffic into an embedded authenticated WebView.
+  - **Inline File Editor & Hunk-Level Git Staging**: edit workspace files directly with mtime conflict checks, and stage, unstage, or discard individual unified-diff hunks.
+  - **Prompt Macros & Hands-Free Voice** (`/macros`): persistent `/` prompt templates with `{{workspace}}` and `{{clipboard}}` expansion, spoken punctuation cleanup, and long-press Mic auto-send.
 - **Pure Android SDK Java Client**
   - Zero Gradle or third-party Android UI dependencies — built directly with `aapt2`, `javac -source 17`, `d8`, `zipalign`, and `apksigner` (`minSdk 29`, `targetSdk 35`).
-  - Two-tier AGSL Liquid Glass & volumetric backdrop lighting (API 33+, Canvas fallback on API 29–32), damped spring & FLIP layout animations, swipe navigation, and 21 themes.
-  - Rich chat stream with Markdown, rounded inline code pills, collapsible thought/tool disclosures, inline image/video/PDF viewer, file browser, and streaming binary uploads.
+  - Architectural AGSL frosted glass & volumetric backdrop lighting (API 33+, Canvas fallback on API 29–32), damped spring & FLIP layout animations, swipe navigation, 21 themes, Android `ACTION_SEND` share target, and a native Home Screen Widget.
+  - Rich chat stream with Markdown, syntax-highlighted code blocks, collapsible thought/tool disclosures, inline image/video/PDF viewer, file browser, and streaming binary uploads.
 - **Resilient Local Bridge & Failover**
   - Automatic **LAN → HTTPS Tailscale Serve** route failover with backoff, network-change detection, and safe non-replaying writes.
   - Automatic Antigravity Language Server daemon discovery, port rollover hot-reload, Server-Sent Events (SSE) push updates, and a supervised PowerShell watchdog (`start-bridge.ps1`).
@@ -107,7 +112,7 @@ For off-WiFi access, expose the local bridge port via [Tailscale Serve](https://
 Prerequisites: Android SDK (`platforms/android-35`, `build-tools/35.0.0`, `platform-tools`) and JDK 17+. Set `ANDROID_SDK_ROOT` (or `ANDROID_HOME`) and `JAVA_HOME`, or place both under `ANDROID_BUILD_ROOT`.
 
 ```powershell
-.\build.ps1          # Compiles and signs build\antigravity-remote.apk
+.\build.ps1          # Compiles and signs build\android\antigravity-remote.apk
 .\build.ps1 -Install # Builds, installs via adb, and launches the app
 ```
 

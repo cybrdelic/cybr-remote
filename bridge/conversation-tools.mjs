@@ -121,9 +121,10 @@ export function parseTaskLogTail(convDir, taskId, { offset = -1, maxBytes = 6553
 /**
  * Lightweight SSE hub with per-convId filtering, periodic heartbeats, and burst coalescing.
  */
-export function buildSseHub({ heartbeatMs = 12000, coalesceMs = 200 } = {}) {
+export function buildSseHub({ heartbeatMs = 12000, coalesceMs = 120 } = {}) {
   const clients = new Set();
-  const pendingEmit = new Map();
+  const pendingEmit = new Map(); // key -> { timer, payload }
+  const lastSentAt = new Map();  // key -> ms
 
   function formatEvent(eventType, data) {
     return `event: ${eventType}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -154,6 +155,10 @@ export function buildSseHub({ heartbeatMs = 12000, coalesceMs = 200 } = {}) {
     };
     req.on("close", cleanup);
     req.on("error", cleanup);
+    if (typeof res.on === "function") {
+      res.on("close", cleanup);
+      res.on("error", cleanup);
+    }
     return () => {
       cleanup();
       try { res.end(); } catch {}
@@ -165,8 +170,9 @@ export function buildSseHub({ heartbeatMs = 12000, coalesceMs = 200 } = {}) {
     const convId = String(payload.convId || "");
     const frame = formatEvent(eventType, { ...payload, ts: Date.now() });
     for (const c of Array.from(clients)) {
-      if (c.res.writableEnded || c.res.destroyed) {
+      if (c.res.writableEnded || c.res.destroyed || Number(c.res.writableLength || 0) > 512 * 1024) {
         clients.delete(c);
+        try { c.res.end(); } catch {}
         continue;
       }
       if (c.convId && convId && c.convId !== convId && eventType !== "conversations_dirty") {
@@ -186,14 +192,48 @@ export function buildSseHub({ heartbeatMs = 12000, coalesceMs = 200 } = {}) {
       sendNow(eventType, payload);
       return;
     }
-    const key = `${eventType}:${payload.convId || "*"}`;
-    if (pendingEmit.has(key)) return;
-    const timer = setTimeout(() => {
-      pendingEmit.delete(key);
+    const isStreamChunk = eventType === "transcript_delta" || eventType === "terminal_output";
+    const effCoalesceMs = isStreamChunk ? Math.min(55, coalesceMs) : coalesceMs;
+    const scopeKey = isStreamChunk
+      ? `${payload.kind || ""}:${payload.stepIndex ?? ""}:${payload.sessionId || ""}`
+      : (typeof payload.scope === "string" ? payload.scope : "");
+    const key = `${eventType}:${payload.convId || "*"}:${scopeKey}`;
+    const now = Date.now();
+    const prevSent = lastSentAt.get(key) || 0;
+    // Leading-edge immediate emit when quiet, trailing coalesce during rapid bursts.
+    // For stream chunk events, concatenate deltas inside the window so zero tokens are ever dropped!
+    if (!pendingEmit.has(key) && (now - prevSent) >= effCoalesceMs) {
+      lastSentAt.set(key, now);
       sendNow(eventType, payload);
-    }, coalesceMs);
-    if (typeof timer.unref === "function") timer.unref();
-    pendingEmit.set(key, timer);
+      return;
+    }
+    const existing = pendingEmit.get(key);
+    if (existing) {
+      if (eventType === "transcript_delta" && typeof payload.delta === "string") {
+        existing.payload = {
+          ...payload,
+          delta: `${existing.payload?.delta || ""}${payload.delta}`,
+        };
+      } else if (eventType === "terminal_output" && typeof payload.chunk === "string") {
+        existing.payload = {
+          ...payload,
+          chunk: `${existing.payload?.chunk || ""}${payload.chunk}`,
+          done: Boolean(existing.payload?.done || payload.done),
+        };
+      } else {
+        existing.payload = payload;
+      }
+      return;
+    }
+    const delay = Math.max(16, effCoalesceMs - (now - prevSent));
+    const entry = { payload, timer: null };
+    entry.timer = setTimeout(() => {
+      pendingEmit.delete(key);
+      lastSentAt.set(key, Date.now());
+      sendNow(eventType, entry.payload);
+    }, delay);
+    if (typeof entry.timer.unref === "function") entry.timer.unref();
+    pendingEmit.set(key, entry);
   }
 
   const hb = setInterval(() => {
@@ -219,8 +259,9 @@ export function buildSseHub({ heartbeatMs = 12000, coalesceMs = 200 } = {}) {
     getClientCount: () => clients.size,
     close: () => {
       clearInterval(hb);
-      for (const t of pendingEmit.values()) clearTimeout(t);
+      for (const entry of pendingEmit.values()) clearTimeout(entry.timer);
       pendingEmit.clear();
+      lastSentAt.clear();
       for (const c of clients) {
         try { c.res.end(); } catch {}
       }

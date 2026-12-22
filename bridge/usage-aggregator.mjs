@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { computeBucketCostStats, computeCreditBurnAnalytics, estimateTokenCostUsd } from "./credit-ledger.mjs";
 
 export function modelFamilyLabel(model) {
   const raw = String(model || "").trim();
@@ -26,6 +27,7 @@ function emptyBucket() {
     inputTokens: 0,
     outputTokens: 0,
     cacheReadTokens: 0,
+    cacheCreationTokens: 0,
     totalTokens: 0,
     turns: 0,
     responses: 0,
@@ -33,10 +35,11 @@ function emptyBucket() {
   };
 }
 
-function addTokenEvent(b, modelFam, inTok, outTok, cacheTok, countAsTurn = false) {
+function addTokenEvent(b, modelFam, inTok, outTok, cacheTok, countAsTurn = false, createTok = 0) {
   b.inputTokens += inTok;
   b.outputTokens += outTok;
   b.cacheReadTokens += cacheTok;
+  b.cacheCreationTokens += createTok;
   b.totalTokens += inTok + outTok;
   b.responses += 1;
   if (countAsTurn) b.turns += 1;
@@ -46,12 +49,14 @@ function addTokenEvent(b, modelFam, inTok, outTok, cacheTok, countAsTurn = false
     inputTokens: 0,
     outputTokens: 0,
     cacheReadTokens: 0,
+    cacheCreationTokens: 0,
     totalTokens: 0,
     responses: 0,
   };
   prev.inputTokens += inTok;
   prev.outputTokens += outTok;
   prev.cacheReadTokens += cacheTok;
+  prev.cacheCreationTokens += createTok;
   prev.totalTokens += inTok + outTok;
   prev.responses += 1;
   b.byModel[key] = prev;
@@ -61,6 +66,7 @@ function mergeBucket(dst, src) {
   dst.inputTokens += src.inputTokens;
   dst.outputTokens += src.outputTokens;
   dst.cacheReadTokens += src.cacheReadTokens;
+  dst.cacheCreationTokens += src.cacheCreationTokens;
   dst.totalTokens += src.totalTokens;
   dst.turns += src.turns;
   dst.responses += src.responses;
@@ -70,12 +76,14 @@ function mergeBucket(dst, src) {
       inputTokens: 0,
       outputTokens: 0,
       cacheReadTokens: 0,
+    cacheCreationTokens: 0,
       totalTokens: 0,
       responses: 0,
     };
     prev.inputTokens += mv.inputTokens;
     prev.outputTokens += mv.outputTokens;
     prev.cacheReadTokens += mv.cacheReadTokens;
+    prev.cacheCreationTokens += mv.cacheCreationTokens;
     prev.totalTokens += mv.totalTokens;
     prev.responses += mv.responses;
     dst.byModel[modelFam] = prev;
@@ -83,14 +91,31 @@ function mergeBucket(dst, src) {
 }
 
 function finalizeBucket(b) {
+  const byModel = Object.values(b.byModel)
+    .map((m) => {
+      const c = estimateTokenCostUsd({
+        model: m.model,
+        inputTokens: m.inputTokens,
+        outputTokens: m.outputTokens,
+        cacheReadTokens: m.cacheReadTokens,
+        cacheCreationTokens: m.cacheCreationTokens,
+      });
+      return { ...m, estCostUsd: c.estCostUsd, cacheSavingsUsd: c.cacheSavingsUsd };
+    })
+    .sort((a, x) => x.totalTokens - a.totalTokens);
+  const stats = computeBucketCostStats({ ...b, byModel });
   return {
     inputTokens: b.inputTokens,
     outputTokens: b.outputTokens,
     cacheReadTokens: b.cacheReadTokens,
+    cacheCreationTokens: b.cacheCreationTokens,
     totalTokens: b.totalTokens,
     turns: b.turns,
     responses: b.responses,
-    byModel: Object.values(b.byModel).sort((a, x) => x.totalTokens - a.totalTokens),
+    estCostUsd: stats.estCostUsd,
+    cacheSavingsUsd: stats.cacheSavingsUsd,
+    cacheHitPct: stats.cacheHitPct,
+    byModel,
   };
 }
 
@@ -207,15 +232,16 @@ export function parseClaudeSessionEvents(raw, fallbackTs) {
       const u = m.usage;
       const inTok = Number(u.input_tokens || 0);
       const outTok = Number(u.output_tokens || 0);
-      const cacheTok = Number(u.cache_read_input_tokens || 0) + Number(u.cache_creation_input_tokens || 0);
-      if (inTok + outTok + cacheTok <= 0) return;
+      const cacheTok = Number(u.cache_read_input_tokens || 0);
+      const createTok = Number(u.cache_creation_input_tokens || 0);
+      if (inTok + outTok + cacheTok + createTok <= 0) return;
       const key = typeof m.id === "string" && m.id ? m.id : (row.uuid || `anon:${anonIdx++}`);
       assistantByKey.set(key, {
         ts,
         model: modelFamilyLabel(rawModel || lastModel),
         inTok,
         outTok,
-        cacheTok,
+        cacheTok, createTok,
       });
     }
   });
@@ -261,6 +287,7 @@ function compactRecentEvents(recentEvents, cutoffRecent) {
       prev.inTok += ev.inTok || 0;
       prev.outTok += ev.outTok || 0;
       prev.cacheTok += ev.cacheTok || 0;
+      prev.createTok = (prev.createTok || 0) + (ev.createTok || 0);
       prev.responses += ev.responses || 1;
       binned.set(key, prev);
     }
@@ -275,7 +302,7 @@ function summarizeEvents(events, cutoffRecent) {
     if (ev.user) {
       allBucket.turns += ev.turns || 1;
     } else {
-      addTokenEvent(allBucket, ev.model, ev.inTok, ev.outTok, ev.cacheTok, false);
+      addTokenEvent(allBucket, ev.model, ev.inTok, ev.outTok, ev.cacheTok, false, ev.createTok);
     }
     if (ev.ts >= cutoffRecent) {
       recentEvents.push(ev);
@@ -326,7 +353,7 @@ function readCachedFileSummary(filePath, parser, cache, cutoff7d, cutoffRecent, 
         if (!stateCopy.resetDetected) {
           for (const ev of deltaEvents) {
             if (ev.user) prev.allBucket.turns += 1;
-            else addTokenEvent(prev.allBucket, ev.model, ev.inTok, ev.outTok, ev.cacheTok, false);
+            else addTokenEvent(prev.allBucket, ev.model, ev.inTok, ev.outTok, ev.cacheTok, false, ev.createTok);
             if (ev.ts >= cutoffRecent) prev.recentEvents.push(ev);
           }
           prev.recentEvents = compactRecentEvents(prev.recentEvents, cutoffRecent);
@@ -375,11 +402,14 @@ export function aggregateAllProvidersUsage({
   codexRunning = 0,
   claudeRunning = 0,
   geminiPlan = "",
+  codexPlan = "",
   claudePlan = "",
   usageCache = new Map(),
+  ledgerPath = undefined,
   now = Date.now(),
 }) {
   const cutoff5h = now - 5 * 3600 * 1000;
+  const cutoff24h = now - 24 * 3600 * 1000;
   const cutoff7d = now - 7 * 24 * 3600 * 1000;
   const cutoffRecent = cutoff7d - 24 * 3600 * 1000;
 
@@ -391,6 +421,7 @@ export function aggregateAllProvidersUsage({
     conversationCount: 0,
     runningCount: 0,
     w5h: emptyBucket(),
+    w24h: emptyBucket(),
     w7d: emptyBucket(),
     all: emptyBucket(),
   });
@@ -400,12 +431,12 @@ export function aggregateAllProvidersUsage({
       "gemini",
       "Gemini / Antigravity",
       geminiPlan || "Antigravity",
-      "Measured from local Antigravity transcripts & agy CLI runs (account % is shown inside Antigravity Desktop /usage)."
+      "Measured from local Antigravity transcripts & agy CLI runs alongside live AI Credits."
     ),
     codex: makeState(
       "codex",
       "Codex",
-      "ChatGPT / Codex",
+      codexPlan || "ChatGPT / Codex",
       "Measured from local Codex session logs alongside live Codex 5h & 7d account limits."
     ),
     claude: makeState(
@@ -420,8 +451,10 @@ export function aggregateAllProvidersUsage({
   provs.claude.runningCount = claudeRunning;
 
   const total5h = emptyBucket();
+  const total24h = emptyBucket();
   const total7d = emptyBucket();
   const totalAll = emptyBucket();
+  const topConvCandidates = [];
 
   const applyRecentEvents = (provState, events, defaultTurn = false) => {
     for (const ev of events) {
@@ -431,6 +464,10 @@ export function aggregateAllProvidersUsage({
           provState.w7d.turns += turns;
           total7d.turns += turns;
         }
+        if (ev.ts >= cutoff24h) {
+          provState.w24h.turns += turns;
+          total24h.turns += turns;
+        }
         if (ev.ts >= cutoff5h) {
           provState.w5h.turns += turns;
           total5h.turns += turns;
@@ -438,7 +475,7 @@ export function aggregateAllProvidersUsage({
       } else {
         const addBucket = (b) => {
           const prevResp = b.responses;
-          addTokenEvent(b, ev.model, ev.inTok, ev.outTok, ev.cacheTok, defaultTurn);
+          addTokenEvent(b, ev.model, ev.inTok, ev.outTok, ev.cacheTok, defaultTurn, ev.createTok);
           if (ev.responses && ev.responses > 1) {
             b.responses = prevResp + ev.responses;
             const bm = b.byModel[ev.model || "Unknown"];
@@ -449,11 +486,50 @@ export function aggregateAllProvidersUsage({
           addBucket(provState.w7d);
           addBucket(total7d);
         }
+        if (ev.ts >= cutoff24h) {
+          addBucket(provState.w24h);
+          addBucket(total24h);
+        }
         if (ev.ts >= cutoff5h) {
           addBucket(provState.w5h);
           addBucket(total5h);
         }
       }
+    }
+  };
+
+  const trackConvSpend7d = (provider, convId, label, summary) => {
+    if (!summary || !Array.isArray(summary.recentEvents) || !summary.recentEvents.length) return;
+    let tokens = 0;
+    let estCostUsd = 0;
+    let turns = 0;
+    let latestTs = 0;
+    for (const ev of summary.recentEvents) {
+      if (ev.ts < cutoff7d) continue;
+      if (ev.ts > latestTs) latestTs = ev.ts;
+      if (ev.user) {
+        turns += ev.turns || 1;
+      } else {
+        tokens += (ev.inTok || 0) + (ev.outTok || 0);
+        estCostUsd += estimateTokenCostUsd({
+          model: ev.model,
+          inputTokens: ev.inTok,
+          outputTokens: ev.outTok,
+          cacheReadTokens: ev.cacheTok,
+          cacheCreationTokens: ev.createTok,
+        }).estCostUsd;
+      }
+    }
+    if (tokens > 0 || estCostUsd > 0) {
+      topConvCandidates.push({
+        id: convId,
+        provider,
+        label: label || convId.slice(0, 12),
+        tokens,
+        estCostUsd: Math.round(estCostUsd * 1000) / 1000,
+        turns,
+        latestTs,
+      });
     }
   };
 
@@ -475,6 +551,7 @@ export function aggregateAllProvidersUsage({
         if (!summary) continue;
         provs.gemini.conversationCount += 1;
         applySummary(provs.gemini, summary);
+        trackConvSpend7d("gemini", d.name, d.name.slice(0, 8), summary);
       }
     }
   } catch {}
@@ -499,6 +576,10 @@ export function aggregateAllProvidersUsage({
     if (!summary) continue;
     provs.codex.conversationCount += 1;
     applySummary(provs.codex, summary);
+    const base = path.basename(f, ".jsonl");
+    const uuidMatch = base.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i);
+    const rawId = uuidMatch ? uuidMatch[1] : base;
+    trackConvSpend7d("codex", `codex:${rawId}`, `Codex ${rawId.slice(0, 8)}`, summary);
   }
 
   // 3. Claude Code session JSONLs
@@ -507,12 +588,24 @@ export function aggregateAllProvidersUsage({
   for (const f of claudeFiles) {
     const summary = readCachedFileSummary(f, parseClaudeSessionEvents, usageCache, cutoff7d, cutoffRecent);
     if (!summary) continue;
-    if (!f.includes(subSeg)) provs.claude.conversationCount += 1;
+    const isSub = f.includes(subSeg);
+    if (!isSub) provs.claude.conversationCount += 1;
     applySummary(provs.claude, summary);
+    if (!isSub) {
+      const rawId = path.basename(f, ".jsonl");
+      trackConvSpend7d("claude", `claude:${rawId}`, `Claude ${rawId.slice(0, 8)}`, summary);
+    }
   }
 
   const totalConversations = provs.gemini.conversationCount + provs.codex.conversationCount + provs.claude.conversationCount;
   const totalRunning = geminiRunning + codexRunning + claudeRunning;
+  const topConversations = topConvCandidates
+    .sort((a, b) => (b.estCostUsd - a.estCostUsd) || (b.tokens - a.tokens))
+    .slice(0, 8);
+  const creditLedger = computeCreditBurnAnalytics({
+    ...(ledgerPath ? { ledgerPath } : {}),
+    now,
+  });
 
   return {
     generatedAt: new Date(now).toISOString(),
@@ -520,8 +613,11 @@ export function aggregateAllProvidersUsage({
     runningCount: totalRunning,
     quotaNote: "Measured from local session logs across Gemini, Codex, and Claude Code.",
     window5h: finalizeBucket(total5h),
+    window24h: finalizeBucket(total24h),
     window7d: finalizeBucket(total7d),
     allTime: finalizeBucket(totalAll),
+    topConversations,
+    creditLedger,
     byProvider: ["codex", "claude", "gemini"].map((k) => ({
       id: provs[k].id,
       label: provs[k].label,
@@ -530,6 +626,7 @@ export function aggregateAllProvidersUsage({
       conversationCount: provs[k].conversationCount,
       runningCount: provs[k].runningCount,
       window5h: finalizeBucket(provs[k].w5h),
+      window24h: finalizeBucket(provs[k].w24h),
       window7d: finalizeBucket(provs[k].w7d),
       allTime: finalizeBucket(provs[k].all),
     })),

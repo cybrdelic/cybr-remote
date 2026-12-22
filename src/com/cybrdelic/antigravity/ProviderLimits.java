@@ -29,19 +29,86 @@ final class ProviderLimits {
         Double usedForMeter() { return UsagePercent.from(used, remaining); }
     }
 
+    static final class CreditsInfo {
+        final boolean available;
+        final Double primaryBalance;
+        final String primaryLabel, primaryUnit;
+        final Double minimumForUsage;
+        final Double promptCredits, monthlyPromptCredits;
+        final Double flowCredits, monthlyFlowCredits;
+        final boolean canBuyMore, hasCredits, unlimited;
+        final String overageStatus, overageDisabledReason;
+        final boolean overageAllowed, isUsingOverage;
+        final Double usedCredits, monthlyLimit;
+
+        static final CreditsInfo EMPTY = new CreditsInfo(
+            false, null, "", "", null, null, null, null, null,
+            false, false, false, "", "", false, false, null, null
+        );
+
+        CreditsInfo(boolean available, Double primaryBalance, String primaryLabel, String primaryUnit,
+                    Double minimumForUsage, Double promptCredits, Double monthlyPromptCredits,
+                    Double flowCredits, Double monthlyFlowCredits,
+                    boolean canBuyMore, boolean hasCredits, boolean unlimited,
+                    String overageStatus, String overageDisabledReason,
+                    boolean overageAllowed, boolean isUsingOverage,
+                    Double usedCredits, Double monthlyLimit) {
+            this.available = available;
+            this.primaryBalance = primaryBalance;
+            this.primaryLabel = primaryLabel != null ? primaryLabel : "";
+            this.primaryUnit = primaryUnit != null ? primaryUnit : "";
+            this.minimumForUsage = minimumForUsage;
+            this.promptCredits = promptCredits;
+            this.monthlyPromptCredits = monthlyPromptCredits;
+            this.flowCredits = flowCredits;
+            this.monthlyFlowCredits = monthlyFlowCredits;
+            this.canBuyMore = canBuyMore;
+            this.hasCredits = hasCredits;
+            this.unlimited = unlimited;
+            this.overageStatus = overageStatus != null ? overageStatus : "";
+            this.overageDisabledReason = overageDisabledReason != null ? overageDisabledReason : "";
+            this.overageAllowed = overageAllowed;
+            this.isUsingOverage = isUsingOverage;
+            this.usedCredits = usedCredits;
+            this.monthlyLimit = monthlyLimit;
+        }
+
+        String compactBadgeText() {
+            if (!available) return "";
+            if (unlimited) return "\u221e cr";
+            if (primaryBalance != null && primaryBalance >= 0) {
+                if ("USD".equalsIgnoreCase(primaryUnit)) {
+                    return String.format(java.util.Locale.US, "$%.2f", primaryBalance);
+                }
+                double v = primaryBalance;
+                if (v >= 1_000_000) return String.format(java.util.Locale.US, "%.1fM cr", v / 1_000_000.0);
+                if (v >= 10_000) return String.format(java.util.Locale.US, "%.0fk cr", v / 1_000.0);
+                if (v >= 1_000) return String.format(java.util.Locale.US, "%.1fk cr", v / 1_000.0);
+                return Math.round(v) + " cr";
+            }
+            if (isUsingOverage) return "Extra";
+            return "";
+        }
+    }
+
     static final class Account {
         final String id, status, source, plan, note;
         final Instant observed;
         final List<Window> windows;
+        final CreditsInfo credits;
         Account(String id, String status, String source, Instant observed, List<Window> windows) {
-            this(id, status, source, "", "", observed, windows);
+            this(id, status, source, "", "", observed, windows, CreditsInfo.EMPTY);
         }
         Account(String id, String status, String source, String plan, String note, Instant observed, List<Window> windows) {
+            this(id, status, source, plan, note, observed, windows, CreditsInfo.EMPTY);
+        }
+        Account(String id, String status, String source, String plan, String note, Instant observed, List<Window> windows, CreditsInfo credits) {
             this.id = id; this.status = status; this.source = source;
             this.plan = plan != null ? plan : "";
             this.note = note != null ? note : "";
             this.observed = observed;
             this.windows = Collections.unmodifiableList(windows);
+            this.credits = credits != null ? credits : CreditsInfo.EMPTY;
         }
         boolean recentEnough(Instant now) {
             return observed != null && !observed.isAfter(now.plusSeconds(30))
@@ -93,13 +160,54 @@ final class ProviderLimits {
             if ("ok".equals(status) && windows.isEmpty()) status = "unavailable";
             Instant observed = timestamp(o, "observedAt");
             if (("ok".equals(status) || "partial".equals(status)) && observed == null) status = "unavailable";
-            byId.put(id, new Account(id, status, clean(o, "source", 64), clean(o, "plan", 48), clean(o, "note", 180), observed, windows));
+            CreditsInfo credits = parseCredits(o.optJSONObject("credits"));
+            byId.put(id, new Account(id, status, clean(o, "source", 64), clean(o, "plan", 48), clean(o, "note", 180), observed, windows, credits));
         }
         List<Account> result = new ArrayList<>();
         for (String id : IDS)
             result.add(!duplicates.contains(id) && byId.containsKey(id) ? byId.get(id)
-                : new Account(id, "unavailable", "", "", "", null, Collections.emptyList()));
+                : new Account(id, "unavailable", "", "", "", null, Collections.emptyList(), CreditsInfo.EMPTY));
         return Collections.unmodifiableList(result);
+    }
+
+    private static CreditsInfo parseCredits(JSONObject c) {
+        if (c == null || !c.optBoolean("available", false)) return CreditsInfo.EMPTY;
+        return new CreditsInfo(
+            true,
+            finiteNumber(c.opt("primaryBalance")),
+            clean(c, "primaryLabel", 64),
+            clean(c, "primaryUnit", 24),
+            finiteNumber(c.opt("minimumForUsage")),
+            finiteNumber(c.opt("promptCredits")),
+            finiteNumber(c.opt("monthlyPromptCredits")),
+            finiteNumber(c.opt("flowCredits")),
+            finiteNumber(c.opt("monthlyFlowCredits")),
+            c.optBoolean("canBuyMore", false),
+            c.optBoolean("hasCredits", false),
+            c.optBoolean("unlimited", false),
+            clean(c, "overageStatus", 32),
+            clean(c, "overageDisabledReason", 64),
+            c.optBoolean("overageAllowed", false),
+            c.optBoolean("isUsingOverage", false),
+            finiteNumber(c.opt("usedCredits")),
+            finiteNumber(c.opt("monthlyLimit"))
+        );
+    }
+
+    private static Double finiteNumber(Object o) {
+        if (o instanceof Number) {
+            double v = ((Number) o).doubleValue();
+            return Double.isFinite(v) ? v : null;
+        }
+        if (o instanceof String) {
+            String s = ((String) o).trim();
+            if (s.isEmpty()) return null;
+            try {
+                double v = Double.parseDouble(s);
+                return Double.isFinite(v) ? v : null;
+            } catch (NumberFormatException ignored) {}
+        }
+        return null;
     }
 
     static final class BankedReset {

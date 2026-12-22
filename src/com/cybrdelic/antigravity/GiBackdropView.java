@@ -6,6 +6,8 @@ import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.RadialGradient;
+import android.graphics.RecordingCanvas;
+import android.graphics.RenderNode;
 import android.graphics.RuntimeShader;
 import android.graphics.Shader;
 import android.os.Build;
@@ -62,11 +64,11 @@ final class GiBackdropView extends View {
         "    float2 dTouch = float2((uv.x - tUv.x) * aspect, uv.y - tUv.y);\n" +
         "    float touchLum = uTouchStrength * exp(-dot(dTouch, dTouch) * 16.0) * 0.42;\n" +
         "\n" +
-        "    float scale = uIntensity * mix(0.115, 0.14, uLightMode);\n" +
+        "    float scale = uIntensity * mix(0.068, 0.095, uLightMode);\n" +
         "    float3 base = uBg.rgb;\n" +
-        "    float3 light = uKey.rgb * (keyLum + horizonLum * 0.45 + touchLum)\n" +
-        "                 + uBounce.rgb * (bncLum * 0.78)\n" +
-        "                 + uAmbient.rgb * (horizonLum * 0.55);\n" +
+        "    float3 light = uKey.rgb * (keyLum * 0.78 + horizonLum * 0.38 + touchLum * 0.72)\n" +
+        "                 + uBounce.rgb * (bncLum * 0.56)\n" +
+        "                 + uAmbient.rgb * (horizonLum * 0.45);\n" +
         "\n" +
         "    float vignette = 1.0 - 0.12 * clamp(dot(p, p), 0.0, 1.0);\n" +
         "    float3 col;\n" +
@@ -85,12 +87,20 @@ final class GiBackdropView extends View {
     private final Paint shaderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint fallbackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private RuntimeShader runtimeShader;
+    private RenderNode lowResNode;
     private boolean useAgsl = false;
+    private RadialGradient cachedKeyGrad;
+    private RadialGradient cachedBounceGrad;
+    private LinearGradient cachedAmbientGrad;
+    private int cachedFbW = -1;
+    private int cachedFbH = -1;
+    private int cachedFbBncAlpha = -1;
+    private long lastTouchInvalidateMs = 0L;
 
-    private int bgColor = 0xFF0A0B0E;
-    private int keyColor = 0xFF3B82F6;
-    private int bounceColor = 0xFF8B5CF6;
-    private int ambientColor = 0xFF1E293B;
+    private int bgColor = 0xFF0F0F10;
+    private int keyColor = 0xFF28303D;
+    private int bounceColor = 0xFF1F2229;
+    private int ambientColor = 0xFF181A1F;
     private boolean lightMode = false;
     private boolean pureBlack = false;
 
@@ -122,9 +132,12 @@ final class GiBackdropView extends View {
             try {
                 runtimeShader = new RuntimeShader(AGSL_GI);
                 shaderPaint.setShader(runtimeShader);
+                lowResNode = new RenderNode("cybr-gi-lowres");
+                lowResNode.setUseCompositingLayer(true, null);
                 useAgsl = true;
             } catch (Throwable t) {
                 runtimeShader = null;
+                lowResNode = null;
                 useAgsl = false;
             }
         }
@@ -143,11 +156,13 @@ final class GiBackdropView extends View {
         this.ambientColor = theme.GI_AMBIENT;
         this.lightMode = theme.lightMode;
         this.pureBlack = theme.pureBlack;
+        this.cachedFbW = -1;
         invalidate();
     }
 
     void setIntensity(float intensity) {
         this.intensity = Math.max(0f, Math.min(1.2f, intensity));
+        this.cachedFbW = -1;
         invalidate();
     }
 
@@ -167,34 +182,49 @@ final class GiBackdropView extends View {
     }
 
     void setTouchPoint(float x, float y, boolean down) {
+        if (paused || !isShown()) return;
+        float eff = intensity * (pureBlack ? 0.45f : 1.0f);
+        if (eff <= 0.01f) return;
+        boolean stateChanged = (this.touchDown != down);
         this.touchX = x;
         this.touchY = y;
         this.touchDown = down;
         if (down && this.touchStrength < 0.85f) {
             this.touchStrength = 1f;
         }
-        invalidate();
+        long now = SystemClock.uptimeMillis();
+        if (stateChanged || (now - lastTouchInvalidateMs) >= 32L) {
+            lastTouchInvalidateMs = now;
+            invalidate();
+        }
     }
 
     void setPaused(boolean paused) {
         this.paused = paused;
-        if (!paused) {
-            removeCallbacks(tickRunnable);
+        removeCallbacks(tickRunnable);
+        if (paused) {
+            this.touchDown = false;
+            this.touchStrength = 0f;
+        } else if (isAttachedToWindow()) {
             postOnAnimation(tickRunnable);
-        } else {
-            removeCallbacks(tickRunnable);
         }
     }
 
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
-        if (!paused) postOnAnimation(tickRunnable);
+        if (!paused) {
+            removeCallbacks(tickRunnable);
+            postOnAnimation(tickRunnable);
+        }
     }
 
     @Override
     protected void onDetachedFromWindow() {
         removeCallbacks(tickRunnable);
+        if (Build.VERSION.SDK_INT >= 31 && lowResNode != null) {
+            lowResNode.discardDisplayList();
+        }
         super.onDetachedFromWindow();
     }
 
@@ -229,17 +259,33 @@ final class GiBackdropView extends View {
             return;
         }
 
-        // Render low-frequency ambient lighting at 0.25x resolution (~16x fewer fragment shader pixels)
+        // Truly render ambient lighting at 0.25x resolution (~16x fewer fragment pixels) via composited RenderNode
         final float giScale = 0.25f;
         int sw = Math.max(2, Math.round(w * giScale));
         int sh = Math.max(2, Math.round(h * giScale));
-        int save = canvas.save();
-        canvas.scale(w / (float) sw, h / (float) sh);
-        renderLayer(canvas, sw, sh, now, effectiveIntensity);
-        canvas.restoreToCount(save);
+        if (useAgsl && runtimeShader != null && lowResNode != null
+                && Build.VERSION.SDK_INT >= 33 && canvas.isHardwareAccelerated()) {
+            lowResNode.setPosition(0, 0, sw, sh);
+            RecordingCanvas rc = lowResNode.beginRecording(sw, sh);
+            try {
+                renderLayer(rc, sw, sh, now, effectiveIntensity);
+            } finally {
+                lowResNode.endRecording();
+            }
+            int save = canvas.save();
+            canvas.scale(w / (float) sw, h / (float) sh);
+            canvas.drawRenderNode(lowResNode);
+            canvas.restoreToCount(save);
+        } else {
+            int save = canvas.save();
+            canvas.scale(w / (float) sw, h / (float) sh);
+            renderLayer(canvas, sw, sh, now, effectiveIntensity);
+            canvas.restoreToCount(save);
+        }
 
         boolean animating = touchDown || touchStrength > 0.01f || Math.abs(targetActive - activeBoost) > 0.01f;
         if (!paused && isShown() && animating) {
+            removeCallbacks(tickRunnable);
             postOnAnimation(tickRunnable);
         }
     }
@@ -285,21 +331,26 @@ final class GiBackdropView extends View {
         canvas.drawColor(bgColor);
         int keyAlpha = Math.round((lightMode ? 20 : 22) * effectiveIntensity);
         int bncAlpha = Math.round((lightMode ? 14 : 18 + 14 * activeBoost) * effectiveIntensity);
-
-        fallbackPaint.setShader(new RadialGradient(
-            w * 0.14f, h * 0.06f, Math.max(w, h) * 0.52f,
-            Theme.withAlpha(keyColor, keyAlpha), Color.TRANSPARENT, Shader.TileMode.CLAMP));
+        if (cachedFbW != w || cachedFbH != h || cachedFbBncAlpha != bncAlpha || cachedKeyGrad == null) {
+            cachedFbW = w;
+            cachedFbH = h;
+            cachedFbBncAlpha = bncAlpha;
+            cachedKeyGrad = new RadialGradient(
+                w * 0.14f, h * 0.06f, Math.max(w, h) * 0.52f,
+                Theme.withAlpha(keyColor, keyAlpha), Color.TRANSPARENT, Shader.TileMode.CLAMP);
+            cachedBounceGrad = new RadialGradient(
+                w * 0.50f, h * 0.96f, Math.max(w, h) * 0.46f,
+                Theme.withAlpha(bounceColor, bncAlpha), Color.TRANSPARENT, Shader.TileMode.CLAMP);
+            cachedAmbientGrad = new LinearGradient(
+                0f, 0f, 0f, h * 0.24f,
+                Theme.withAlpha(ambientColor, Math.round(12 * effectiveIntensity)), Color.TRANSPARENT,
+                Shader.TileMode.CLAMP);
+        }
+        fallbackPaint.setShader(cachedKeyGrad);
         canvas.drawRect(0f, 0f, w, h, fallbackPaint);
-
-        fallbackPaint.setShader(new RadialGradient(
-            w * 0.50f, h * 0.96f, Math.max(w, h) * 0.46f,
-            Theme.withAlpha(bounceColor, bncAlpha), Color.TRANSPARENT, Shader.TileMode.CLAMP));
+        fallbackPaint.setShader(cachedBounceGrad);
         canvas.drawRect(0f, 0f, w, h, fallbackPaint);
-
-        fallbackPaint.setShader(new LinearGradient(
-            0f, 0f, 0f, h * 0.24f,
-            Theme.withAlpha(ambientColor, Math.round(12 * effectiveIntensity)), Color.TRANSPARENT,
-            Shader.TileMode.CLAMP));
+        fallbackPaint.setShader(cachedAmbientGrad);
         canvas.drawRect(0f, 0f, w, h * 0.24f, fallbackPaint);
         fallbackPaint.setShader(null);
     }
