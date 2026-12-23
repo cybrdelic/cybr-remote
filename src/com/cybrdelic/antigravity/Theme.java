@@ -1,12 +1,7 @@
 package com.cybrdelic.antigravity;
 
 import android.content.Context;
-import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.ColorFilter;
-import android.graphics.Paint;
-import android.graphics.PixelFormat;
-import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
@@ -353,27 +348,25 @@ final class Theme {
         boolean isMono = "mono".equals(acc.id);
         int keyBase = isMono ? (lightMode ? 0xFF94A3B8 : 0xFF5B82C4) : BLUE;
         if (lightMode) {
-            GLASS_FILL      = withAlpha(blendColor(SURFACE_ALT, 0xFFFFFFFF, 0.25f), 214);
-            GLASS_SHEET     = withAlpha(blendColor(BG, 0xFFFFFFFF, 0.55f), 238);
-            GLASS_BAR       = withAlpha(BG, 168);
-            GLASS_RIM_TOP   = blendRgb(0xF5FFFFFF, keyBase, isMono ? 0.10f : 0.20f);
-            GLASS_RIM_BOT   = withAlpha(BORDER, 210);
-            GLASS_HIGHLIGHT = 0x72FFFFFF;
-            GI_KEY          = blendColor(BG, keyBase, 0.20f);
-            GI_BOUNCE       = blendColor(BG, isMono ? 0xFF64748B : BLUE_TEXT, 0.14f);
-            GI_AMBIENT      = blendColor(BG, SURFACE, 0.36f);
+            GLASS_FILL      = withAlpha(blendColor(SURFACE_ALT, 0xFFFFFFFF, 0.35f), 212);
+            GLASS_SHEET     = withAlpha(blendColor(BG, 0xFFFFFFFF, 0.65f), 244);
+            GLASS_BAR       = withAlpha(BG, 180);
+            GLASS_RIM_TOP   = 0xEBFFFFFF;
+            GLASS_RIM_BOT   = withAlpha(BORDER, 180);
+            GLASS_HIGHLIGHT = 0x48FFFFFF;
+            GI_KEY          = blendColor(BG, keyBase, 0.08f);
+            GI_BOUNCE       = blendColor(BG, SURFACE, 0.25f);
+            GI_AMBIENT      = blendColor(BG, SURFACE, 0.22f);
         } else {
-            GLASS_FILL      = withAlpha(blendColor(BG, SURFACE, pureBlack ? 0.52f : 0.42f), pureBlack ? 196 : 182);
-            GLASS_SHEET     = withAlpha(blendColor(BG, SURFACE, pureBlack ? 0.58f : 0.50f), pureBlack ? 228 : 216);
-            GLASS_BAR       = withAlpha(BG, pureBlack ? 178 : 162);
-            GLASS_RIM_TOP   = blendRgb(0x38FFFFFF, keyBase, isMono ? 0.12f : 0.22f);
-            GLASS_RIM_BOT   = withAlpha(0xFFFFFFFF, pureBlack ? 34 : 24);
-            GLASS_HIGHLIGHT = 0x18FFFFFF;
-            // Restrained neutral-tinted illumination — never inject gratuitous purple glow onto non-violet themes
-            boolean explicitNeutral = ("obsidian".equals(spec.id) || "oled_black".equals(spec.id)) && "auto".equals(reqAccent.id);
-            GI_KEY          = isMono || explicitNeutral ? blendColor(SURFACE_HOVER, keyBase, 0.32f) : blendColor(SURFACE_HOVER, BLUE, 0.52f);
-            GI_BOUNCE       = isMono || explicitNeutral ? blendColor(SURFACE, SURFACE_HOVER, 0.60f) : blendColor(SURFACE_HOVER, BLUE, 0.26f);
-            GI_AMBIENT      = isMono || explicitNeutral ? blendColor(BG, SURFACE_HOVER, 0.38f) : blendColor(BG, BLUE, 0.16f);
+            GLASS_FILL      = withAlpha(blendColor(BG, SURFACE, pureBlack ? 0.45f : 0.40f), pureBlack ? 186 : 176);
+            GLASS_SHEET     = withAlpha(blendColor(BG, SIDEBAR_BG, pureBlack ? 0.60f : 0.55f), pureBlack ? 242 : 240);
+            GLASS_BAR       = withAlpha(BG, pureBlack ? 178 : 168);
+            GLASS_RIM_TOP   = 0x2EFFFFFF;
+            GLASS_RIM_BOT   = 0x14FFFFFF;
+            GLASS_HIGHLIGHT = 0x10FFFFFF;
+            GI_KEY          = blendColor(BG, SURFACE_HOVER, pureBlack ? 0.14f : 0.22f);
+            GI_BOUNCE       = blendColor(BG, SURFACE, 0.24f);
+            GI_AMBIENT      = blendColor(BG, SURFACE, 0.18f);
         }
     }
 
@@ -448,6 +441,64 @@ final class Theme {
         return withAlpha(INK, lightMode ? 22 : 24);
     }
 
+    int strokePx(Context ctx) {
+        return Math.max(1, dp(ctx, 0.75f));
+    }
+
+    /** Unified content card/surface drawable (14dp, calm hairline). */
+    GradientDrawable surfaceDrawable(Context ctx) {
+        return rect(translucentSurface(), hairlineStroke(), strokePx(ctx), dp(ctx, R_SURFACE));
+    }
+
+    /** Unified recessed well for code blocks, command outputs, diffs, file viewers & terminal consoles (14dp). */
+    GradientDrawable codeWellDrawable(Context ctx) {
+        return rect(translucentSurfaceAlt(), hairlineStroke(), strokePx(ctx), dp(ctx, R_SURFACE));
+    }
+
+    /** Unified text input field surface (14dp). */
+    GradientDrawable inputDrawable(Context ctx, boolean focused) {
+        int stroke = focused ? withAlpha(BLUE, 180) : hairlineStroke();
+        return rect(translucentSurfaceAlt(), stroke, strokePx(ctx), dp(ctx, R_SURFACE));
+    }
+
+    /** Unified sheet container surface (24dp uniform corners, crisp 1px hairline, zero chromatic fringe). */
+    GradientDrawable sheetSurfaceDrawable(Context ctx) {
+        int fill = lightMode ? withAlpha(BG, 248) : withAlpha(SIDEBAR_BG, 248);
+        return rect(fill, hairlineStroke(), strokePx(ctx), dp(ctx, R_SHEET));
+    }
+
+    /** Unified primary pill CTA (99dp). */
+    StateListDrawable primaryButtonBg(Context ctx) {
+        return hoverBg(BLUE, blendColor(BLUE, INK, 0.14f), dp(ctx, R_CAPSULE));
+    }
+
+    /** Unified secondary pill CTA (99dp). */
+    StateListDrawable secondaryButtonBg(Context ctx) {
+        return hoverBorderedBg(translucentSurface(), SURFACE_HOVER, hairlineStroke(), strokePx(ctx), dp(ctx, R_CAPSULE));
+    }
+
+    /** Unified destructive pill CTA (99dp). */
+    StateListDrawable destructiveButtonBg(Context ctx) {
+        return hoverBg(RED_BG, withAlpha(RED, 52), dp(ctx, R_CAPSULE));
+    }
+
+    /** Unified borderless list-row press hover (6dp). */
+    StateListDrawable hoverRowBg(Context ctx) {
+        return hoverBg(Color.TRANSPARENT, withAlpha(INK, lightMode ? 12 : 16), dp(ctx, R_MICRO));
+    }
+
+    /** Unified selectable option chip (99dp; neutral when unselected, accent ONLY when selected). */
+    StateListDrawable chipDrawable(Context ctx, boolean selected) {
+        return chipDrawable(ctx, selected, BLUE, BLUE_SUBTLE);
+    }
+
+    StateListDrawable chipDrawable(Context ctx, boolean selected, int selectedAccent, int selectedBg) {
+        if (selected) {
+            return hoverBorderedBg(selectedBg, SURFACE_HOVER, withAlpha(selectedAccent, 128), strokePx(ctx), dp(ctx, R_CAPSULE));
+        }
+        return hoverBorderedBg(Color.TRANSPARENT, withAlpha(INK, lightMode ? 10 : 14), hairlineStroke(), strokePx(ctx), dp(ctx, R_CAPSULE));
+    }
+
     static int withAlpha(int color, int alpha) {
         return Color.argb(Math.max(0, Math.min(255, alpha)),
             Color.red(color), Color.green(color), Color.blue(color));
@@ -507,67 +558,5 @@ final class Theme {
         gd.setColor(fill);
         gd.setCornerRadii(new float[]{radiusPx, radiusPx, radiusPx, radiusPx, 0f, 0f, 0f, 0f});
         return gd;
-    }
-
-    /**
-     * Zero-bloat status dot drawable with an optional calm breathing halo ring.
-     * Core dot stays crisp at 100% opacity while the soft concentric halo gently breathes.
-     */
-    static final class HaloDotDrawable extends Drawable {
-        private final Paint corePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint haloPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private int color;
-        private boolean withHalo;
-        private float pulsePhase = 0.35f;
-
-        HaloDotDrawable(int color, boolean withHalo) {
-            this.color = color;
-            this.withHalo = withHalo;
-            corePaint.setStyle(Paint.Style.FILL);
-            haloPaint.setStyle(Paint.Style.FILL);
-            corePaint.setColor(color);
-        }
-
-        void setDotColor(int color, boolean withHalo) {
-            if (this.color == color && this.withHalo == withHalo) return;
-            this.color = color;
-            this.withHalo = withHalo;
-            corePaint.setColor(color);
-            invalidateSelf();
-        }
-
-        boolean isHaloActive() {
-            return withHalo;
-        }
-
-        void setPulse(float phase) {
-            if (!withHalo) return;
-            float clamped = Math.max(0f, Math.min(1f, phase));
-            if (Math.abs(clamped - pulsePhase) < 0.01f) return;
-            pulsePhase = clamped;
-            invalidateSelf();
-        }
-
-        @Override
-        public void draw(Canvas canvas) {
-            Rect b = getBounds();
-            if (b.isEmpty()) return;
-            float cx = b.exactCenterX();
-            float cy = b.exactCenterY();
-            float maxR = Math.min(b.width(), b.height()) * 0.5f;
-            if (withHalo) {
-                float haloR = maxR * (0.72f + 0.28f * pulsePhase);
-                int haloAlpha = Math.round(78f - 48f * pulsePhase);
-                haloPaint.setColor(withAlpha(color, haloAlpha));
-                canvas.drawCircle(cx, cy, haloR, haloPaint);
-                canvas.drawCircle(cx, cy, maxR * 0.48f, corePaint);
-            } else {
-                canvas.drawCircle(cx, cy, maxR * 0.52f, corePaint);
-            }
-        }
-
-        @Override public void setAlpha(int alpha) { corePaint.setAlpha(alpha); invalidateSelf(); }
-        @Override public void setColorFilter(ColorFilter cf) { corePaint.setColorFilter(cf); haloPaint.setColorFilter(cf); invalidateSelf(); }
-        @Override @SuppressWarnings("deprecation") public int getOpacity() { return PixelFormat.TRANSLUCENT; }
     }
 }

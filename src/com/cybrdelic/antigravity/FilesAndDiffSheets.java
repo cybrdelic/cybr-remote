@@ -3,12 +3,9 @@ package com.cybrdelic.antigravity;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Color;
-import android.graphics.Typeface;
 import android.text.Layout;
 import android.text.SpannableStringBuilder;
-import android.text.Spanned;
 import android.text.TextUtils;
-import android.text.style.ForegroundColorSpan;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -33,8 +30,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /** Files browser, file/code preview, review changes, and Git action sheets. */
 final class FilesAndDiffSheets {
@@ -60,8 +55,8 @@ final class FilesAndDiffSheets {
         hdrTrail.setOrientation(LinearLayout.HORIZONTAL);
         hdrTrail.setGravity(Gravity.CENTER_VERTICAL);
         TextView uploadBtn = UiWidgets.text(ctx, "+ Upload", 12f, th.BLUE_TEXT, true);
-        uploadBtn.setPadding(Theme.dp(ctx, 10), Theme.dp(ctx, 5), Theme.dp(ctx, 10), Theme.dp(ctx, 5));
-        uploadBtn.setBackground(Theme.rect(th.BLUE_SUBTLE, Color.TRANSPARENT, 0, Theme.dp(ctx, 8)));
+        uploadBtn.setPadding(Theme.dp(ctx, 11), Theme.dp(ctx, 5), Theme.dp(ctx, 11), Theme.dp(ctx, 5));
+        uploadBtn.setBackground(th.chipDrawable(ctx, true));
         Spring.attachPressSpring(uploadBtn, 0.94f);
         final int[] browserGen = {0};
         uploadBtn.setOnClickListener(v -> {
@@ -76,45 +71,26 @@ final class FilesAndDiffSheets {
         LinearLayout sheet = ctrl.openBottomSheet("Files & Uploads", hdrTrail, !morph);
         browserGen[0] = ctrl.getModalGen();
 
-        // Clean borderless segmented scope filter: All | Uploads | Workspace
-        LinearLayout seg = new LinearLayout(ctx);
-        seg.setOrientation(LinearLayout.HORIZONTAL);
-        seg.setPadding(Theme.dp(ctx, 3), Theme.dp(ctx, 3), Theme.dp(ctx, 3), Theme.dp(ctx, 3));
-        seg.setBackground(Theme.rect(th.SURFACE, Color.TRANSPARENT, 0, Theme.dp(ctx, 10)));
+        // Canonical capsule segmented scope filter: All | Uploads | Workspace
+        LinearLayout seg = UiWidgets.segmentedControl(ctx, th,
+            new String[]{"all", "uploads", "workspace"},
+            new String[]{"All", "Uploads", "Workspace"},
+            curScope[0], host.haptics(),
+            val -> {
+                curScope[0] = val;
+                if ("uploads".equals(curScope[0])) curDir[0] = "";
+                if (reloadRef[0] != null) reloadRef[0].run();
+            });
         LinearLayout.LayoutParams segLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         segLp.bottomMargin = Theme.dp(ctx, 8);
-        final String[] scopeIds = {"all", "uploads", "workspace"};
-        final String[] scopeLabels = {"All", "Uploads", "Workspace"};
-        final TextView[] scopeTabs = new TextView[3];
-        for (int sIdx = 0; sIdx < 3; sIdx++) {
-            final int i = sIdx;
-            TextView tv = UiWidgets.text(ctx, scopeLabels[i], 12f, i == 0 ? th.INK : th.FAINT, i == 0);
-            tv.setGravity(Gravity.CENTER);
-            tv.setPadding(0, Theme.dp(ctx, 7), 0, Theme.dp(ctx, 7));
-            if (i == 0) tv.setBackground(Theme.rect(th.SURFACE_HOVER, Color.TRANSPARENT, 0, Theme.dp(ctx, 8)));
-            tv.setOnClickListener(v -> {
-                host.haptics().tick(v);
-                curScope[0] = scopeIds[i];
-                if ("uploads".equals(curScope[0])) curDir[0] = "";
-                for (int j = 0; j < 3; j++) {
-                    boolean active = (j == i);
-                    scopeTabs[j].setBackground(active ? Theme.rect(th.SURFACE_HOVER, Color.TRANSPARENT, 0, Theme.dp(ctx, 8)) : null);
-                    scopeTabs[j].setTextColor(active ? th.INK : th.FAINT);
-                    scopeTabs[j].setTypeface(active ? Typeface.create("sans-serif-medium", Typeface.NORMAL) : Typeface.DEFAULT);
-                }
-                if (reloadRef[0] != null) reloadRef[0].run();
-            });
-            scopeTabs[i] = tv;
-            seg.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        }
         sheet.addView(seg, segLp);
 
         LinearLayout filterBar = new LinearLayout(ctx);
         filterBar.setOrientation(LinearLayout.HORIZONTAL);
         filterBar.setGravity(Gravity.CENTER_VERTICAL);
         filterBar.setPadding(Theme.dp(ctx, 10), 0, Theme.dp(ctx, 4), 0);
-        filterBar.setBackground(Theme.rect(th.SURFACE_ALT, Color.TRANSPARENT, 0, Theme.dp(ctx, 10)));
+        filterBar.setBackground(th.inputDrawable(ctx, false));
         ImageView filterIc = new ImageView(ctx);
         filterIc.setImageDrawable(new AgIcons("search", th.FAINT).size(Theme.dp(ctx, 15)));
         filterBar.addView(filterIc, new LinearLayout.LayoutParams(Theme.dp(ctx, 15), Theme.dp(ctx, 15)));
@@ -186,7 +162,7 @@ final class FilesAndDiffSheets {
                     rootCrumb.setMinimumHeight(Theme.dp(ctx, 36));
                     rootCrumb.setGravity(Gravity.CENTER_VERTICAL);
                     rootCrumb.setPadding(Theme.dp(ctx, 8), Theme.dp(ctx, 6), Theme.dp(ctx, 8), Theme.dp(ctx, 6));
-                    rootCrumb.setBackground(Theme.hoverBg(Color.TRANSPARENT, th.SURFACE_HOVER, Theme.dp(ctx, 7)));
+                    rootCrumb.setBackground(th.hoverRowBg(ctx));
                     rootCrumb.setOnClickListener(v -> {
                         host.haptics().tick(v);
                         curDir[0] = "";
@@ -207,7 +183,7 @@ final class FilesAndDiffSheets {
                         segTv.setGravity(Gravity.CENTER_VERTICAL);
                         segTv.setPadding(Theme.dp(ctx, 8), Theme.dp(ctx, 6), Theme.dp(ctx, 8), Theme.dp(ctx, 6));
                         if (!isLast) {
-                            segTv.setBackground(Theme.hoverBg(Color.TRANSPARENT, th.SURFACE_HOVER, Theme.dp(ctx, 7)));
+                            segTv.setBackground(th.hoverRowBg(ctx));
                             segTv.setOnClickListener(v -> {
                                 host.haptics().tick(v);
                                 curDir[0] = targetRel;
@@ -244,9 +220,8 @@ final class FilesAndDiffSheets {
                     row.setOrientation(LinearLayout.HORIZONTAL);
                     row.setGravity(Gravity.CENTER_VERTICAL);
                     row.setPadding(Theme.dp(ctx, 4), Theme.dp(ctx, 8), Theme.dp(ctx, 4), Theme.dp(ctx, 8));
-                    row.setBackground(Theme.hoverBg(Color.TRANSPARENT, th.SURFACE_HOVER, Theme.dp(ctx, 8)));
+                    row.setBackground(th.hoverRowBg(ctx));
                     row.setClickable(true);
-                    Spring.attachPressSpring(row, 0.985f);
                     FlipAnimator.tag(row, "dir:" + dirEntry.relPath);
 
                     ImageView fIc = new ImageView(ctx);
@@ -261,8 +236,9 @@ final class FilesAndDiffSheets {
                     TextView dTv = UiWidgets.text(ctx, dirEntry.name + "/", 13.5f, th.INK, true);
                     dTv.setSingleLine(true);
                     col.addView(dTv);
-                    TextView rTv = UiWidgets.text(ctx, dirEntry.root + " folder", 11f, th.FAINT, false);
-                    col.addView(rTv);
+                    if (dirEntry.root != null && !dirEntry.root.isEmpty()) {
+                        col.addView(UiWidgets.text(ctx, dirEntry.root, 11f, th.FAINT, false));
+                    }
                     row.addView(col);
 
                     row.setOnClickListener(v -> {
@@ -278,16 +254,15 @@ final class FilesAndDiffSheets {
                     row.setOrientation(LinearLayout.HORIZONTAL);
                     row.setGravity(Gravity.CENTER_VERTICAL);
                     row.setPadding(Theme.dp(ctx, 4), Theme.dp(ctx, 8), Theme.dp(ctx, 4), Theme.dp(ctx, 8));
-                    row.setBackground(Theme.hoverBg(Color.TRANSPARENT, th.SURFACE_HOVER, Theme.dp(ctx, 8)));
+                    row.setBackground(th.hoverRowBg(ctx));
                     row.setClickable(true);
-                    Spring.attachPressSpring(row, 0.985f);
                     FlipAnimator.tag(row, "file:" + fe.path);
 
                     if (!fe.thumbUrlPath.isEmpty()) {
                         final ImageView thumbIv = new ImageView(ctx);
                         thumbIv.setScaleType(ImageView.ScaleType.CENTER_CROP);
                         thumbIv.setClipToOutline(true);
-                        thumbIv.setBackground(Theme.rect(th.SURFACE_ALT, Color.TRANSPARENT, 0, Theme.dp(ctx, 7)));
+                        thumbIv.setBackground(Theme.rect(th.SURFACE_ALT, Color.TRANSPARENT, 0, Theme.dp(ctx, Theme.R_MICRO)));
                         thumbIv.setImageDrawable(new AgIcons("image".equals(fe.kind) ? "image" : "file", th.FAINT).size(Theme.dp(ctx, 16)));
                         row.addView(thumbIv, new LinearLayout.LayoutParams(Theme.dp(ctx, 34), Theme.dp(ctx, 34)));
                         final String tUrl = fe.thumbUrlPath;
@@ -391,24 +366,24 @@ final class FilesAndDiffSheets {
         pathTv.setPadding(0, 0, 0, Theme.dp(ctx, 10));
         sheet.addView(pathTv);
 
-        sheet.addView(actionItemRow("Preview File", "Open reader / media viewer", th.INK, v -> {
+        sheet.addView(actionItemRow("Preview File", null, th.INK, v -> {
             showFilePreviewSheet(convId, fe.path, fe.relPath);
         }));
-        sheet.addView(actionItemRow("Attach to Composer", "Include as file attachment in your next prompt", th.BLUE_TEXT, v -> {
+        sheet.addView(actionItemRow("Attach to Composer", null, th.BLUE_TEXT, v -> {
             ctrl.closeModal();
             host.onAttachFileEntry(convId, fe);
         }));
-        sheet.addView(actionItemRow("Quote @path", "Insert inline file reference", th.INK, v -> {
+        sheet.addView(actionItemRow("Quote @path", null, th.INK, v -> {
             ctrl.closeModal();
             host.onQuoteIntoComposer("File: " + fe.name, fe.path);
         }));
-        sheet.addView(actionItemRow("Copy Full Path", fe.path, th.INK, v -> {
+        sheet.addView(actionItemRow("Copy Full Path", null, th.INK, v -> {
             UiWidgets.copyText(ctx, fe.path);
             ctrl.closeModal();
         }));
         if (fe.canDelete) {
             sheet.addView(UiWidgets.hairline(ctx, th, 4));
-            sheet.addView(actionItemRow("Delete Upload", "Remove from bridge uploads folder", th.RED, v -> {
+            sheet.addView(actionItemRow("Delete Upload", null, th.RED, v -> {
                 ctrl.showConfirmSheet("Delete Uploaded File?",
                     "Permanently delete \"" + fe.name + "\" from bridge uploads?",
                     "Delete", true, () -> {
@@ -425,9 +400,8 @@ final class FilesAndDiffSheets {
         LinearLayout row = new LinearLayout(ctx);
         row.setOrientation(LinearLayout.VERTICAL);
         row.setPadding(Theme.dp(ctx, 6), Theme.dp(ctx, 11), Theme.dp(ctx, 6), Theme.dp(ctx, 11));
-        row.setBackground(Theme.hoverBg(Color.TRANSPARENT, th.SURFACE_HOVER, Theme.dp(ctx, 8)));
+        row.setBackground(th.hoverRowBg(ctx));
         row.setClickable(true);
-        Spring.attachPressSpring(row, 0.985f);
         row.addView(UiWidgets.text(ctx, title, 14f, color, true));
         if (sub != null && !sub.isEmpty()) {
             TextView sTv = UiWidgets.text(ctx, sub, 11.5f, th.FAINT, false);
@@ -491,10 +465,10 @@ final class FilesAndDiffSheets {
                 TextView bin = UiWidgets.text(ctx, "Binary file (" + fp.mimeType + ") cannot be displayed as text.",
                     13f, th.MUTED, false);
                 binSheet.addView(bin);
-                TextView attBtn = UiWidgets.boldText(ctx, "Attach to Composer", 13f, th.BLUE_TEXT);
+                TextView attBtn = UiWidgets.boldText(ctx, "Attach to Composer", 13f, th.ON_BLUE);
                 attBtn.setGravity(Gravity.CENTER);
-                attBtn.setPadding(Theme.dp(ctx, 14), Theme.dp(ctx, 10), Theme.dp(ctx, 14), Theme.dp(ctx, 10));
-                attBtn.setBackground(Theme.hoverBg(th.BLUE_SUBTLE, th.SURFACE_HOVER, Theme.dp(ctx, 10)));
+                attBtn.setPadding(Theme.dp(ctx, 14), Theme.dp(ctx, 11), Theme.dp(ctx, 14), Theme.dp(ctx, 11));
+                attBtn.setBackground(th.primaryButtonBg(ctx));
                 LinearLayout.LayoutParams abLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 abLp.topMargin = Theme.dp(ctx, 12);
@@ -577,8 +551,8 @@ final class FilesAndDiffSheets {
                 return false;
             });
             TextView goBtn = UiWidgets.boldText(ctx, "Go", 12.5f, th.ON_BLUE);
-            goBtn.setPadding(Theme.dp(ctx, 14), Theme.dp(ctx, 9), Theme.dp(ctx, 14), Theme.dp(ctx, 9));
-            goBtn.setBackground(Theme.rect(th.BLUE, Color.TRANSPARENT, 0, Theme.dp(ctx, 8)));
+            goBtn.setPadding(Theme.dp(ctx, 16), Theme.dp(ctx, 9), Theme.dp(ctx, 16), Theme.dp(ctx, 9));
+            goBtn.setBackground(th.primaryButtonBg(ctx));
             LinearLayout.LayoutParams gLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             gLp.leftMargin = Theme.dp(ctx, 8);
@@ -719,54 +693,24 @@ final class FilesAndDiffSheets {
             });
 
             if (isHtml || isMd) {
-                LinearLayout seg = new LinearLayout(ctx);
-                seg.setOrientation(LinearLayout.HORIZONTAL);
-                seg.setPadding(Theme.dp(ctx, 3), Theme.dp(ctx, 3), Theme.dp(ctx, 3), Theme.dp(ctx, 3));
-                seg.setBackground(Theme.rect(th.SURFACE, Color.TRANSPARENT, 0, Theme.dp(ctx, 10)));
+                LinearLayout seg = UiWidgets.segmentedControl(ctx, th,
+                    new String[]{"a", "b"},
+                    new String[]{isMd ? "Rendered" : "Source", isMd ? "Source" : "Preview"},
+                    "a", host.haptics(),
+                    val -> {
+                        boolean isA = "a".equals(val);
+                        if (isMd) mdSourceOn[0] = !isA;
+                        else htmlPreviewOn[0] = !isA;
+                        boolean showCodeTools = isMd ? !isA : isA;
+                        wrapChip.setVisibility(showCodeTools ? View.VISIBLE : View.GONE);
+                        lineChip.setVisibility(showCodeTools ? View.VISIBLE : View.GONE);
+                        if (!showCodeTools) jumpBar.setVisibility(View.GONE);
+                        if (renderCodeRef[0] != null) renderCodeRef[0].run();
+                    });
                 LinearLayout.LayoutParams segLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 segLp.bottomMargin = Theme.dp(ctx, 8);
-                final TextView tabA = UiWidgets.text(ctx, isMd ? "Rendered" : "Source", 12f, th.INK, true);
-                final TextView tabB = UiWidgets.text(ctx, isMd ? "Source" : "Preview", 12f, th.FAINT, false);
-                tabA.setGravity(Gravity.CENTER);
-                tabB.setGravity(Gravity.CENTER);
-                tabA.setPadding(0, Theme.dp(ctx, 7), 0, Theme.dp(ctx, 7));
-                tabB.setPadding(0, Theme.dp(ctx, 7), 0, Theme.dp(ctx, 7));
-                tabA.setBackground(Theme.rect(th.SURFACE_HOVER, Color.TRANSPARENT, 0, Theme.dp(ctx, 8)));
-                seg.addView(tabA, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                seg.addView(tabB, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
                 newSheet.addView(seg, segLp);
-
-                tabA.setOnClickListener(v -> {
-                    host.haptics().tick(v);
-                    if (isMd) mdSourceOn[0] = false;
-                    else htmlPreviewOn[0] = false;
-                    tabA.setBackground(Theme.rect(th.SURFACE_HOVER, Color.TRANSPARENT, 0, Theme.dp(ctx, 8)));
-                    tabA.setTextColor(th.INK);
-                    tabA.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-                    tabB.setBackground(null);
-                    tabB.setTextColor(th.FAINT);
-                    tabB.setTypeface(Typeface.DEFAULT);
-                    wrapChip.setVisibility(isMd ? View.GONE : View.VISIBLE);
-                    lineChip.setVisibility(isMd ? View.GONE : View.VISIBLE);
-                    if (isMd) jumpBar.setVisibility(View.GONE);
-                    if (renderCodeRef[0] != null) renderCodeRef[0].run();
-                });
-                tabB.setOnClickListener(v -> {
-                    host.haptics().tick(v);
-                    if (isMd) mdSourceOn[0] = true;
-                    else htmlPreviewOn[0] = true;
-                    tabB.setBackground(Theme.rect(th.SURFACE_HOVER, Color.TRANSPARENT, 0, Theme.dp(ctx, 8)));
-                    tabB.setTextColor(th.INK);
-                    tabB.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-                    tabA.setBackground(null);
-                    tabA.setTextColor(th.FAINT);
-                    tabA.setTypeface(Typeface.DEFAULT);
-                    wrapChip.setVisibility(isHtml ? View.GONE : View.VISIBLE);
-                    lineChip.setVisibility(isHtml ? View.GONE : View.VISIBLE);
-                    if (isHtml) jumpBar.setVisibility(View.GONE);
-                    if (renderCodeRef[0] != null) renderCodeRef[0].run();
-                });
             }
 
             body.setOrientation(LinearLayout.VERTICAL);
@@ -804,7 +748,7 @@ final class FilesAndDiffSheets {
                     editor.setSingleLine(false);
                     editor.setMinLines(12);
                     editor.setPadding(Theme.dp(ctx, 11), Theme.dp(ctx, 10), Theme.dp(ctx, 11), Theme.dp(ctx, 10));
-                    editor.setBackground(Theme.rect(th.BG, th.BLUE, Math.max(1, Theme.dp(ctx, 1)), Theme.dp(ctx, 10)));
+                    editor.setBackground(th.inputDrawable(ctx, true));
                     editorEtRef[0] = editor;
                     body.addView(editor, new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -846,7 +790,7 @@ final class FilesAndDiffSheets {
             wrapChip.setOnClickListener(v -> {
                 host.haptics().tick(v);
                 wrapOn[0] = !wrapOn[0];
-                wrapChip.setBackground(Theme.hoverBg(wrapOn[0] ? th.BLUE_SUBTLE : th.SURFACE, th.SURFACE_HOVER, Theme.dp(ctx, 8)));
+                wrapChip.setBackground(th.chipDrawable(ctx, wrapOn[0]));
                 if (wrapChip.getChildCount() > 1 && wrapChip.getChildAt(1) instanceof TextView) {
                     TextView wt = (TextView) wrapChip.getChildAt(1);
                     wt.setText(wrapOn[0] ? "Wrap: On" : "Wrap");
@@ -865,9 +809,11 @@ final class FilesAndDiffSheets {
         LinearLayout chip = new LinearLayout(ctx);
         chip.setOrientation(LinearLayout.HORIZONTAL);
         chip.setGravity(Gravity.CENTER_VERTICAL);
-        chip.setMinimumHeight(Theme.dp(ctx, 36));
-        chip.setPadding(Theme.dp(ctx, 10), Theme.dp(ctx, 6), Theme.dp(ctx, 11), Theme.dp(ctx, 6));
-        chip.setBackground(Theme.hoverBg(bg, th.SURFACE_HOVER, Theme.dp(ctx, 8)));
+        chip.setMinimumHeight(Theme.dp(ctx, 34));
+        chip.setPadding(Theme.dp(ctx, 11), Theme.dp(ctx, 6), Theme.dp(ctx, 12), Theme.dp(ctx, 6));
+        boolean isPrimary = (bg == th.BLUE);
+        boolean isSelected = (bg == th.BLUE_SUBTLE);
+        chip.setBackground(isPrimary ? th.primaryButtonBg(ctx) : th.chipDrawable(ctx, isSelected));
         chip.setClickable(true);
         Spring.attachPressSpring(chip, 0.94f);
         ImageView iv = new ImageView(ctx);
@@ -895,16 +841,16 @@ final class FilesAndDiffSheets {
         tv.setTextIsSelectable(true);
 
         if (wrapLines) {
-            tv.setBackground(Theme.rect(th.SURFACE, Color.TRANSPARENT, 0, Theme.dp(ctx, 10)));
-            tv.setPadding(Theme.dp(ctx, 10), Theme.dp(ctx, 10), Theme.dp(ctx, 10), Theme.dp(ctx, 10));
+            tv.setBackground(th.codeWellDrawable(ctx));
+            tv.setPadding(Theme.dp(ctx, 11), Theme.dp(ctx, 10), Theme.dp(ctx, 11), Theme.dp(ctx, 10));
             target.addView(tv, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         } else {
             HorizontalScrollView hsv = new HorizontalScrollView(ctx);
             hsv.setHorizontalFadingEdgeEnabled(true);
             hsv.setFadingEdgeLength(Theme.dp(ctx, 18));
-            hsv.setBackground(Theme.rect(th.SURFACE, Color.TRANSPARENT, 0, Theme.dp(ctx, 10)));
-            hsv.setPadding(Theme.dp(ctx, 10), Theme.dp(ctx, 10), Theme.dp(ctx, 10), Theme.dp(ctx, 10));
+            hsv.setBackground(th.codeWellDrawable(ctx));
+            hsv.setPadding(Theme.dp(ctx, 11), Theme.dp(ctx, 10), Theme.dp(ctx, 11), Theme.dp(ctx, 10));
             hsv.addView(tv);
             target.addView(hsv);
         }
@@ -913,6 +859,7 @@ final class FilesAndDiffSheets {
 
     /**
      * Syntax-highlighted unified diff block with single-tap line commenting directly into composer.
+     * Uses the canonical codeWell surface without repeating a redundant header bar per file.
      */
     private void addInteractiveDiffBlock(LinearLayout target, final String fileLabel, final String diff) {
         final Theme th = host.theme();
@@ -922,36 +869,7 @@ final class FilesAndDiffSheets {
 
         LinearLayout box = new LinearLayout(ctx);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setBackground(Theme.rect(th.SURFACE_ALT, th.BORDER_SUBTLE, Math.max(1, Theme.dp(ctx, 1)), Theme.dp(ctx, 12)));
-
-        LinearLayout hdr = new LinearLayout(ctx);
-        hdr.setOrientation(LinearLayout.HORIZONTAL);
-        hdr.setGravity(Gravity.CENTER_VERTICAL);
-        hdr.setPadding(Theme.dp(ctx, 12), Theme.dp(ctx, 5), Theme.dp(ctx, 8), Theme.dp(ctx, 5));
-        TextView hintTv = UiWidgets.text(ctx, "Tap any line to comment", 11f, th.FAINT, false);
-        hdr.addView(hintTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView copyTv = UiWidgets.text(ctx, "Copy", 11.5f, th.MUTED, true);
-        copyTv.setPadding(Theme.dp(ctx, 8), Theme.dp(ctx, 4), Theme.dp(ctx, 8), Theme.dp(ctx, 4));
-        copyTv.setBackground(Theme.hoverBg(Color.TRANSPARENT, th.SURFACE_HOVER, Theme.dp(ctx, 7)));
-        copyTv.setClickable(true);
-        copyTv.setOnClickListener(v -> {
-            host.haptics().tick(v);
-            UiWidgets.copyText(ctx, cleanDiff);
-            copyTv.setText("Copied");
-            copyTv.setTextColor(th.GREEN);
-            copyTv.postDelayed(() -> {
-                if (copyTv.isAttachedToWindow()) {
-                    copyTv.setText("Copy");
-                    copyTv.setTextColor(th.MUTED);
-                }
-            }, 1300L);
-        });
-        hdr.addView(copyTv);
-        box.addView(hdr);
-
-        View div = new View(ctx);
-        div.setBackgroundColor(th.BORDER_SUBTLE);
-        box.addView(div, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, Theme.dp(ctx, 1f))));
+        box.setBackground(th.codeWellDrawable(ctx));
 
         HorizontalScrollView hsv = new HorizontalScrollView(ctx);
         hsv.setHorizontalFadingEdgeEnabled(true);
@@ -1037,11 +955,25 @@ final class FilesAndDiffSheets {
         LinearLayout sheet = ctrl.openBottomSheet("Review Changes", null, !morph);
         final int gen = ctrl.getModalGen();
 
-        // Two-tab segmented toggle: Agent Edits vs Git Uncommitted
-        LinearLayout seg = new LinearLayout(ctx);
-        seg.setOrientation(LinearLayout.HORIZONTAL);
-        seg.setPadding(Theme.dp(ctx, 3), Theme.dp(ctx, 3), Theme.dp(ctx, 3), Theme.dp(ctx, 3));
-        seg.setBackground(Theme.rect(th.SURFACE, Color.TRANSPARENT, 0, Theme.dp(ctx, 11)));
+        final List<Models.FileChangeItem> safeAgentChanges = agentChanges != null ? agentChanges : Collections.emptyList();
+        final boolean initGit = startOnGitTab || safeAgentChanges.isEmpty();
+        final boolean[] gitTabActive = {initGit};
+        final Map<String, String> draftCommitMsgs = new HashMap<>();
+        final Runnable[] renderAgentRef = new Runnable[1];
+        final Runnable[] renderGitRef = new Runnable[1];
+
+        // Canonical capsule segmented toggle: Agent Edits vs Git Uncommitted
+        LinearLayout seg = UiWidgets.segmentedControl(ctx, th,
+            new String[]{"agent", "git"},
+            new String[]{"Agent Edits (" + safeAgentChanges.size() + ")", "Git Uncommitted"},
+            initGit ? "git" : "agent", host.haptics(),
+            val -> {
+                if ("git".equals(val)) {
+                    if (renderGitRef[0] != null) renderGitRef[0].run();
+                } else {
+                    if (renderAgentRef[0] != null) renderAgentRef[0].run();
+                }
+            });
         LinearLayout.LayoutParams segLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         segLp.bottomMargin = Theme.dp(ctx, 10);
@@ -1054,26 +986,8 @@ final class FilesAndDiffSheets {
         body.setOrientation(LinearLayout.VERTICAL);
         sv.addView(body);
 
-        final List<Models.FileChangeItem> safeAgentChanges = agentChanges != null ? agentChanges : Collections.emptyList();
-        final TextView tabAgent = UiWidgets.text(ctx, "Agent Edits (" + safeAgentChanges.size() + ")", 12.5f, th.INK, true);
-        final TextView tabGit = UiWidgets.text(ctx, "Git Uncommitted", 12.5f, th.MUTED, false);
-        tabAgent.setGravity(Gravity.CENTER);
-        tabGit.setGravity(Gravity.CENTER);
-        tabAgent.setPadding(0, Theme.dp(ctx, 7), 0, Theme.dp(ctx, 7));
-        tabGit.setPadding(0, Theme.dp(ctx, 7), 0, Theme.dp(ctx, 7));
-        seg.addView(tabAgent, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        seg.addView(tabGit, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        final boolean[] gitTabActive = {false};
-        final Map<String, String> draftCommitMsgs = new HashMap<>();
-        final Runnable renderAgent = () -> {
+        renderAgentRef[0] = () -> {
             gitTabActive[0] = false;
-            tabAgent.setBackground(Theme.rect(th.SURFACE_HOVER, Color.TRANSPARENT, 0, Theme.dp(ctx, 8)));
-            tabAgent.setTextColor(th.INK);
-            tabAgent.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-            tabGit.setBackground(null);
-            tabGit.setTextColor(th.FAINT);
-            tabGit.setTypeface(Typeface.DEFAULT);
             float dens = ctx.getResources().getDisplayMetrics().density;
             FlipAnimator.Snapshot snap = FlipAnimator.capture(body);
             body.removeAllViews();
@@ -1086,15 +1000,17 @@ final class FilesAndDiffSheets {
             final boolean defaultCollapsed = safeAgentChanges.size() > 4;
             final List<Runnable> expandAllList = new ArrayList<>();
             final List<Runnable> collapseAllList = new ArrayList<>();
+            LinearLayout ctrlRow = new LinearLayout(ctx);
+            ctrlRow.setOrientation(LinearLayout.HORIZONTAL);
+            ctrlRow.setGravity(Gravity.CENTER_VERTICAL);
+            ctrlRow.setPadding(Theme.dp(ctx, 4), 0, 0, Theme.dp(ctx, 4));
+            ctrlRow.addView(UiWidgets.text(ctx, "Tap any diff line to comment", 11f, th.FAINT, false),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             if (safeAgentChanges.size() > 2) {
-                LinearLayout ctrlRow = new LinearLayout(ctx);
-                ctrlRow.setOrientation(LinearLayout.HORIZONTAL);
-                ctrlRow.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
-                ctrlRow.setPadding(0, 0, 0, Theme.dp(ctx, 4));
                 final boolean[] allOpen = {!defaultCollapsed};
                 final TextView toggleAllBtn = UiWidgets.boldText(ctx, allOpen[0] ? "Collapse all" : "Expand all", 11.5f, th.BLUE_TEXT);
                 toggleAllBtn.setPadding(Theme.dp(ctx, 8), Theme.dp(ctx, 5), Theme.dp(ctx, 8), Theme.dp(ctx, 5));
-                toggleAllBtn.setBackground(Theme.hoverBg(Color.TRANSPARENT, th.SURFACE_HOVER, Theme.dp(ctx, 7)));
+                toggleAllBtn.setBackground(th.hoverRowBg(ctx));
                 toggleAllBtn.setOnClickListener(v -> {
                     host.haptics().tick(v);
                     allOpen[0] = !allOpen[0];
@@ -1102,8 +1018,8 @@ final class FilesAndDiffSheets {
                     for (Runnable r : allOpen[0] ? expandAllList : collapseAllList) r.run();
                 });
                 ctrlRow.addView(toggleAllBtn);
-                body.addView(ctrlRow);
             }
+            body.addView(ctrlRow);
             for (final Models.FileChangeItem fc : safeAgentChanges) {
                 addDiffItemBlock(body, convId, safeAgentChanges, fc.name, fc.path, fc.added, fc.removed, fc.diff,
                     !defaultCollapsed, expandAllList, collapseAllList);
@@ -1111,15 +1027,8 @@ final class FilesAndDiffSheets {
             FlipAnimator.play(body, snap, FlipAnimator.listConfig(10f, dens));
         };
 
-        final Runnable[] renderGitRef = new Runnable[1];
         renderGitRef[0] = () -> {
             gitTabActive[0] = true;
-            tabGit.setBackground(Theme.rect(th.SURFACE_HOVER, Color.TRANSPARENT, 0, Theme.dp(ctx, 8)));
-            tabGit.setTextColor(th.INK);
-            tabGit.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-            tabAgent.setBackground(null);
-            tabAgent.setTextColor(th.FAINT);
-            tabAgent.setTypeface(Typeface.DEFAULT);
             float dens = ctx.getResources().getDisplayMetrics().density;
             FlipAnimator.Snapshot loadSnap = FlipAnimator.capture(body);
             body.removeAllViews();
@@ -1166,8 +1075,8 @@ final class FilesAndDiffSheets {
                     if (!rc.files.isEmpty()) {
                         boolean anyUnstaged = rc.unstagedCount > 0 || rc.stagedCount < rc.files.size();
                         TextView stageAllBtn = UiWidgets.boldText(ctx, anyUnstaged ? "Stage All" : "Unstage All", 11.5f, th.BLUE_TEXT);
-                        stageAllBtn.setPadding(Theme.dp(ctx, 10), Theme.dp(ctx, 6), Theme.dp(ctx, 10), Theme.dp(ctx, 6));
-                        stageAllBtn.setBackground(Theme.rect(th.BLUE_SUBTLE, Color.TRANSPARENT, 0, Theme.dp(ctx, 7)));
+                        stageAllBtn.setPadding(Theme.dp(ctx, 11), Theme.dp(ctx, 6), Theme.dp(ctx, 11), Theme.dp(ctx, 6));
+                        stageAllBtn.setBackground(th.chipDrawable(ctx, true));
                         Spring.attachPressSpring(stageAllBtn, 0.94f);
                         stageAllBtn.setOnClickListener(v -> {
                             host.haptics().tick(v);
@@ -1209,8 +1118,8 @@ final class FilesAndDiffSheets {
                             ? ("Commit " + rc.stagedCount + " Staged")
                             : ("Stage All & Commit (" + rc.files.size() + ")");
                         final TextView commitBtn = UiWidgets.boldText(ctx, commitLbl, 12f, th.ON_BLUE);
-                        commitBtn.setPadding(Theme.dp(ctx, 13), Theme.dp(ctx, 8), Theme.dp(ctx, 13), Theme.dp(ctx, 8));
-                        commitBtn.setBackground(Theme.rect(th.BLUE, Color.TRANSPARENT, 0, Theme.dp(ctx, 8)));
+                        commitBtn.setPadding(Theme.dp(ctx, 15), Theme.dp(ctx, 8), Theme.dp(ctx, 15), Theme.dp(ctx, 8));
+                        commitBtn.setBackground(th.primaryButtonBg(ctx));
                         commitBtn.setAlpha(initDraft.trim().isEmpty() ? 0.55f : 1f);
                         Spring.attachPressSpring(commitBtn, 0.95f);
                         commitEt.addTextChangedListener(MainIoAndExport.afterTextChanged(s -> {
@@ -1247,7 +1156,7 @@ final class FilesAndDiffSheets {
                             final boolean[] gAllOpen = {!gitDefaultCollapsed};
                             final TextView gToggle = UiWidgets.boldText(ctx, gAllOpen[0] ? "Collapse diffs" : "Expand diffs", 11.5f, th.BLUE_TEXT);
                             gToggle.setPadding(Theme.dp(ctx, 8), Theme.dp(ctx, 4), Theme.dp(ctx, 8), Theme.dp(ctx, 4));
-                            gToggle.setBackground(Theme.hoverBg(Color.TRANSPARENT, th.SURFACE_HOVER, Theme.dp(ctx, 7)));
+                            gToggle.setBackground(th.hoverRowBg(ctx));
                             gToggle.setOnClickListener(v -> {
                                 host.haptics().tick(v);
                                 gAllOpen[0] = !gAllOpen[0];
@@ -1287,13 +1196,8 @@ final class FilesAndDiffSheets {
 
             host.loadGitDiff(convId, applyRepos[0]);
         };
-        final Runnable renderGit = renderGitRef[0];
-
-        tabAgent.setOnClickListener(v -> { host.haptics().tick(v); renderAgent.run(); });
-        tabGit.setOnClickListener(v -> { host.haptics().tick(v); renderGit.run(); });
-
-        if (!startOnGitTab && !safeAgentChanges.isEmpty()) renderAgent.run();
-        else renderGit.run();
+        if (!initGit) renderAgentRef[0].run();
+        else renderGitRef[0].run();
     }
 
     private void addDiffItemBlock(LinearLayout body, final String convId, final List<Models.FileChangeItem> agentChanges,
@@ -1308,7 +1212,7 @@ final class FilesAndDiffSheets {
         fHdr.setOrientation(LinearLayout.HORIZONTAL);
         fHdr.setGravity(Gravity.CENTER_VERTICAL);
         fHdr.setPadding(Theme.dp(ctx, 4), Theme.dp(ctx, 8), Theme.dp(ctx, 2), Theme.dp(ctx, 6));
-        fHdr.setBackground(Theme.hoverBg(Color.TRANSPARENT, th.SURFACE_HOVER, Theme.dp(ctx, 8)));
+        fHdr.setBackground(th.hoverRowBg(ctx));
         FlipAnimator.tag(fHdr, "diff_hdr:" + title);
         fHdr.addView(UiWidgets.fileExtensionBadge(ctx, title, th));
 
@@ -1385,11 +1289,11 @@ final class FilesAndDiffSheets {
         final boolean hasDiff = gf.diff != null && !gf.diff.isEmpty();
         final boolean[] expanded = {initialExpanded};
 
-        // 2-line Git file card header so long paths NEVER crush!
+        // 2-line Git file header (clean borderless hover surface — no extra stacked box)
         LinearLayout fHdr = new LinearLayout(ctx);
         fHdr.setOrientation(LinearLayout.VERTICAL);
-        fHdr.setPadding(Theme.dp(ctx, 8), Theme.dp(ctx, 8), Theme.dp(ctx, 6), Theme.dp(ctx, 7));
-        fHdr.setBackground(Theme.hoverBg(th.SURFACE, th.SURFACE_HOVER, Theme.dp(ctx, 10)));
+        fHdr.setPadding(Theme.dp(ctx, 6), Theme.dp(ctx, 8), Theme.dp(ctx, 4), Theme.dp(ctx, 7));
+        fHdr.setBackground(th.hoverRowBg(ctx));
         LinearLayout.LayoutParams fhLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         fhLp.topMargin = Theme.dp(ctx, 6);
@@ -1440,8 +1344,10 @@ final class FilesAndDiffSheets {
         if (gf.removed > 0) line2.addView(UiWidgets.text(ctx, " -" + gf.removed, 11f, th.RED, true));
 
         TextView stageBtn = UiWidgets.boldText(ctx, gf.staged ? "Staged" : "Stage", 11.5f, gf.staged ? th.GREEN : th.BLUE_TEXT);
-        stageBtn.setPadding(Theme.dp(ctx, 9), Theme.dp(ctx, 5), Theme.dp(ctx, 9), Theme.dp(ctx, 5));
-        stageBtn.setBackground(Theme.rect(gf.staged ? th.GREEN_BG : th.BLUE_SUBTLE, Color.TRANSPARENT, 0, Theme.dp(ctx, 7)));
+        stageBtn.setPadding(Theme.dp(ctx, 11), Theme.dp(ctx, 5), Theme.dp(ctx, 11), Theme.dp(ctx, 5));
+        stageBtn.setBackground(gf.staged
+            ? th.chipDrawable(ctx, true, th.GREEN, th.GREEN_BG)
+            : th.chipDrawable(ctx, true));
         Spring.attachPressSpring(stageBtn, 0.92f);
         stageBtn.setOnClickListener(v -> {
             host.haptics().tick(v);
@@ -1573,7 +1479,7 @@ final class FilesAndDiffSheets {
             final String br = rc.branches.get(i);
             if (i > 0) list.addView(UiWidgets.hairline(ctx, th, 8));
             boolean cur = br.equals(rc.branch);
-            list.addView(ctrl.overviewRow("code", br, cur ? "Current" : "", cur ? th.GREEN : th.FAINT, v -> {
+            list.addView(ctrl.overviewRow(null, br, cur ? "Current" : "", cur ? th.GREEN : th.FAINT, v -> {
                 if (cur) return;
                 host.haptics().confirm(v);
                 Runnable doCheckout = () -> host.runExtendedGitAction(convId, rc.workspace, "checkout", "", "", false, br, false,
@@ -1651,8 +1557,8 @@ final class FilesAndDiffSheets {
             LinearLayout chip = new LinearLayout(ctx);
             chip.setOrientation(LinearLayout.HORIZONTAL);
             chip.setGravity(Gravity.CENTER_VERTICAL);
-            chip.setPadding(Theme.dp(ctx, 8), Theme.dp(ctx, 4), Theme.dp(ctx, 4), Theme.dp(ctx, 4));
-            chip.setBackground(Theme.rect(th.SURFACE, th.BORDER_SUBTLE, Math.max(1, Theme.dp(ctx, 1)), Theme.dp(ctx, 8)));
+            chip.setPadding(Theme.dp(ctx, 10), Theme.dp(ctx, 4), Theme.dp(ctx, 4), Theme.dp(ctx, 4));
+            chip.setBackground(th.chipDrawable(ctx, false));
 
             TextView stageTv = UiWidgets.boldText(ctx, "Stage Hunk " + (hIdx + 1), 11f, th.BLUE_TEXT);
             stageTv.setPadding(Theme.dp(ctx, 2), Theme.dp(ctx, 2), Theme.dp(ctx, 6), Theme.dp(ctx, 2));

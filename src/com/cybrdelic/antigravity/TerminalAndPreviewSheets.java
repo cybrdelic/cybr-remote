@@ -2,7 +2,6 @@ package com.cybrdelic.antigravity;
 
 import android.content.Context;
 import android.graphics.Color;
-import android.graphics.Typeface;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
@@ -83,9 +82,10 @@ final class TerminalAndPreviewSheets {
         final StringBuilder outputBuf = new StringBuilder();
         final int[] genHolder = {0};
 
-        final TextView statusBadge = UiWidgets.boldText(ctx, "Ready", 11f, th.MUTED);
-        statusBadge.setPadding(Theme.dp(ctx, 8), Theme.dp(ctx, 4), Theme.dp(ctx, 8), Theme.dp(ctx, 4));
-        statusBadge.setBackground(Theme.rect(th.SURFACE_ALT, Color.TRANSPARENT, 0, Theme.dp(ctx, 99)));
+        final TextView statusBadge = UiWidgets.boldText(ctx, "", 11f, th.MUTED);
+        statusBadge.setPadding(Theme.dp(ctx, 9), Theme.dp(ctx, 4), Theme.dp(ctx, 9), Theme.dp(ctx, 4));
+        statusBadge.setBackground(Theme.rect(th.SURFACE_ALT, Color.TRANSPARENT, 0, Theme.dp(ctx, Theme.R_CAPSULE)));
+        statusBadge.setVisibility(View.GONE);
         LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         sbLp.rightMargin = Theme.dp(ctx, 6);
@@ -101,9 +101,8 @@ final class TerminalAndPreviewSheets {
         cwdRow.setOrientation(LinearLayout.HORIZONTAL);
         cwdRow.setGravity(Gravity.CENTER_VERTICAL);
         cwdRow.setPadding(Theme.dp(ctx, 10), Theme.dp(ctx, 7), Theme.dp(ctx, 10), Theme.dp(ctx, 7));
-        cwdRow.setBackground(Theme.hoverBg(th.SURFACE, th.SURFACE_HOVER, Theme.dp(ctx, 10)));
+        cwdRow.setBackground(th.surfaceDrawable(ctx));
         cwdRow.setClickable(true);
-        Spring.attachPressSpring(cwdRow, 0.985f);
         ImageView fIc = new ImageView(ctx);
         fIc.setImageDrawable(new AgIcons("folder", th.BLUE_TEXT).size(Theme.dp(ctx, 14)));
         cwdRow.addView(fIc, new LinearLayout.LayoutParams(Theme.dp(ctx, 14), Theme.dp(ctx, 14)));
@@ -117,7 +116,7 @@ final class TerminalAndPreviewSheets {
 
         TextView copyBtn = UiWidgets.text(ctx, "Copy", 11.5f, th.MUTED, true);
         copyBtn.setPadding(Theme.dp(ctx, 8), Theme.dp(ctx, 4), Theme.dp(ctx, 8), Theme.dp(ctx, 4));
-        copyBtn.setBackground(Theme.hoverBg(Color.TRANSPARENT, th.SURFACE_HOVER, Theme.dp(ctx, 7)));
+        copyBtn.setBackground(th.hoverRowBg(ctx));
         copyBtn.setOnClickListener(v -> {
             host.haptics().tick(v);
             UiWidgets.copyText(ctx, outputBuf.toString());
@@ -126,7 +125,7 @@ final class TerminalAndPreviewSheets {
 
         TextView clearBtn = UiWidgets.text(ctx, "Clear", 11.5f, th.MUTED, true);
         clearBtn.setPadding(Theme.dp(ctx, 8), Theme.dp(ctx, 4), Theme.dp(ctx, 4), Theme.dp(ctx, 4));
-        clearBtn.setBackground(Theme.hoverBg(Color.TRANSPARENT, th.SURFACE_HOVER, Theme.dp(ctx, 7)));
+        clearBtn.setBackground(th.hoverRowBg(ctx));
         cwdRow.addView(clearBtn);
 
         cwdRow.setOnClickListener(v -> {
@@ -154,7 +153,7 @@ final class TerminalAndPreviewSheets {
 
         // Live streaming monospace console
         final ScrollView consoleSv = ctrl.makeSheetScroll(310);
-        consoleSv.setBackground(Theme.rect(th.BG, th.BORDER_SUBTLE, Math.max(1, Theme.dp(ctx, 1)), Theme.dp(ctx, 12)));
+        consoleSv.setBackground(th.codeWellDrawable(ctx));
         consoleSv.setPadding(Theme.dp(ctx, 11), Theme.dp(ctx, 10), Theme.dp(ctx, 11), Theme.dp(ctx, 10));
         final TextView consoleTv = new TextView(ctx);
         Typography.styleMono(consoleTv, false);
@@ -183,8 +182,8 @@ final class TerminalAndPreviewSheets {
         inputRow.addView(cmdEt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         final TextView runBtn = UiWidgets.boldText(ctx, "Run", 12.5f, th.ON_BLUE);
-        runBtn.setPadding(Theme.dp(ctx, 15), Theme.dp(ctx, 10), Theme.dp(ctx, 15), Theme.dp(ctx, 10));
-        runBtn.setBackground(Theme.rect(th.BLUE, Color.TRANSPARENT, 0, Theme.dp(ctx, 10)));
+        runBtn.setPadding(Theme.dp(ctx, 16), Theme.dp(ctx, 10), Theme.dp(ctx, 16), Theme.dp(ctx, 10));
+        runBtn.setBackground(th.primaryButtonBg(ctx));
         runBtn.setClickable(true);
         Spring.attachPressSpring(runBtn, 0.94f);
         LinearLayout.LayoutParams rbLp = new LinearLayout.LayoutParams(
@@ -197,20 +196,18 @@ final class TerminalAndPreviewSheets {
             host.haptics().tick(v);
             outputBuf.setLength(0);
             consoleTv.setText("");
-            statusBadge.setText("Ready");
-            statusBadge.setTextColor(th.MUTED);
-            statusBadge.setBackground(Theme.rect(th.SURFACE_ALT, Color.TRANSPARENT, 0, Theme.dp(ctx, 99)));
+            statusBadge.setVisibility(View.GONE);
         });
 
         final Runnable updateRunBtn = () -> {
             if (running[0]) {
                 runBtn.setText("Stop");
                 runBtn.setTextColor(Theme.contrastOn(th.RED));
-                runBtn.setBackground(Theme.rect(th.RED, Color.TRANSPARENT, 0, Theme.dp(ctx, 10)));
+                runBtn.setBackground(th.destructiveButtonBg(ctx));
             } else {
                 runBtn.setText("Run");
                 runBtn.setTextColor(th.ON_BLUE);
-                runBtn.setBackground(Theme.rect(th.BLUE, Color.TRANSPARENT, 0, Theme.dp(ctx, 10)));
+                runBtn.setBackground(th.primaryButtonBg(ctx));
             }
         };
 
@@ -234,9 +231,10 @@ final class TerminalAndPreviewSheets {
                             running[0] = false;
                             updateRunBtn.run();
                             int ec = s.exitCode != null ? s.exitCode : 0;
+                            statusBadge.setVisibility(View.VISIBLE);
                             statusBadge.setText(ec == 0 ? "Exit 0" : ("Exit " + ec));
                             statusBadge.setTextColor(ec == 0 ? th.GREEN : th.RED);
-                            statusBadge.setBackground(Theme.rect(ec == 0 ? th.GREEN_BG : th.RED_BG, Color.TRANSPARENT, 0, Theme.dp(ctx, 99)));
+                            statusBadge.setBackground(Theme.rect(ec == 0 ? th.GREEN_BG : th.RED_BG, Color.TRANSPARENT, 0, Theme.dp(ctx, Theme.R_CAPSULE)));
                         } else {
                             MAIN.postDelayed(pollFallbackRef[0], 1100L);
                         }
@@ -259,9 +257,10 @@ final class TerminalAndPreviewSheets {
             consoleTv.setTextColor(th.INK);
             consoleTv.setText(outputBuf.toString());
             consoleSv.post(() -> consoleSv.fullScroll(View.FOCUS_DOWN));
+            statusBadge.setVisibility(View.VISIBLE);
             statusBadge.setText("Running");
             statusBadge.setTextColor(th.GREEN);
-            statusBadge.setBackground(Theme.rect(th.GREEN_BG, Color.TRANSPARENT, 0, Theme.dp(ctx, 99)));
+            statusBadge.setBackground(Theme.rect(th.GREEN_BG, Color.TRANSPARENT, 0, Theme.dp(ctx, Theme.R_CAPSULE)));
 
             IO_EXEC.execute(() -> {
                 try {
@@ -284,9 +283,10 @@ final class TerminalAndPreviewSheets {
                                 running[0] = false;
                                 updateRunBtn.run();
                                 int ec = exitCode != null ? exitCode : 0;
+                                statusBadge.setVisibility(View.VISIBLE);
                                 statusBadge.setText(ec == 0 ? "Exit 0" : ("Exit " + ec));
                                 statusBadge.setTextColor(ec == 0 ? th.GREEN : th.RED);
-                                statusBadge.setBackground(Theme.rect(ec == 0 ? th.GREEN_BG : th.RED_BG, Color.TRANSPARENT, 0, Theme.dp(ctx, 99)));
+                                statusBadge.setBackground(Theme.rect(ec == 0 ? th.GREEN_BG : th.RED_BG, Color.TRANSPARENT, 0, Theme.dp(ctx, Theme.R_CAPSULE)));
                             }
                         };
                         if (sess.output != null && !sess.output.isEmpty()) {
@@ -304,9 +304,10 @@ final class TerminalAndPreviewSheets {
                         updateRunBtn.run();
                         outputBuf.append("[error] ").append(e.getMessage()).append('\n');
                         consoleTv.setText(outputBuf.toString());
+                        statusBadge.setVisibility(View.VISIBLE);
                         statusBadge.setText("Error");
                         statusBadge.setTextColor(th.RED);
-                        statusBadge.setBackground(Theme.rect(th.RED_BG, Color.TRANSPARENT, 0, Theme.dp(ctx, 99)));
+                        statusBadge.setBackground(Theme.rect(th.RED_BG, Color.TRANSPARENT, 0, Theme.dp(ctx, Theme.R_CAPSULE)));
                     });
                 }
             });
@@ -349,8 +350,8 @@ final class TerminalAndPreviewSheets {
             for (final String cmd : presets) {
                 TextView ch = UiWidgets.text(ctx, cmd, 11.5f, th.MUTED, true);
                 Typography.styleMono(ch, true);
-                ch.setPadding(Theme.dp(ctx, 10), Theme.dp(ctx, 6), Theme.dp(ctx, 10), Theme.dp(ctx, 6));
-                ch.setBackground(Theme.hoverBorderedBg(th.SURFACE, th.SURFACE_HOVER, th.BORDER_SUBTLE, Math.max(1, Theme.dp(ctx, 1)), Theme.dp(ctx, 8)));
+                ch.setPadding(Theme.dp(ctx, 11), Theme.dp(ctx, 6), Theme.dp(ctx, 11), Theme.dp(ctx, 6));
+                ch.setBackground(th.chipDrawable(ctx, false));
                 ch.setClickable(true);
                 Spring.attachPressSpring(ch, 0.94f);
                 ch.setOnClickListener(v -> {
@@ -413,8 +414,8 @@ final class TerminalAndPreviewSheets {
         portEt.setImeOptions(EditorInfo.IME_ACTION_GO);
         portBar.addView(portEt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         TextView openBtn = UiWidgets.boldText(ctx, "Open", 12.5f, th.ON_BLUE);
-        openBtn.setPadding(Theme.dp(ctx, 14), Theme.dp(ctx, 10), Theme.dp(ctx, 14), Theme.dp(ctx, 10));
-        openBtn.setBackground(Theme.rect(th.BLUE, Color.TRANSPARENT, 0, Theme.dp(ctx, 10)));
+        openBtn.setPadding(Theme.dp(ctx, 16), Theme.dp(ctx, 10), Theme.dp(ctx, 16), Theme.dp(ctx, 10));
+        openBtn.setBackground(th.primaryButtonBg(ctx));
         openBtn.setClickable(true);
         Spring.attachPressSpring(openBtn, 0.94f);
         Runnable openManual = () -> {
@@ -460,18 +461,16 @@ final class TerminalAndPreviewSheets {
                             return;
                         }
                         list.addView(ctrl.sectionHeader("Detected PC servers"));
-                        LinearLayout card = ctrl.makeCardBox();
                         for (int i = 0; i < ports.size(); i++) {
                             final Models.PreviewPortItem p = ports.get(i);
-                            if (i > 0) card.addView(UiWidgets.hairline(ctx, th, 8));
-                            card.addView(ctrl.overviewRow("globe", "localhost:" + p.port, p.label,
+                            if (i > 0) list.addView(UiWidgets.hairline(ctx, th, 6));
+                            list.addView(ctrl.overviewRow(null, "localhost:" + p.port, p.label,
                                 p.common ? th.BLUE_TEXT : th.FAINT, v -> {
                                     host.haptics().tick(v);
                                     ctrl.pushSheetBack(() -> showDevPreviewSheet(0));
                                     openPortWebPreview(p.port, p.label + " (:" + p.port + ")");
                                 }));
                         }
-                        list.addView(card);
                     });
                 } catch (Exception e) {
                     MAIN.post(() -> {
@@ -511,7 +510,7 @@ final class TerminalAndPreviewSheets {
         sheet.addView(urlSub);
 
         FrameLayout hostFrame = new FrameLayout(ctx);
-        hostFrame.setBackground(Theme.rect(th.BG, th.BORDER_SUBTLE, Math.max(1, Theme.dp(ctx, 1)), Theme.dp(ctx, 12)));
+        hostFrame.setBackground(th.codeWellDrawable(ctx));
         hostFrame.setClipToOutline(true);
 
         final WebView wv = new WebView(ctx);
@@ -570,8 +569,8 @@ final class TerminalAndPreviewSheets {
         final Theme th = host.theme();
         final Runnable[] reloadRef = new Runnable[1];
         TextView addBtn = UiWidgets.boldText(ctx, "+ New", 12f, th.BLUE_TEXT);
-        addBtn.setPadding(Theme.dp(ctx, 10), Theme.dp(ctx, 5), Theme.dp(ctx, 10), Theme.dp(ctx, 5));
-        addBtn.setBackground(Theme.rect(th.BLUE_SUBTLE, Color.TRANSPARENT, 0, Theme.dp(ctx, 8)));
+        addBtn.setPadding(Theme.dp(ctx, 11), Theme.dp(ctx, 5), Theme.dp(ctx, 11), Theme.dp(ctx, 5));
+        addBtn.setBackground(th.chipDrawable(ctx, true));
         addBtn.setClickable(true);
         Spring.attachPressSpring(addBtn, 0.94f);
 
@@ -609,17 +608,15 @@ final class TerminalAndPreviewSheets {
                             list.addView(ctrl.emptyState("code", "No saved macros", "Tap + New to create a reusable / prompt template."));
                             return;
                         }
-                        LinearLayout card = ctrl.makeCardBox();
                         for (int i = 0; i < macros.size(); i++) {
                             final Models.PromptMacroItem m = macros.get(i);
-                            if (i > 0) card.addView(UiWidgets.hairline(ctx, th, 8));
+                            if (i > 0) list.addView(UiWidgets.hairline(ctx, th, 6));
                             LinearLayout row = new LinearLayout(ctx);
                             row.setOrientation(LinearLayout.HORIZONTAL);
                             row.setGravity(Gravity.CENTER_VERTICAL);
                             row.setPadding(Theme.dp(ctx, 6), Theme.dp(ctx, 10), Theme.dp(ctx, 4), Theme.dp(ctx, 10));
-                            row.setBackground(Theme.hoverBg(Color.TRANSPARENT, th.SURFACE_HOVER, Theme.dp(ctx, 10)));
+                            row.setBackground(th.hoverRowBg(ctx));
                             row.setClickable(true);
-                            Spring.attachPressSpring(row, 0.985f);
                             row.setOnClickListener(v -> {
                                 host.haptics().confirm(v);
                                 String expanded = ShareIntentHelper.expandMacroBody(ctx, m.body, workspaceLabel);
@@ -668,9 +665,8 @@ final class TerminalAndPreviewSheets {
                                     }
                                 });
                             }));
-                            card.addView(row);
+                            list.addView(row);
                         }
-                        list.addView(card);
                     });
                 } catch (Exception e) {
                     MAIN.post(() -> {
@@ -714,7 +710,7 @@ final class TerminalAndPreviewSheets {
         final TextView saveBtn = UiWidgets.boldText(ctx, "Save Macro", 13f, th.ON_BLUE);
         saveBtn.setGravity(Gravity.CENTER);
         saveBtn.setPadding(0, Theme.dp(ctx, 11), 0, Theme.dp(ctx, 11));
-        saveBtn.setBackground(Theme.rect(th.BLUE, Color.TRANSPARENT, 0, Theme.dp(ctx, 10)));
+        saveBtn.setBackground(th.primaryButtonBg(ctx));
         saveBtn.setClickable(true);
         Spring.attachPressSpring(saveBtn, 0.96f);
         saveBtn.setOnClickListener(v -> {

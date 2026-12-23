@@ -3,8 +3,6 @@ package com.cybrdelic.antigravity;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.ColorMatrix;
-import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
@@ -18,14 +16,12 @@ import android.view.View;
 import android.view.ViewTreeObserver;
 
 /**
- * Hardware-accelerated Apple Liquid Glass optical lens View.
- * Samples the live backdrop pixels behind the floating glass element and applies:
- *  - Snappy GPU vibrancy + optical frosting (API 31+)
- *  - 3D curved meniscus SDF surface normals (AGSL API 33+)
- *  - Snell's Law interior magnification + curved-edge optical refraction
- *  - Multi-wavelength RGB chromatic dispersion + thin-film spectral diffraction
- *  - Schlick Fresnel specular reflection, studio overhead softbox arc, and edge caustics
- *  - Valid premultiplied translucent compositing over hardware-blurred launcher windows
+ * Restrained, physically clean Apple-style refractive Liquid Glass lens View.
+ * Samples live backdrop pixels behind floating chrome and applies:
+ *  - Soft GPU blur via scaled RenderNode (API 31+)
+ *  - Gentle neutral meniscus refraction (zero RGB color fringing or oil-slick rainbows)
+ *  - Clean smoked-obsidian / luminous-white glaze + directional 1px neutral specular rim
+ *  - Valid premultiplied translucent compositing for optional transparent-launcher mode
  */
 final class LiquidGlassLensView extends View {
     private static final String AGSL_LIQUID_LENS =
@@ -36,7 +32,6 @@ final class LiquidGlassLensView extends View {
         "uniform float4 uAccent;\n" +
         "uniform float  uDensity;\n" +
         "uniform float  uRefractPx;\n" +
-        "uniform float  uDispersionPx;\n" +
         "uniform float  uPressed;\n" +
         "uniform float  uLightMode;\n" +
         "uniform float  uTranslucent;\n" +
@@ -61,104 +56,49 @@ final class LiquidGlassLensView extends View {
         "\n" +
         "    float2 uv = fragCoord / size;\n" +
         "    float rimDepth = max(0.0, -d);\n" +
-        "    float bevelW = clamp(15.0 * uDensity, 4.0, maxR * 0.52);\n" +
+        "    float bevelW = clamp(10.0 * uDensity, 3.0, maxR * 0.42);\n" +
         "    float t = clamp(rimDepth / max(bevelW, 1.0), 0.0, 1.0);\n" +
+        "    float edgeFactor = 1.0 - t;\n" +
         "\n" +
-        "    // Analytical SDF finite-difference outward gradient\n" +
-        "    float eps = 1.6;\n" +
+        "    float eps = 1.5;\n" +
         "    float dx = sdRoundBox(p + float2(eps, 0.0), halfSize, rr) - sdRoundBox(p - float2(eps, 0.0), halfSize, rr);\n" +
         "    float dy = sdRoundBox(p + float2(0.0, eps), halfSize, rr) - sdRoundBox(p - float2(0.0, eps), halfSize, rr);\n" +
         "    float2 g = float2(dx, dy);\n" +
-        "    float gLen = max(length(g), 0.0001);\n" +
-        "    float2 grad = g / gLen;\n" +
+        "    float2 grad = g / max(length(g), 0.0001);\n" +
         "\n" +
-        "    // 3D hemispherical meniscus surface normal\n" +
-        "    float edgeFactor = 1.0 - t;\n" +
-        "    float slope = pow(edgeFactor, 1.15) * 0.92;\n" +
-        "    float3 N = normalize(float3(grad * slope, mix(1.0, 0.34, pow(edgeFactor, 1.4))));\n" +
-        "\n" +
-        "    // 1. Optical Refraction: barrel/meniscus lens displacement + gentle interior magnification\n" +
-        "    float2 maxCoord = max(size - float2(1.5, 1.5), float2(1.5, 1.5));\n" +
+        "    // 1. Clean neutral optical edge refraction (zero chromatic RGB split)\n" +
         "    float2 minCoord = float2(1.5, 1.5);\n" +
-        "    float bend = pow(edgeFactor, 1.45) * (uRefractPx * (1.0 + uPressed * 0.25));\n" +
-        "    float2 interiorMag = (fragCoord - halfSize) * 0.026;\n" +
-        "    float2 baseSample = fragCoord - grad * bend - interiorMag;\n" +
+        "    float2 maxCoord = max(size - float2(1.5, 1.5), minCoord);\n" +
+        "    float bend = pow(edgeFactor, 1.8) * (uRefractPx * (1.0 + uPressed * 0.18));\n" +
+        "    float2 sampleCoord = clamp(fragCoord - grad * bend, minCoord, maxCoord);\n" +
+        "    half4 sampled = uContent.eval(sampleCoord);\n" +
+        "    float3 transmitted = float3(sampled.rgb) * (uLightMode > 0.5 ? 1.0 : 0.84);\n" +
         "\n" +
-        "    // 2. Chromatic Dispersion (R / G / B split along curved meniscus bevel)\n" +
-        "    float radialDisp = length(uv - 0.5) * 0.28;\n" +
-        "    float disp = (pow(edgeFactor, 1.25) * 0.85 + radialDisp * 0.35) * uDispersionPx;\n" +
-        "    float2 dispDir = grad * disp;\n" +
-        "    half4 sR = uContent.eval(clamp(baseSample + dispDir, minCoord, maxCoord));\n" +
-        "    half4 sG = uContent.eval(clamp(baseSample, minCoord, maxCoord));\n" +
-        "    half4 sB = uContent.eval(clamp(baseSample - dispDir, minCoord, maxCoord));\n" +
-        "    float3 refracted = float3(sR.r, sG.g, sB.b);\n" +
-        "\n" +
-        "    // Total-internal-reflection bounce sample from opposite inner edge\n" +
-        "    half4 tirSample = uContent.eval(clamp(fragCoord + grad * (7.5 * uDensity), minCoord, maxCoord));\n" +
-        "    float edgeBounce = exp(-pow((rimDepth - 3.0 * uDensity) / max(3.2 * uDensity, 1.0), 2.0));\n" +
-        "    refracted = mix(refracted, max(refracted, float3(tirSample.rgb) * 1.04), edgeBounce * 0.26);\n" +
-        "\n" +
-        "    // Beer-Lambert smoked dark crystal absorption\n" +
-        "    float3 transmitted = refracted * (uLightMode > 0.5 ? 1.0 : 0.72);\n" +
-        "\n" +
-        "    // 3. Schlick Fresnel + Studio Overhead Specular Reflection Arc\n" +
-        "    float ndotv = clamp(N.z, 0.0, 1.0);\n" +
-        "    float fresnel = 0.03 + 0.97 * pow(1.0 - ndotv, 2.9);\n" +
-        "    float3 R = reflect(float3(0.0, 0.0, -1.0), N);\n" +
-        "    float studioBand = exp(-pow((R.y + 0.36) * 3.6, 2.0)) * clamp(0.75 - abs(R.x) * 0.45, 0.0, 1.0);\n" +
-        "    float specLobe = pow(max(dot(R, normalize(float3(-0.32, -0.78, 0.54))), 0.0), 18.0);\n" +
-        "    float botBounceLobe = pow(max(dot(R, normalize(float3(0.45, 0.72, 0.52))), 0.0), 10.0);\n" +
-        "\n" +
-        "    // 4. Thin-film Spectral Diffraction iridescence along the grazing meniscus rim\n" +
-        "    float phase = dot(grad, float2(1.35, 0.95)) * 4.2 + edgeFactor * 6.0 + (uv.x * 2.4 - uv.y * 1.6);\n" +
-        "    float3 spectral = 0.5 + 0.5 * cos(phase + float3(0.0, 2.094, 4.188));\n" +
-        "    float diffMask = pow(edgeFactor, 1.75) * fresnel;\n" +
-        "    float topMeniscus = exp(-rimDepth / max(1.8 * uDensity, 1.0))\n" +
-        "                      * exp(-pow(uv.y / 0.28, 2.0))\n" +
-        "                      * (0.45 + 0.55 * sin(clamp(uv.x, 0.0, 1.0) * 3.14159));\n" +
-        "    float3 refCol = mix(float3(0.88, 0.93, 1.0), uAccent.rgb, 0.28);\n" +
+        "    // 2. Subtle top-lit depth + razor-clean 1px neutral Fresnel rim\n" +
+        "    float topLight = clamp(1.0 - uv.y * 1.15, 0.0, 1.0);\n" +
+        "    float sheen = pow(topLight, 2.2) * (uLightMode > 0.5 ? 0.08 : 0.035);\n" +
         "    float strokeMask = smoothstep(0.95 * uDensity, 0.0, rimDepth);\n" +
-        "    float rimDir = clamp(1.0 - (uv.x * 0.45 + uv.y * 0.60), 0.14, 1.0);\n" +
-        "    float3 crispRim = mix(uAccent.rgb * 0.55 + 0.18, float3(0.84, 0.90, 0.98), rimDir * 0.68);\n" +
+        "    float rimDir = clamp(1.0 - (uv.x * 0.25 + uv.y * 0.85), 0.16, 1.0);\n" +
+        "    float3 rimCol = uLightMode > 0.5\n" +
+        "        ? mix(float3(0.84, 0.86, 0.90), float3(1.0, 1.0, 1.0), rimDir)\n" +
+        "        : mix(float3(0.24, 0.26, 0.30), float3(0.76, 0.80, 0.86), rimDir * 0.65);\n" +
+        "    float rimAmt = strokeMask * (uLightMode > 0.5 ? mix(0.24, 0.68, rimDir) : mix(0.10, 0.26, rimDir));\n" +
         "\n" +
         "    if (uTranslucent > 0.5) {\n" +
-        "        // Valid premultiplied smoked-crystal compositing over hardware-blurred launcher backdrop (zero blotches)\n" +
-        "        float contentA = clamp(max(float(sG.a), max(float(sR.a), float(sB.a))), 0.0, 1.0);\n" +
-        "        float glassA = clamp(uTint.a + uPressed * 0.08, 0.0, 0.92);\n" +
+        "        float contentA = clamp(float(sampled.a), 0.0, 1.0);\n" +
+        "        float glassA = clamp(uTint.a + uPressed * 0.06, 0.0, 0.92);\n" +
         "        float3 premulRgb = transmitted * (1.0 - glassA) + uTint.rgb * glassA;\n" +
         "        float outA = clamp(glassA + contentA * (1.0 - glassA), 0.0, 0.95);\n" +
-        "\n" +
-        "        float sceneLum = max(dot(refracted, float3(0.299, 0.587, 0.114)), uLightMode > 0.5 ? 0.55 : 0.24);\n" +
-        "        float3 diffraction = spectral * diffMask * (0.12 + 0.24 * sceneLum);\n" +
-        "        float3 specAdd = refCol * (fresnel * (0.09 + 0.26 * studioBand)\n" +
-        "                                 + specLobe * 0.20\n" +
-        "                                 + topMeniscus * (uLightMode > 0.5 ? 0.30 : 0.15))\n" +
-        "                       + uAccent.rgb * (botBounceLobe * 0.12 * fresnel)\n" +
-        "                       + diffraction;\n" +
-        "        float specLum = clamp(max(specAdd.r, max(specAdd.g, specAdd.b)), 0.0, 0.45);\n" +
-        "        premulRgb += specAdd;\n" +
-        "        outA = clamp(outA + specLum * 0.40, 0.0, 0.96);\n" +
-        "\n" +
-        "        float rimAmt = strokeMask * mix(0.08, 0.30, rimDir);\n" +
-        "        float3 rimCol = clamp(crispRim + diffraction * 0.35, 0.0, 1.0);\n" +
+        "        premulRgb += float3(1.0) * (sheen * outA);\n" +
         "        premulRgb = premulRgb * (1.0 - rimAmt) + rimCol * rimAmt;\n" +
         "        outA = clamp(outA * (1.0 - rimAmt) + rimAmt, 0.0, 0.98);\n" +
         "        premulRgb = min(clamp(premulRgb, 0.0, 1.0), float3(outA));\n" +
         "        return half4(half3(premulRgb * aa), half(outA * aa));\n" +
         "    }\n" +
         "\n" +
-        "    // Opaque theme backdrop path (exact original v3.9 optics)\n" +
-        "    float sceneLum = dot(refracted, float3(0.299, 0.587, 0.114));\n" +
-        "    float3 diffraction = spectral * diffMask * (0.14 + 0.30 * sceneLum);\n" +
-        "    float3 col = mix(transmitted, uTint.rgb, clamp(uTint.a + uPressed * 0.08, 0.0, 0.96));\n" +
-        "    col += refCol * (fresnel * (0.09 + 0.26 * studioBand) + specLobe * 0.20 + topMeniscus * (uLightMode > 0.5 ? 0.30 : 0.13));\n" +
-        "    col += uAccent.rgb * (botBounceLobe * 0.12 * fresnel);\n" +
-        "    col += diffraction;\n" +
-        "    col = mix(col, crispRim + diffraction * 0.35, strokeMask * mix(0.06, 0.24, rimDir));\n" +
-        "\n" +
-        "    float frostMask = smoothstep(0.78, 0.90, uTint.a);\n" +
-        "    float grain = fract(sin(dot(fragCoord, float2(12.9898, 78.233))) * 43758.5453) - 0.5;\n" +
-        "    col += grain * frostMask * (uLightMode > 0.5 ? 0.008 : 0.015);\n" +
+        "    float3 col = mix(transmitted, uTint.rgb, clamp(uTint.a + uPressed * 0.06, 0.0, 0.94));\n" +
+        "    col += float3(1.0) * sheen;\n" +
+        "    col = mix(col, rimCol, rimAmt);\n" +
         "    col = clamp(col, 0.0, 1.0);\n" +
         "    return half4(half3(col * aa), half(aa));\n" +
         "}\n";
@@ -169,8 +109,7 @@ final class LiquidGlassLensView extends View {
     private float[] radiiPx = new float[]{48f, 48f, 48f, 48f};
     private final float[] fallbackRadii8 = new float[8];
     private float blurPx = 14f;
-    private float refractDp = 22f;
-    private float dispersionDp = 4.2f;
+    private float refractDp = 6f;
     private int tintColor = 0x9015171B;
     private int accentColor = 0xFF60A5FA;
     private boolean lightMode = false;
@@ -243,7 +182,7 @@ final class LiquidGlassLensView extends View {
         this.density = ctx.getResources().getDisplayMetrics().density;
         setWillNotDraw(false);
         this.fallbackStrokePaint.setStyle(Paint.Style.STROKE);
-        this.fallbackStrokePaint.setStrokeWidth(Math.max(1f, 1.15f * density));
+        this.fallbackStrokePaint.setStrokeWidth(Math.max(1f, 0.85f * density));
         if (Build.VERSION.SDK_INT >= 33) {
             try {
                 this.lensShader = new RuntimeShader(AGSL_LIQUID_LENS);
@@ -281,13 +220,12 @@ final class LiquidGlassLensView extends View {
                    float blurPx, float refractDp, float dispersionDp,
                    int tintColor, int accentColor, boolean lightMode) {
         this.density = getResources().getDisplayMetrics().density;
-        this.fallbackStrokePaint.setStrokeWidth(Math.max(1f, 1.15f * density));
+        this.fallbackStrokePaint.setStrokeWidth(Math.max(1f, 0.85f * density));
         this.radiiPx = new float[]{
             tlDp * density, trDp * density, brDp * density, blDp * density
         };
-        this.blurPx = Math.max(0f, Math.min(64f, blurPx));
-        this.refractDp = refractDp;
-        this.dispersionDp = dispersionDp;
+        this.blurPx = Math.max(0f, Math.min(48f, blurPx));
+        this.refractDp = Math.max(0f, Math.min(8f, refractDp));
         this.tintColor = tintColor;
         this.accentColor = accentColor;
         this.lightMode = lightMode;
@@ -300,7 +238,7 @@ final class LiquidGlassLensView extends View {
     }
 
     void setBlurRadiusPx(float px) {
-        float c = Math.max(0f, Math.min(64f, px));
+        float c = Math.max(0f, Math.min(48f, px));
         if (Math.abs(c - this.blurPx) > 0.5f) {
             this.blurPx = c;
             this.appliedBlurPx = -1f;
@@ -390,18 +328,11 @@ final class LiquidGlassLensView extends View {
         try {
             if (blurBackdropNode != null && Math.abs(appliedBlurPx - blurPx) > 0.4f) {
                 appliedBlurPx = blurPx;
-                RenderEffect preFx = null;
                 if (blurPx > 0.5f) {
                     float sb = Math.max(1f, blurPx * BLUR_DOWNSCALE);
-                    preFx = RenderEffect.createBlurEffect(sb, sb, Shader.TileMode.CLAMP);
-                }
-                if (!translucentBackdrop) {
-                    ColorMatrix cm = new ColorMatrix();
-                    cm.setSaturation(lightMode ? 1.18f : 1.24f);
-                    RenderEffect vibFx = RenderEffect.createColorFilterEffect(new ColorMatrixColorFilter(cm));
-                    blurBackdropNode.setRenderEffect(preFx != null ? RenderEffect.createChainEffect(vibFx, preFx) : vibFx);
+                    blurBackdropNode.setRenderEffect(RenderEffect.createBlurEffect(sb, sb, Shader.TileMode.CLAMP));
                 } else {
-                    blurBackdropNode.setRenderEffect(preFx);
+                    blurBackdropNode.setRenderEffect(null);
                 }
             }
             lensShader.setFloatUniform("uSize", (float) w, (float) h);
@@ -410,12 +341,10 @@ final class LiquidGlassLensView extends View {
             setRgba(lensShader, "uAccent", accentColor);
             lensShader.setFloatUniform("uDensity", density);
             lensShader.setFloatUniform("uRefractPx", refractDp * density);
-            lensShader.setFloatUniform("uDispersionPx", dispersionDp * density);
             lensShader.setFloatUniform("uPressed", pressedState ? 1f : 0f);
             lensShader.setFloatUniform("uLightMode", lightMode ? 1f : 0f);
             lensShader.setFloatUniform("uTranslucent", translucentBackdrop ? 1f : 0f);
-            RenderEffect lensFx = RenderEffect.createRuntimeShaderEffect(lensShader, "uContent");
-            setRenderEffect(lensFx);
+            setRenderEffect(RenderEffect.createRuntimeShaderEffect(lensShader, "uContent"));
         } catch (Throwable ignored) {
             lensShader = null;
             setRenderEffect(null);
@@ -453,7 +382,7 @@ final class LiquidGlassLensView extends View {
                             if (giSource != null) {
                                 giSource.drawStaticInto(rc);
                             } else {
-                                rc.drawColor(lightMode ? 0xFFF5F5F7 : 0xFF0A0B0E);
+                                rc.drawColor(lightMode ? 0xFFF5F5F7 : 0xFF0C0D0F);
                             }
                         }
                         rc.scale(sw / (float) w, sh / (float) h);
@@ -499,7 +428,7 @@ final class LiquidGlassLensView extends View {
         fallbackPath.addRoundRect(fallbackBounds, fallbackRadii8, Path.Direction.CW);
         fallbackFillPaint.setColor(tintColor);
         canvas.drawPath(fallbackPath, fallbackFillPaint);
-        fallbackStrokePaint.setColor(Theme.blendRgb(lightMode ? 0xD0FFFFFF : 0x52FFFFFF, accentColor, 0.25f));
+        fallbackStrokePaint.setColor(lightMode ? 0x26000000 : 0x22FFFFFF);
         canvas.drawPath(fallbackPath, fallbackStrokePaint);
     }
 }

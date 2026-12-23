@@ -1,6 +1,5 @@
 package com.cybrdelic.antigravity;
 
-import android.animation.ObjectAnimator;
 import android.animation.ValueAnimator;
 import android.content.ContentResolver;
 import android.content.ContentValues;
@@ -63,6 +62,20 @@ final class MediaViewer {
     private static final int MODE_VIDEO = 2;
     private static final int MODE_AUDIO = 3;
 
+    // Unified dark-theater lightbox palette (single source of truth; zero drifting grays/blues)
+    private static final int LB_CANVAS = 0xFF0A0B0E;
+    private static final int LB_CHROME = 0xCC0A0B0E;
+    private static final int LB_DISC_BG = 0xFF161922;
+    private static final int LB_HAIRLINE = 0x26FFFFFF;
+    private static final int LB_PRESS = 0x22FFFFFF;
+    private static final int LB_INK = 0xFFF4F4F5;
+    private static final int LB_MUTED = 0xFFA1A1AA;
+    private static final int LB_SUB = 0xFFD4D4D8;
+    private static final int LB_ACCENT = 0xFF3B82F6;
+    private static final int LB_ACCENT_SOFT = 0xFF60A5FA;
+    private static final int LB_ACCENT_BG = 0x333B82F6;
+    private static final int LB_ERROR = 0xFFF87171;
+
     private final Context ctx;
     private final FrameLayout rootFrame;
     private final ApiClient api;
@@ -84,7 +97,6 @@ final class MediaViewer {
     private FrameLayout audioDiscView;
     private TextView audioTitleTv;
     private TextView audioMetaTv;
-    private ObjectAnimator audioPulseAnim;
 
     private LinearLayout topBar;
     private LinearLayout bottomBar;
@@ -210,7 +222,6 @@ final class MediaViewer {
 
     void onHostPause() {
         hostPaused = true;
-        stopAudioPulse();
         if (mediaPlayer != null && mediaPrepared && mediaPlaying) {
             try {
                 mediaPlayer.pause();
@@ -230,7 +241,6 @@ final class MediaViewer {
         activeLoadGen++;
         mainHandler.removeCallbacks(progressRunnable);
         mainHandler.removeCallbacks(autoHideChromeRunnable);
-        stopAudioPulse();
         releaseMediaPlayer();
         releaseVideoSurface();
         closePdf();
@@ -252,7 +262,6 @@ final class MediaViewer {
         activeLoadGen++;
         mainHandler.removeCallbacks(progressRunnable);
         mainHandler.removeCallbacks(autoHideChromeRunnable);
-        stopAudioPulse();
         releaseMediaPlayer();
         releaseVideoSurface();
         closePdf();
@@ -369,10 +378,9 @@ final class MediaViewer {
         }
         chromeVisible = true;
         overlay = new FrameLayout(ctx);
-        overlay.setBackgroundColor(0xFF0A0B0E);
+        overlay.setBackgroundColor(LB_CANVAS);
         overlay.setClickable(true);
         overlay.setFocusable(true);
-        overlay.setElevation(dp(60));
         overlay.setAlpha(0f);
 
         zoomView = new ZoomImageView(ctx);
@@ -442,9 +450,9 @@ final class MediaViewer {
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
         centerPlayBtn = new ImageView(ctx);
-        centerPlayBtn.setImageDrawable(new AgIcons("play", 0xFFF4F4F5).size(dp(26)));
+        centerPlayBtn.setImageDrawable(new AgIcons("play", LB_INK).size(dp(26)));
         centerPlayBtn.setScaleType(ImageView.ScaleType.CENTER);
-        centerPlayBtn.setBackground(Theme.circle(0xB8111318, 0x55FFFFFF, dp(1)));
+        centerPlayBtn.setBackground(Theme.circle(0xB80A0B0E, LB_HAIRLINE, Math.max(1, dp(1))));
         centerPlayBtn.setClickable(true);
         Spring.attachPressSpring(centerPlayBtn, 0.90f);
         centerPlayBtn.setOnClickListener(v -> {
@@ -455,7 +463,7 @@ final class MediaViewer {
         overlay.addView(videoStage, new FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        // Audio stage (glowing disc + format badge; padded cleanly clear of top & bottom bars)
+        // Audio stage (calm minimal static disc; padded clear of top & bottom bars)
         audioStage = new LinearLayout(ctx);
         audioStage.setOrientation(LinearLayout.VERTICAL);
         audioStage.setGravity(Gravity.CENTER);
@@ -466,20 +474,20 @@ final class MediaViewer {
 
         audioDiscView = new FrameLayout(ctx);
         audioDiscView.setContentDescription("Play or pause audio");
-        audioDiscView.setBackground(Theme.circle(0xFF151923, 0xFF2F7CF6, dp(2)));
+        audioDiscView.setBackground(Theme.circle(LB_DISC_BG, LB_HAIRLINE, Math.max(1, dp(1))));
         ImageView audioDiscIcon = new ImageView(ctx);
-        audioDiscIcon.setImageDrawable(new AgIcons("audio", 0xFF60A5FA).size(dp(44)));
-        audioDiscView.addView(audioDiscIcon, new FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER));
+        audioDiscIcon.setImageDrawable(new AgIcons("audio", LB_INK).size(dp(42)));
+        audioDiscView.addView(audioDiscIcon, new FrameLayout.LayoutParams(dp(42), dp(42), Gravity.CENTER));
         audioDiscView.setClickable(true);
         Spring.attachPressSpring(audioDiscView, 0.94f);
         audioDiscView.setOnClickListener(v -> {
             haptics.tick(v);
             togglePlayPause();
         });
-        audioStage.addView(audioDiscView, new LinearLayout.LayoutParams(dp(116), dp(116)));
+        audioStage.addView(audioDiscView, new LinearLayout.LayoutParams(dp(112), dp(112)));
 
         audioTitleTv = new TextView(ctx);
-        audioTitleTv.setTextColor(0xFFF4F4F5);
+        audioTitleTv.setTextColor(LB_INK);
         audioTitleTv.setTextSize(16);
         audioTitleTv.setTypeface(Typeface.DEFAULT_BOLD);
         audioTitleTv.setGravity(Gravity.CENTER);
@@ -492,7 +500,7 @@ final class MediaViewer {
         audioStage.addView(audioTitleTv, atLp);
 
         audioMetaTv = new TextView(ctx);
-        audioMetaTv.setTextColor(0xFF9CA3AF);
+        audioMetaTv.setTextColor(LB_MUTED);
         audioMetaTv.setTextSize(12.5f);
         audioMetaTv.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams amLp = new LinearLayout.LayoutParams(
@@ -515,7 +523,7 @@ final class MediaViewer {
         errorBox.setPadding(dp(24), dp(24), dp(24), dp(24));
         errorBox.setVisibility(View.GONE);
         errorTxt = new TextView(ctx);
-        errorTxt.setTextColor(0xFFF87171);
+        errorTxt.setTextColor(LB_ERROR);
         errorTxt.setTextSize(14);
         errorTxt.setGravity(Gravity.CENTER);
         errorBox.addView(errorTxt);
@@ -532,8 +540,8 @@ final class MediaViewer {
         retryBtn.setText("Retry");
         retryBtn.setTextColor(0xFFFFFFFF);
         retryBtn.setTextSize(13.5f);
-        retryBtn.setPadding(dp(18), dp(8), dp(18), dp(8));
-        retryBtn.setBackground(Theme.rect(0xFF2F7CF6, Color.TRANSPARENT, 0, dp(8)));
+        retryBtn.setPadding(dp(20), dp(9), dp(20), dp(9));
+        retryBtn.setBackground(Theme.rect(LB_ACCENT, Color.TRANSPARENT, 0, dp(Theme.R_CAPSULE)));
         retryBtn.setOnClickListener(v -> {
             haptics.tick(v);
             if (mode == MODE_PDF) showPdf(activeConvId, pdfTitle, pdfUrlPath, currentFileName);
@@ -543,10 +551,10 @@ final class MediaViewer {
 
         openExtBtn = new TextView(ctx);
         openExtBtn.setText("Open Externally");
-        openExtBtn.setTextColor(0xFFE5E7EB);
+        openExtBtn.setTextColor(LB_INK);
         openExtBtn.setTextSize(13.5f);
-        openExtBtn.setPadding(dp(14), dp(8), dp(14), dp(8));
-        openExtBtn.setBackground(Theme.rect(0xFF1F222A, 0xFF323642, dp(1), dp(8)));
+        openExtBtn.setPadding(dp(16), dp(9), dp(16), dp(9));
+        openExtBtn.setBackground(Theme.rect(LB_DISC_BG, LB_HAIRLINE, Math.max(1, dp(1)), dp(Theme.R_CAPSULE)));
         openExtBtn.setVisibility(View.GONE);
         LinearLayout.LayoutParams oeLp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -562,12 +570,12 @@ final class MediaViewer {
         overlay.addView(errorBox, new FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
 
-        // Top chrome bar
+        // Top chrome bar (frameless native lightbox buttons over translucent dark scrim)
         topBar = new LinearLayout(ctx);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setBackgroundColor(0xD80A0B0E);
-        topBar.setPadding(dp(12), insetTop + dp(8), dp(12), dp(10));
+        topBar.setBackgroundColor(LB_CHROME);
+        topBar.setPadding(dp(10), insetTop + dp(8), dp(10), dp(10));
 
         ImageView closeBtn = makeCircleIconBtn("close", "Close viewer", v -> {
             haptics.dismiss(v);
@@ -578,19 +586,19 @@ final class MediaViewer {
         LinearLayout titleCol = new LinearLayout(ctx);
         titleCol.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams tcLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        tcLp.leftMargin = dp(10);
+        tcLp.leftMargin = dp(8);
         tcLp.rightMargin = dp(8);
         titleCol.setLayoutParams(tcLp);
 
         titleTv = new TextView(ctx);
-        titleTv.setTextColor(0xFFF4F4F5);
+        titleTv.setTextColor(LB_INK);
         titleTv.setTextSize(15);
         titleTv.setSingleLine(true);
         titleTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         titleCol.addView(titleTv);
 
         subtitleTv = new TextView(ctx);
-        subtitleTv.setTextColor(0xFF9CA3AF);
+        subtitleTv.setTextColor(LB_MUTED);
         subtitleTv.setTextSize(11.5f);
         subtitleTv.setSingleLine(true);
         subtitleTv.setEllipsize(TextUtils.TruncateAt.END);
@@ -598,14 +606,14 @@ final class MediaViewer {
         topBar.addView(titleCol);
 
         indexBadgeTv = new TextView(ctx);
-        indexBadgeTv.setTextColor(0xFFE5E7EB);
+        indexBadgeTv.setTextColor(LB_SUB);
         indexBadgeTv.setTextSize(12);
+        indexBadgeTv.setFontFeatureSettings("tnum");
         indexBadgeTv.setSingleLine(true);
-        indexBadgeTv.setPadding(dp(9), dp(5), dp(9), dp(5));
-        indexBadgeTv.setBackground(Theme.rect(0xFF1F222A, 0xFF323642, dp(1), dp(6)));
+        indexBadgeTv.setPadding(dp(6), dp(4), dp(6), dp(4));
         LinearLayout.LayoutParams ibLp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        ibLp.rightMargin = dp(6);
+        ibLp.rightMargin = dp(4);
         indexBadgeTv.setLayoutParams(ibLp);
         topBar.addView(indexBadgeTv);
 
@@ -620,7 +628,7 @@ final class MediaViewer {
             saveOrShare(true);
         });
         LinearLayout.LayoutParams shLp = new LinearLayout.LayoutParams(dp(44), dp(44));
-        shLp.leftMargin = dp(6);
+        shLp.leftMargin = dp(2);
         shareBtn.setLayoutParams(shLp);
         topBar.addView(shareBtn);
 
@@ -634,11 +642,11 @@ final class MediaViewer {
         // Bottom chrome bar
         bottomBar = new LinearLayout(ctx);
         bottomBar.setOrientation(LinearLayout.VERTICAL);
-        bottomBar.setBackgroundColor(0xD80A0B0E);
+        bottomBar.setBackgroundColor(LB_CHROME);
         bottomBar.setPadding(dp(14), dp(10), dp(14), insetBottom + dp(12));
 
         captionTv = new TextView(ctx);
-        captionTv.setTextColor(0xFFD1D5DB);
+        captionTv.setTextColor(LB_SUB);
         captionTv.setTextSize(12.5f);
         captionTv.setMaxLines(2);
         captionTv.setEllipsize(TextUtils.TruncateAt.END);
@@ -657,7 +665,7 @@ final class MediaViewer {
 
         elapsedTv = new TextView(ctx);
         elapsedTv.setText("0:00");
-        elapsedTv.setTextColor(0xFFD1D5DB);
+        elapsedTv.setTextColor(LB_SUB);
         elapsedTv.setTextSize(11.5f);
         elapsedTv.setTypeface(Typeface.MONOSPACE);
         scrubRow.addView(elapsedTv);
@@ -665,10 +673,10 @@ final class MediaViewer {
         seekBar = new SeekBar(ctx);
         seekBar.setMax(1000);
         if (seekBar.getProgressDrawable() != null) {
-            seekBar.getProgressDrawable().setColorFilter(new BlendModeColorFilter(0xFF3B82F6, BlendMode.SRC_IN));
+            seekBar.getProgressDrawable().setColorFilter(new BlendModeColorFilter(LB_ACCENT, BlendMode.SRC_IN));
         }
         if (seekBar.getThumb() != null) {
-            seekBar.getThumb().setColorFilter(new BlendModeColorFilter(0xFF60A5FA, BlendMode.SRC_IN));
+            seekBar.getThumb().setColorFilter(new BlendModeColorFilter(LB_ACCENT_SOFT, BlendMode.SRC_IN));
         }
         seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
@@ -703,7 +711,7 @@ final class MediaViewer {
 
         durationTv = new TextView(ctx);
         durationTv.setText("0:00");
-        durationTv.setTextColor(0xFF9CA3AF);
+        durationTv.setTextColor(LB_MUTED);
         durationTv.setTextSize(11.5f);
         durationTv.setTypeface(Typeface.MONOSPACE);
         scrubRow.addView(durationTv);
@@ -747,7 +755,7 @@ final class MediaViewer {
         playPauseBtn.setContentDescription("Play or pause");
         playPauseBtn.setImageDrawable(new AgIcons("play", 0xFFFFFFFF).size(dp(22)));
         playPauseBtn.setScaleType(ImageView.ScaleType.CENTER);
-        playPauseBtn.setBackground(Theme.circle(0xFF2563EB, Color.TRANSPARENT, 0));
+        playPauseBtn.setBackground(Theme.circle(LB_ACCENT, Color.TRANSPARENT, 0));
         LinearLayout.LayoutParams ppLp = new LinearLayout.LayoutParams(dp(48), dp(48));
         ppLp.leftMargin = dp(12);
         ppLp.rightMargin = dp(12);
@@ -783,17 +791,17 @@ final class MediaViewer {
         speedBtn = new TextView(ctx);
         speedBtn.setContentDescription("Playback speed");
         speedBtn.setText("1x");
-        speedBtn.setTextColor(0xFFE5E7EB);
+        speedBtn.setTextColor(LB_INK);
         speedBtn.setTextSize(12f);
         speedBtn.setSingleLine(true);
         speedBtn.setGravity(Gravity.CENTER);
         speedBtn.setTypeface(Typeface.DEFAULT_BOLD);
         speedBtn.setMinHeight(dp(36));
         speedBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
-        speedBtn.setBackground(Theme.rect(0xFF1B1D24, 0xFF2E323D, dp(1), dp(8)));
+        speedBtn.setBackground(Theme.hoverBg(Color.TRANSPARENT, LB_PRESS, dp(Theme.R_CAPSULE)));
         LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        spLp.leftMargin = dp(6);
+        spLp.leftMargin = dp(4);
         speedBtn.setLayoutParams(spLp);
         Spring.attachPressSpring(speedBtn, 0.94f);
         speedBtn.setOnClickListener(v -> {
@@ -828,13 +836,13 @@ final class MediaViewer {
 
         TextView resetTv = new TextView(ctx);
         resetTv.setText("1x Reset");
-        resetTv.setTextColor(0xFFD1D5DB);
+        resetTv.setTextColor(LB_SUB);
         resetTv.setTextSize(12);
         resetTv.setSingleLine(true);
         resetTv.setGravity(Gravity.CENTER);
         resetTv.setMinHeight(dp(38));
         resetTv.setPadding(dp(12), dp(8), dp(12), dp(8));
-        resetTv.setBackground(Theme.rect(0xFF1B1D24, 0xFF2D313C, dp(1), dp(8)));
+        resetTv.setBackground(Theme.hoverBg(Color.TRANSPARENT, LB_PRESS, dp(Theme.R_CAPSULE)));
         Spring.attachPressSpring(resetTv, 0.94f);
         resetTv.setOnClickListener(v -> {
             haptics.tick(v);
@@ -845,16 +853,16 @@ final class MediaViewer {
 
         compareBtn = new TextView(ctx);
         compareBtn.setText("Compare");
-        compareBtn.setTextColor(0xFFD1D5DB);
+        compareBtn.setTextColor(LB_SUB);
         compareBtn.setTextSize(12);
         compareBtn.setSingleLine(true);
         compareBtn.setGravity(Gravity.CENTER);
         compareBtn.setMinHeight(dp(38));
         compareBtn.setPadding(dp(12), dp(8), dp(12), dp(8));
-        compareBtn.setBackground(Theme.rect(0xFF1B1D24, 0xFF2D313C, dp(1), dp(8)));
+        compareBtn.setBackground(Theme.hoverBg(Color.TRANSPARENT, LB_PRESS, dp(Theme.R_CAPSULE)));
         LinearLayout.LayoutParams cmpLp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        cmpLp.leftMargin = dp(8);
+        cmpLp.leftMargin = dp(6);
         compareBtn.setLayoutParams(cmpLp);
         compareBtn.setVisibility(View.GONE);
         Spring.attachPressSpring(compareBtn, 0.94f);
@@ -891,9 +899,9 @@ final class MediaViewer {
     private ImageView makeTransportIconBtn(String iconName, String desc, int boxDp, int iconDp, View.OnClickListener onClick) {
         ImageView iv = new ImageView(ctx);
         iv.setContentDescription(desc);
-        iv.setImageDrawable(new AgIcons(iconName, 0xFFE5E7EB).size(dp(iconDp)));
+        iv.setImageDrawable(new AgIcons(iconName, LB_INK).size(dp(iconDp)));
         iv.setScaleType(ImageView.ScaleType.CENTER);
-        iv.setBackground(Theme.circle(0xFF1B1D24, 0xFF2E323D, dp(1)));
+        iv.setBackground(Theme.hoverBg(Color.TRANSPARENT, LB_PRESS, dp(Theme.R_CAPSULE)));
         iv.setLayoutParams(new LinearLayout.LayoutParams(dp(boxDp), dp(boxDp)));
         Spring.attachPressSpring(iv, 0.90f);
         iv.setOnClickListener(onClick);
@@ -903,9 +911,9 @@ final class MediaViewer {
     private ImageView makeCircleIconBtn(String iconName, String desc, View.OnClickListener onClick) {
         ImageView iv = new ImageView(ctx);
         iv.setContentDescription(desc);
-        iv.setImageDrawable(new AgIcons(iconName, 0xFFF4F4F5).size(dp(20)));
+        iv.setImageDrawable(new AgIcons(iconName, LB_INK).size(dp(20)));
         iv.setScaleType(ImageView.ScaleType.CENTER);
-        iv.setBackground(Theme.circle(0xFF1B1D24, 0xFF2E323D, dp(1)));
+        iv.setBackground(Theme.hoverBg(Color.TRANSPARENT, LB_PRESS, dp(Theme.R_CAPSULE)));
         iv.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(44)));
         Spring.attachPressSpring(iv, 0.90f);
         iv.setOnClickListener(onClick);
@@ -918,15 +926,15 @@ final class MediaViewer {
         pill.setGravity(Gravity.CENTER_VERTICAL);
         pill.setMinimumHeight(dp(38));
         pill.setPadding(dp(12), dp(8), dp(12), dp(8));
-        pill.setBackground(Theme.rect(0xFF1B1D24, 0xFF2E323D, dp(1), dp(8)));
+        pill.setBackground(Theme.hoverBg(Color.TRANSPARENT, LB_PRESS, dp(Theme.R_CAPSULE)));
         Spring.attachPressSpring(pill, 0.94f);
         pill.setOnClickListener(onClick);
         ImageView iv = new ImageView(ctx);
-        iv.setImageDrawable(new AgIcons(icon, 0xFFF4F4F5).size(dp(16)));
+        iv.setImageDrawable(new AgIcons(icon, LB_INK).size(dp(16)));
         TextView tv = new TextView(ctx);
         tv.setText(text);
         tv.setSingleLine(true);
-        tv.setTextColor(0xFFF4F4F5);
+        tv.setTextColor(LB_INK);
         tv.setTextSize(12.5f);
         if ("chevron_left".equals(icon)) {
             pill.addView(iv);
@@ -1017,7 +1025,6 @@ final class MediaViewer {
     private void loadCurrentGalleryItem() {
         if (galleryIdx < 0 || galleryIdx >= galleryItems.size()) return;
         releaseMediaPlayer();
-        stopAudioPulse();
 
         Models.MediaItem item = galleryItems.get(galleryIdx);
         boolean isVid = item.isVideo();
@@ -1155,11 +1162,11 @@ final class MediaViewer {
         if (compareMode) {
             compareBtn.setText("Split On");
             compareBtn.setTextColor(0xFFFFFFFF);
-            compareBtn.setBackground(Theme.rect(0xFF2563EB, 0xFF3B82F6, dp(1), dp(8)));
+            compareBtn.setBackground(Theme.rect(LB_ACCENT, Color.TRANSPARENT, 0, dp(Theme.R_CAPSULE)));
         } else {
             compareBtn.setText("Compare");
-            compareBtn.setTextColor(0xFFD1D5DB);
-            compareBtn.setBackground(Theme.rect(0xFF1B1D24, 0xFF2D313C, dp(1), dp(8)));
+            compareBtn.setTextColor(LB_SUB);
+            compareBtn.setBackground(Theme.hoverBg(Color.TRANSPARENT, LB_PRESS, dp(Theme.R_CAPSULE)));
         }
     }
 
@@ -1325,9 +1332,7 @@ final class MediaViewer {
                         applySpeedWhilePlaying(player);
                     }
                 } catch (Exception ignored) {}
-                if (mediaPlaying && mode == MODE_AUDIO) {
-                    startAudioPulse();
-                } else if (mediaPlaying && videoPosterView.getVisibility() == View.VISIBLE) {
+                if (mediaPlaying && mode == MODE_VIDEO && videoPosterView.getVisibility() == View.VISIBLE) {
                     videoPosterView.postDelayed(() -> {
                         if (gen == activeLoadGen && mediaPlaying && videoPosterView.getVisibility() == View.VISIBLE) {
                             videoPosterView.setVisibility(View.GONE);
@@ -1349,7 +1354,6 @@ final class MediaViewer {
                     mediaCompleted = true;
                     mainHandler.removeCallbacks(progressRunnable);
                     mainHandler.removeCallbacks(autoHideChromeRunnable);
-                    stopAudioPulse();
                     if (mediaDurationMs > 0) {
                         seekBar.setProgress(mediaDurationMs);
                         elapsedTv.setText(Models.formatMediaTimeMs(mediaDurationMs));
@@ -1361,7 +1365,6 @@ final class MediaViewer {
 
             mp.setOnErrorListener((player, what, extra) -> {
                 if (gen != activeLoadGen) return true;
-                stopAudioPulse();
                 releaseMediaPlayer();
                 showError("Cannot stream this " + (isVideo ? "video" : "audio")
                     + " codec (" + what + "/" + extra + ").");
@@ -1384,7 +1387,6 @@ final class MediaViewer {
                 mediaPlaying = false;
                 mainHandler.removeCallbacks(progressRunnable);
                 mainHandler.removeCallbacks(autoHideChromeRunnable);
-                stopAudioPulse();
             } else {
                 if (mediaCompleted || (mediaDurationMs > 0 && mediaPlayer.getCurrentPosition() >= mediaDurationMs - 250)) {
                     mediaPlayer.seekTo(0);
@@ -1395,7 +1397,6 @@ final class MediaViewer {
                 mediaPlayer.start();
                 mediaPlaying = true;
                 applySpeedWhilePlaying(mediaPlayer);
-                if (mode == MODE_AUDIO) startAudioPulse();
                 mainHandler.removeCallbacks(progressRunnable);
                 mainHandler.post(progressRunnable);
                 scheduleAutoHideChrome();
@@ -1450,17 +1451,18 @@ final class MediaViewer {
             playPauseBtn.setImageDrawable(new AgIcons(mediaPlaying ? "pause" : "play", 0xFFFFFFFF).size(dp(22)));
         }
         if (centerPlayBtn != null) {
-            centerPlayBtn.setImageDrawable(new AgIcons(mediaPlaying ? "pause" : "play", 0xFFF4F4F5).size(dp(26)));
+            centerPlayBtn.setImageDrawable(new AgIcons(mediaPlaying ? "pause" : "play", LB_INK).size(dp(26)));
             updateCenterPlayVisibility();
         }
         if (loopBtn != null) {
-            loopBtn.setImageDrawable(new AgIcons("repeat", looping ? 0xFF60A5FA : 0xFFE5E7EB).size(dp(17)));
-            loopBtn.setBackground(Theme.circle(looping ? 0x332F7CF6 : 0xFF1B1D24,
-                looping ? 0xFF3B82F6 : 0xFF2E323D, dp(1)));
+            loopBtn.setImageDrawable(new AgIcons("repeat", looping ? LB_ACCENT_SOFT : LB_INK).size(dp(17)));
+            loopBtn.setBackground(looping
+                ? Theme.circle(LB_ACCENT_BG, Color.TRANSPARENT, 0)
+                : Theme.hoverBg(Color.TRANSPARENT, LB_PRESS, dp(Theme.R_CAPSULE)));
         }
         if (muteBtn != null) {
             muteBtn.setImageDrawable(new AgIcons(muted ? "volume_off" : "volume_on",
-                muted ? 0xFFF87171 : 0xFFE5E7EB).size(dp(17)));
+                muted ? LB_ERROR : LB_INK).size(dp(17)));
         }
         if (speedBtn != null) {
             String spLabel = playbackSpeed == 1.0f ? "1x"
@@ -1511,26 +1513,6 @@ final class MediaViewer {
             lp.height = targetH;
             lp.gravity = Gravity.CENTER;
             videoTextureView.setLayoutParams(lp);
-        }
-    }
-
-    private void startAudioPulse() {
-        stopAudioPulse();
-        if (audioDiscView == null) return;
-        audioPulseAnim = ObjectAnimator.ofFloat(audioDiscView, View.ALPHA, 1f, 0.72f);
-        audioPulseAnim.setDuration(900L);
-        audioPulseAnim.setRepeatMode(ValueAnimator.REVERSE);
-        audioPulseAnim.setRepeatCount(ValueAnimator.INFINITE);
-        audioPulseAnim.start();
-    }
-
-    private void stopAudioPulse() {
-        if (audioPulseAnim != null) {
-            audioPulseAnim.cancel();
-            audioPulseAnim = null;
-        }
-        if (audioDiscView != null) {
-            audioDiscView.setAlpha(1f);
         }
     }
 
@@ -1586,7 +1568,9 @@ final class MediaViewer {
         if (pdfRenderer == null) return;
         pdfPageIdx = pageIdx;
         showSpinner(true);
-        subtitleTv.setText("Page " + (pageIdx + 1) + " of " + pdfPageCount);
+        subtitleTv.setText(currentRawBytes != null && currentRawBytes.length > 0
+            ? ("PDF \u00b7 " + Models.formatBytesCompact(currentRawBytes.length))
+            : "PDF document");
         prevBtn.setAlpha(pageIdx > 0 ? 1f : 0.35f);
         nextBtn.setAlpha(pageIdx < pdfPageCount - 1 ? 1f : 0.35f);
         indexBadgeTv.setVisibility(View.VISIBLE);
@@ -1776,7 +1760,7 @@ final class MediaViewer {
         updateCenterPlayVisibility();
     }
 
-    private int dp(int v) {
+    private int dp(float v) {
         return Math.round(v * density);
     }
 
@@ -1827,10 +1811,10 @@ final class MediaViewer {
             splitLinePaint.setStrokeCap(Paint.Cap.ROUND);
             splitLinePaint.setStrokeJoin(Paint.Join.ROUND);
             splitLinePaint.setStrokeWidth(ctx.getResources().getDisplayMetrics().density * 2f);
-            splitKnobPaint.setColor(0xFF2563EB);
+            splitKnobPaint.setColor(LB_ACCENT);
             splitKnobPaint.setStyle(Paint.Style.FILL);
             labelBgPaint.setColor(0xB00A0B0E);
-            labelTextPaint.setColor(0xFFF4F4F5);
+            labelTextPaint.setColor(LB_INK);
             labelTextPaint.setTextSize(TypedValue.applyDimension(
                 TypedValue.COMPLEX_UNIT_SP, 10.5f, ctx.getResources().getDisplayMetrics()));
             labelTextPaint.setTypeface(Typeface.DEFAULT_BOLD);

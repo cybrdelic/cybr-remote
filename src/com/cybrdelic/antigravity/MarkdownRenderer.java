@@ -36,7 +36,6 @@ import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
-import android.widget.Toast;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.util.ArrayList;
@@ -407,7 +406,7 @@ final class MarkdownRenderer {
         Spring.attachPressSpring(card, 0.985f);
 
         final FrameLayout imgWrap = new FrameLayout(ctx);
-        imgWrap.setBackgroundColor(theme.SURFACE);
+        imgWrap.setBackgroundColor(theme.translucentSurfaceAlt());
         int phH = dp(density, compact ? 130 : 180);
         LinearLayout.LayoutParams iwLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, phH);
@@ -512,7 +511,7 @@ final class MarkdownRenderer {
         card.setClipToOutline(true);
 
         final FrameLayout stage = new FrameLayout(ctx);
-        stage.setBackgroundColor(0xFF0E1015);
+        stage.setBackgroundColor(theme.translucentSurfaceAlt());
         int phH = dp(density, compact ? 136 : 188);
         LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, phH);
@@ -524,58 +523,31 @@ final class MarkdownRenderer {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         final ImageView fallbackIcon = new ImageView(ctx);
-        fallbackIcon.setImageDrawable(new AgIcons("video", Theme.withAlpha(theme.MUTED, 140)).size(dp(density, 34)));
+        fallbackIcon.setImageDrawable(new AgIcons("video", Theme.withAlpha(theme.MUTED, 140)).size(dp(density, 32)));
         stage.addView(fallbackIcon, new FrameLayout.LayoutParams(
-            dp(density, 34), dp(density, 34), Gravity.CENTER));
+            dp(density, 32), dp(density, 32), Gravity.CENTER));
 
-        // Centered translucent Play button
+        // Single clean translucent Play indicator
         FrameLayout playRing = new FrameLayout(ctx);
-        playRing.setBackground(Theme.circle(0xB80A0B0E, 0x66FFFFFF, Math.max(1, dp(density, 1f))));
+        playRing.setBackground(Theme.circle(0xA80A0B0E, 0x44FFFFFF, Math.max(1, dp(density, 0.8f))));
         ImageView playIv = new ImageView(ctx);
         playIv.setImageDrawable(new AgIcons("play", 0xFFFFFFFF).size(dp(density, 20)));
         playRing.addView(playIv, new FrameLayout.LayoutParams(dp(density, 20), dp(density, 20), Gravity.CENTER));
         stage.addView(playRing, new FrameLayout.LayoutParams(
-            dp(density, 48), dp(density, 48), Gravity.CENTER));
-
-        // Top-right format pill
-        TextView badge = new TextView(ctx);
-        badge.setText(ext);
-        badge.setTextColor(0xFFF4F4F5);
-        badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
-        badge.setTypeface(Typeface.DEFAULT_BOLD);
-        badge.setPadding(dp(density, 7), dp(density, 3), dp(density, 7), dp(density, 3));
-        badge.setBackground(Theme.rect(0xC00A0B0E, 0x44FFFFFF, Math.max(1, dp(density, 0.8f)), dp(density, 6)));
-        FrameLayout.LayoutParams bLp = new FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END);
-        bLp.topMargin = dp(density, 8);
-        bLp.rightMargin = dp(density, 8);
-        stage.addView(badge, bLp);
+            dp(density, 46), dp(density, 46), Gravity.CENTER));
 
         card.addView(stage, stLp);
 
-        LinearLayout capRow = new LinearLayout(ctx);
-        capRow.setOrientation(LinearLayout.HORIZONTAL);
-        capRow.setGravity(Gravity.CENTER_VERTICAL);
-        capRow.setPadding(dp(density, 10), dp(density, 7), dp(density, 10), dp(density, 8));
-        ImageView vIc = new ImageView(ctx);
-        vIc.setImageDrawable(new AgIcons("video", theme.PURPLE).size(dp(density, 14)));
-        capRow.addView(vIc, new LinearLayout.LayoutParams(dp(density, 14), dp(density, 14)));
-        TextView cap = new TextView(ctx);
-        cap.setText(title);
-        cap.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        cap.setTextColor(theme.INK);
-        cap.setMaxLines(1);
-        cap.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-        LinearLayout.LayoutParams cpLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        cpLp.leftMargin = dp(density, 7);
-        capRow.addView(cap, cpLp);
-        TextView tapHint = new TextView(ctx);
-        tapHint.setText("Play");
-        tapHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        tapHint.setTypeface(Typeface.DEFAULT_BOLD);
-        tapHint.setTextColor(theme.BLUE_TEXT);
-        capRow.addView(tapHint);
-        card.addView(capRow);
+        if (title != null && !title.isEmpty()) {
+            TextView cap = new TextView(ctx);
+            cap.setText(title);
+            cap.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            cap.setTextColor(theme.MUTED);
+            cap.setMaxLines(1);
+            cap.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+            cap.setPadding(dp(density, 12), dp(density, 7), dp(density, 12), dp(density, 8));
+            card.addView(cap);
+        }
 
         if (callbacks != null && !resolvedUrl.isEmpty()) {
             card.setClickable(true);
@@ -655,15 +627,11 @@ final class MarkdownRenderer {
         col.addView(tTv);
 
         TextView sTv = new TextView(ctx);
-        sTv.setText("AUDIO \u00b7 " + ext);
+        sTv.setText(ext);
         sTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         sTv.setTextColor(theme.MUTED);
         col.addView(sTv);
         card.addView(col);
-
-        ImageView eqIv = new ImageView(ctx);
-        eqIv.setImageDrawable(new AgIcons("audio", theme.GREEN).size(dp(density, 18)));
-        card.addView(eqIv, new LinearLayout.LayoutParams(dp(density, 18), dp(density, 18)));
 
         if (callbacks != null && !resolvedUrl.isEmpty()) {
             card.setClickable(true);
@@ -1123,30 +1091,27 @@ final class MarkdownRenderer {
         while (i < n) {
             char c = raw.charAt(i);
 
-            // Inline code span `...`
+            // Clean uniform inline code span `...` (no colorful prose extension badges)
             if (c == '`') {
                 int end = raw.indexOf('`', i + 1);
                 if (end > i + 1) {
                     String inner = raw.substring(i + 1, end);
-                    String extTag = detectFileBadge(inner);
-                    if (extTag != null) {
-                        int fStart = ssb.length();
-                        appendFileBadgeSpan(ssb, extTag, inner, theme);
-                        if (callbacks != null && looksLikeLocalPath(inner)) {
-                            attachActionSpan(ssb, fStart, ssb.length(), false, theme.INK, () -> callbacks.onFileClick(inner, inner));
-                        }
-                    } else if (inner.length() <= 34) {
-                        int start = ssb.length();
+                    boolean clickableFile = callbacks != null && detectFileBadge(inner) != null && looksLikeLocalPath(inner);
+                    int fgCol = clickableFile ? theme.BLUE_TEXT : theme.INK;
+                    int fill = Theme.withAlpha(theme.INK, theme.lightMode ? 13 : 18);
+                    int start = ssb.length();
+                    if (inner.length() <= 38) {
                         ssb.append(inner);
-                        int fill = Theme.withAlpha(theme.INK, theme.lightMode ? 15 : 22);
-                        ssb.setSpan(new RoundedCodeSpan(fill, Color.TRANSPARENT, theme.INK), start, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                        ssb.setSpan(new RoundedCodeSpan(fill, fgCol), start, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                     } else {
-                        int start = ssb.length();
                         ssb.append("\u200A").append(inner).append("\u200A");
                         ssb.setSpan(new TypefaceSpan("monospace"), start, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                        ssb.setSpan(new BackgroundColorSpan(Theme.withAlpha(theme.INK, theme.lightMode ? 14 : 20)), start, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                        ssb.setSpan(new ForegroundColorSpan(theme.INK), start, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                        ssb.setSpan(new BackgroundColorSpan(fill), start, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                        ssb.setSpan(new ForegroundColorSpan(fgCol), start, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                         ssb.setSpan(new RelativeSizeSpan(0.86f), start, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    }
+                    if (clickableFile) {
+                        attachActionSpan(ssb, start, ssb.length(), false, fgCol, () -> callbacks.onFileClick(inner, inner));
                     }
                     i = end + 1;
                     continue;
@@ -1453,37 +1418,22 @@ final class MarkdownRenderer {
         return theme.MUTED;
     }
 
-    private static void appendFileBadgeSpan(SpannableStringBuilder ssb, String tag, String name, Theme theme) {
-        int bStart = ssb.length();
-        ssb.append(tag).append(" ");
-        ssb.setSpan(new StyleSpan(Typeface.BOLD), bStart, bStart + tag.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        ssb.setSpan(new RelativeSizeSpan(0.78f), bStart, bStart + tag.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        ssb.setSpan(new ForegroundColorSpan(badgeColorFor(tag, theme)), bStart, bStart + tag.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-
-        int nStart = ssb.length();
-        ssb.append(name);
-        ssb.setSpan(new StyleSpan(Typeface.BOLD), nStart, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        ssb.setSpan(new ForegroundColorSpan(theme.BLUE_TEXT), nStart, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-    }
-
     static void addCodeBlock(final Context ctx, LinearLayout target, String lang, final String code,
                              Theme theme, float density, final Haptics haptics) {
         LinearLayout box = new LinearLayout(ctx);
         box.setOrientation(LinearLayout.VERTICAL);
-        int boxBg = theme.translucentSurfaceAlt();
-        int boxRim = theme.hairlineStroke();
-        box.setBackground(Theme.rect(boxBg, boxRim, Math.max(1, dp(density, 0.75f)), dp(density, Theme.R_SURFACE)));
+        box.setBackground(theme.codeWellDrawable(ctx));
 
         LinearLayout hdr = new LinearLayout(ctx);
         hdr.setOrientation(LinearLayout.HORIZONTAL);
         hdr.setGravity(Gravity.CENTER_VERTICAL);
         hdr.setPadding(dp(density, 13), dp(density, 5), dp(density, 8), dp(density, 5));
-        int hdrBg = Theme.withAlpha(theme.INK, theme.lightMode ? 10 : 12);
-        hdr.setBackground(Theme.topRoundedRect(hdrBg, dp(density, 13.5f)));
+        int hdrBg = Theme.withAlpha(theme.INK, theme.lightMode ? 8 : 10);
+        hdr.setBackground(Theme.topRoundedRect(hdrBg, dp(density, Theme.R_SURFACE)));
         box.addView(hdr);
 
         TextView langTv = new TextView(ctx);
-        langTv.setText(lang.isEmpty() ? "CODE" : lang.toUpperCase(Locale.US));
+        langTv.setText(lang.isEmpty() ? "" : lang.toUpperCase(Locale.US));
         langTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.2f);
         langTv.setLetterSpacing(0.08f);
         Typography.styleMono(langTv, true);
@@ -1612,21 +1562,14 @@ final class MarkdownRenderer {
     }
 
     private static final class RoundedCodeSpan extends ReplacementSpan {
-        private final int fillColor;
-        private final int strokeColor;
         private final int textColor;
         private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF rect = new RectF();
 
-        RoundedCodeSpan(int fillColor, int strokeColor, int textColor) {
-            this.fillColor = fillColor;
-            this.strokeColor = strokeColor;
+        RoundedCodeSpan(int fillColor, int textColor) {
             this.textColor = textColor;
             this.bgPaint.setStyle(Paint.Style.FILL);
             this.bgPaint.setColor(fillColor);
-            this.strokePaint.setStyle(Paint.Style.STROKE);
-            this.strokePaint.setColor(strokeColor);
         }
 
         @Override
@@ -1649,7 +1592,7 @@ final class MarkdownRenderer {
             float unit = paint.getTextSize() / 14.5f;
             float padH = 4.2f * unit;
             float insetV = Math.max(1f, 2.0f * unit);
-            float rad = 5.0f * unit;
+            float rad = Theme.R_MICRO * unit;
             float margin = 1.0f * unit;
 
             Typeface oldTf = paint.getTypeface();
@@ -1669,8 +1612,6 @@ final class MarkdownRenderer {
             }
             rect.set(x + margin, boxTop, x + margin + tw + padH * 2f, boxBot);
             canvas.drawRoundRect(rect, rad, rad, bgPaint);
-            strokePaint.setStrokeWidth(Math.max(1f, 0.7f * unit));
-            canvas.drawRoundRect(rect, rad, rad, strokePaint);
 
             paint.setColor(textColor);
             canvas.drawText(text, start, end, x + margin + padH, y, paint);
