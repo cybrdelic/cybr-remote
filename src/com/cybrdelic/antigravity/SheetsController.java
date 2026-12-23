@@ -388,9 +388,9 @@ final class SheetsController {
         if (currentSheetLens != null) {
             Theme th = host.theme();
             currentSheetLens.setOptics(26, 26, 18, 18,
-                "subtle".equals(glassMode) ? Theme.dp(ctx, 10) : Theme.dp(ctx, 14),
-                8f, 0.6f,
-                Theme.withAlpha(th.GLASS_SHEET, th.lightMode ? 228 : 206), th.BLUE, th.lightMode);
+                "subtle".equals(glassMode) ? Theme.dp(ctx, 12) : Theme.dp(ctx, 18),
+                14f, 1.0f,
+                Theme.withAlpha(th.GLASS_SHEET, th.lightMode ? 222 : 196), th.BLUE, th.lightMode);
             currentSheetLens.setTranslucentBackdrop(host.isTransparentGlass());
             currentSheetLens.requestRefresh();
         }
@@ -569,9 +569,9 @@ final class SheetsController {
         sheetLens.setSources(host.getGiBackdropView(), host.getBlurStageView());
         sheetLens.setTranslucentBackdrop(host.isTransparentGlass());
         sheetLens.setOptics(26, 26, 18, 18,
-            "subtle".equals(host.getGlassMode()) ? Theme.dp(ctx, 10) : Theme.dp(ctx, 14),
-            8f, 0.6f,
-            Theme.withAlpha(th.GLASS_SHEET, th.lightMode ? 228 : 206), th.BLUE, th.lightMode);
+            "subtle".equals(host.getGlassMode()) ? Theme.dp(ctx, 12) : Theme.dp(ctx, 18),
+            14f, 1.0f,
+            Theme.withAlpha(th.GLASS_SHEET, th.lightMode ? 222 : 196), th.BLUE, th.lightMode);
         sheetWrap.addView(sheetLens, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 

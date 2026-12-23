@@ -1343,6 +1343,9 @@ public class MainActivity extends Activity implements SheetsController.Host {
             Spring.springScaleXY(homeFilterIsland, 1f, 1f, 780f, 36f);
             Spring.springAlpha(homeFilterIsland, 1f, 780f, 38f, null);
             syncBlurHeight(homeTopBlur, topH + dp(4), -1);
+            if (homeFilterIsland instanceof LiquidGlassContainer) {
+                ((LiquidGlassContainer) homeFilterIsland).getLens().requestRefresh();
+            }
         }
     }
 
@@ -1541,11 +1544,11 @@ public class MainActivity extends Activity implements SheetsController.Host {
         // Layer 2a: Kept hidden (real hardware window blur + per-island lenses eliminate muddy top smog)
         homeLenses.clear();
         float initBlur = "subtle".equals(glassMode) ? 14f : 22f;
-        float initLensBlur = "subtle".equals(glassMode) ? 14f : 22f;
-        int glassTint = Theme.withAlpha(theme.GLASS_SHEET, theme.lightMode ? 216 : 196);
+        float initLensBlur = "subtle".equals(glassMode) ? 10f : 16f;
+        int glassTint = Theme.withAlpha(theme.GLASS_SHEET, theme.lightMode ? 196 : 150);
         int glassAccentTint = Theme.withAlpha(
             Theme.blendColor(theme.GLASS_SHEET, theme.BLUE, theme.lightMode ? 0.10f : 0.16f),
-            theme.lightMode ? 222 : 208);
+            theme.lightMode ? 206 : 164);
 
         homeTopBlur = new LiveBlurBackdropView(this);
         homeTopBlur.setBlurRadiusPx(initBlur);
@@ -1653,7 +1656,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
 
         // Right Slim Floating Liquid Glass Utility Capsule ([Credits  Settings], zero clunky divider sticks)
         LiquidGlassContainer utilIsland = new LiquidGlassContainer(
-            this, giBackdrop, homeScroll, 99, initLensBlur, 7f, glassTint, theme.BLUE, theme.lightMode);
+            this, giBackdrop, homeScroll, 99, initLensBlur, 15f, glassTint, theme.BLUE, theme.lightMode);
         utilIsland.setTranslucentBackdrop(transparentGlass);
         homeLenses.add(utilIsland.getLens());
 
@@ -1756,20 +1759,24 @@ public class MainActivity extends Activity implements SheetsController.Host {
         searchClearBtn.setVisibility(searchQuery.isEmpty() ? View.GONE : View.VISIBLE);
         searchBarContainer.addView(searchClearBtn);
 
-        // Row 2: Borderless Ultra-Slim Filter Strip (no heavy second stacked bordered toolbar)
-        LinearLayout stripBar = new LinearLayout(this);
-        homeFilterIsland = stripBar;
-        stripBar.setOrientation(LinearLayout.HORIZONTAL);
-        stripBar.setGravity(Gravity.CENTER_VERTICAL);
-        stripBar.setPadding(dp(3), dp(3), dp(3), dp(3));
-        stripBar.setBackground(Theme.rect(
-            Theme.withAlpha(theme.INK, theme.lightMode ? 12 : 16), Color.TRANSPARENT, 0, dp(99)));
+        // Row 2: Slim Floating Liquid Glass Filter Capsule (real curved meniscus glass, auto-tucks on scroll)
+        LiquidGlassContainer filterGlassWrap = new LiquidGlassContainer(
+            this, giBackdrop, homeScroll, 99, initLensBlur, 14f, glassTint, theme.BLUE, theme.lightMode);
+        filterGlassWrap.setTranslucentBackdrop(transparentGlass);
+        homeFilterIsland = filterGlassWrap;
+        homeLenses.add(filterGlassWrap.getLens());
         LinearLayout.LayoutParams fiWrapLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(34));
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(38));
         fiWrapLp.leftMargin = dp(14);
         fiWrapLp.rightMargin = dp(14);
-        fiWrapLp.bottomMargin = dp(4);
-        homeTopChrome.addView(stripBar, fiWrapLp);
+        fiWrapLp.bottomMargin = dp(5);
+        homeTopChrome.addView(filterGlassWrap, fiWrapLp);
+
+        LinearLayout stripBar = new LinearLayout(this);
+        stripBar.setOrientation(LinearLayout.HORIZONTAL);
+        stripBar.setGravity(Gravity.CENTER_VERTICAL);
+        stripBar.setPadding(dp(4), dp(3), dp(4), dp(3));
+        filterGlassWrap.addView(stripBar, matchFrame());
 
         filterScroll = new HorizontalScrollView(this);
         filterScroll.setHorizontalScrollBarEnabled(false);
@@ -1875,15 +1882,15 @@ public class MainActivity extends Activity implements SheetsController.Host {
 
         // Layer 3: Pull-to-Refresh Refracting Liquid Glass Orb
         homeRefreshOrb = new FrameLayout(this);
-        homeRefreshOrb.setElevation(dp(4));
+        homeRefreshOrb.setElevation(dp(6));
         homeRefreshOrb.setOutlineProvider(Theme.roundOutline(dp(20)));
         homeRefreshOrb.setClipToOutline(true);
         homeRefreshOrb.setVisibility(View.GONE);
         homeRefreshLens = new LiquidGlassLensView(this);
         homeRefreshLens.setSources(giBackdrop, homeScroll);
         homeRefreshLens.setTranslucentBackdrop(transparentGlass);
-        homeRefreshLens.setOptics(99, 99, 99, 99, 9f, 7f, 0.6f,
-            Theme.withAlpha(theme.GLASS_SHEET, theme.lightMode ? 176 : 118), theme.BLUE, theme.lightMode);
+        homeRefreshLens.setOptics(99, 99, 99, 99, 12f, 18f, 1.0f,
+            Theme.withAlpha(theme.GLASS_SHEET, theme.lightMode ? 196 : 150), theme.BLUE, theme.lightMode);
         homeRefreshOrb.addView(homeRefreshLens, matchFrame());
         ImageView orbIc = new ImageView(this);
         orbIc.setImageDrawable(new AgIcons("refresh", theme.INK).size(dp(17)));
@@ -1904,7 +1911,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
         homeUndoBanner.setOrientation(LinearLayout.HORIZONTAL);
         homeUndoBanner.setGravity(Gravity.CENTER_VERTICAL);
         homeUndoBanner.setPadding(dp(16), dp(10), dp(10), dp(10));
-        homeUndoBanner.setBackground(Theme.rect(theme.SURFACE_HOVER, theme.BORDER, Math.max(1, dp(1)), dp(99)));
+        homeUndoBanner.setBackground(GlassSurfaceDrawable.floatingComposer(this, theme, 99, false));
         homeUndoBanner.setElevation(dp(12));
         homeUndoBanner.setVisibility(View.GONE);
         homeUndoMsgTv = UiWidgets.text(this, "Archived", 13f, theme.INK, false);
@@ -1937,7 +1944,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
 
         // Left Grouped Floating Liquid Glass Capsule ([Search  Switch  Terminal], zero divider sticks)
         LiquidGlassContainer leftToolsIsland = new LiquidGlassContainer(
-            this, giBackdrop, homeScroll, 99, initLensBlur, 7f, glassTint, theme.BLUE, theme.lightMode);
+            this, giBackdrop, homeScroll, 99, initLensBlur, 16f, glassTint, theme.BLUE, theme.lightMode);
         leftToolsIsland.setTranslucentBackdrop(transparentGlass);
         homeSearchLens = leftToolsIsland.getLens();
         homeSwitchLens = null;
@@ -1998,7 +2005,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
 
         // Right Slim Floating Liquid Glass New Chat Pill
         LiquidGlassContainer fabIsland = new LiquidGlassContainer(
-            this, giBackdrop, homeScroll, 99, initLensBlur, 7f, glassAccentTint, theme.BLUE, theme.lightMode);
+            this, giBackdrop, homeScroll, 99, initLensBlur, 16f, glassAccentTint, theme.BLUE, theme.lightMode);
         fabIsland.setTranslucentBackdrop(transparentGlass);
         homeFabWrap = fabIsland;
         homeQuickLens = fabIsland.getLens();
@@ -2744,10 +2751,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
         card.setOrientation(LinearLayout.HORIZONTAL);
         card.setGravity(Gravity.CENTER_VERTICAL);
         card.setPadding(dp(13), dp(10), dp(10), dp(10));
-        card.setBackground(Theme.rect(
-            Theme.withAlpha(theme.BG, theme.lightMode ? 176 : 134),
-            Theme.withAlpha(accent, theme.lightMode ? 76 : 72),
-            Math.max(1, dp(0.75f)), dp(16)));
+        card.setBackground(GlassSurfaceDrawable.card(this, theme, 18, accent));
         card.setClickable(true);
         Spring.attachPressSpring(card, 0.985f);
         FlipAnimator.tag(card, "home_attention");
@@ -3602,8 +3606,8 @@ public class MainActivity extends Activity implements SheetsController.Host {
         // Layer 2a: Kept hidden (real hardware window blur + per-island lenses eliminate muddy gray blur bands)
         chatLenses.clear();
         float initBlur = "subtle".equals(glassMode) ? 14f : 22f;
-        float initLensBlur = "subtle".equals(glassMode) ? 14f : 22f;
-        int chatGlassTint = Theme.withAlpha(theme.GLASS_SHEET, theme.lightMode ? 216 : 196);
+        float initLensBlur = "subtle".equals(glassMode) ? 10f : 16f;
+        int chatGlassTint = Theme.withAlpha(theme.GLASS_SHEET, theme.lightMode ? 196 : 150);
         chatTopBlur = new LiveBlurBackdropView(this);
         chatTopBlur.setBlurRadiusPx(initBlur);
         chatTopBlur.setSources(giBackdrop, chatScroll, true);
@@ -3636,7 +3640,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
 
         // Left Slim Floating Liquid Glass Back Orb (40dp)
         LiquidGlassContainer backOrb = new LiquidGlassContainer(
-            this, giBackdrop, chatScroll, 99, initLensBlur, 7f, chatGlassTint, theme.BLUE, theme.lightMode);
+            this, giBackdrop, chatScroll, 99, initLensBlur, 15f, chatGlassTint, theme.BLUE, theme.lightMode);
         backOrb.setTranslucentBackdrop(transparentGlass);
         chatLenses.add(backOrb.getLens());
         backOrb.setClickable(true);
@@ -3653,7 +3657,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
 
         // Center Slim Floating Liquid Glass Title Capsule (with context hairline cleanly tucked inside bottom edge)
         LiquidGlassContainer titleIsland = new LiquidGlassContainer(
-            this, giBackdrop, chatScroll, 99, initLensBlur, 7f, chatGlassTint, theme.BLUE, theme.lightMode);
+            this, giBackdrop, chatScroll, 99, initLensBlur, 15f, chatGlassTint, theme.BLUE, theme.lightMode);
         titleIsland.setTranslucentBackdrop(transparentGlass);
         chatLenses.add(titleIsland.getLens());
         titleIsland.setClickable(true);
@@ -3726,7 +3730,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
 
         // Right Slim Floating Liquid Glass Overview Orb (40dp)
         LiquidGlassContainer overviewOrb = new LiquidGlassContainer(
-            this, giBackdrop, chatScroll, 99, initLensBlur, 7f, chatGlassTint, theme.BLUE, theme.lightMode);
+            this, giBackdrop, chatScroll, 99, initLensBlur, 15f, chatGlassTint, theme.BLUE, theme.lightMode);
         overviewOrb.setTranslucentBackdrop(transparentGlass);
         chatLenses.add(overviewOrb.getLens());
         chatOverviewBtn = overviewOrb;
@@ -3852,11 +3856,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
         chatLiveDock.setOrientation(LinearLayout.HORIZONTAL);
         chatLiveDock.setGravity(Gravity.CENTER_VERTICAL);
         chatLiveDock.setPadding(dp(12), dp(7), dp(10), dp(7));
-        chatLiveDock.setBackground(Theme.hoverBorderedBg(
-            Theme.withAlpha(theme.SURFACE_HOVER, theme.lightMode ? 240 : 232),
-            theme.SURFACE,
-            Theme.withAlpha(theme.GREEN, theme.lightMode ? 115 : 135),
-            Math.max(1, dp(1)), dp(99)));
+        chatLiveDock.setBackground(GlassSurfaceDrawable.card(this, theme, 99, theme.GREEN));
         chatLiveDock.setElevation(dp(9));
         chatLiveDock.setClickable(true);
         chatLiveDock.setVisibility(View.GONE);
@@ -3910,8 +3910,8 @@ public class MainActivity extends Activity implements SheetsController.Host {
         chatScrollOrbLens = new LiquidGlassLensView(this);
         chatScrollOrbLens.setSources(giBackdrop, chatScroll);
         chatScrollOrbLens.setTranslucentBackdrop(transparentGlass);
-        chatScrollOrbLens.setOptics(99, 99, 99, 99, 9f, 7f, 0.6f,
-            Theme.withAlpha(theme.GLASS_SHEET, theme.lightMode ? 176 : 118), theme.BLUE, theme.lightMode);
+        chatScrollOrbLens.setOptics(99, 99, 99, 99, 12f, 18f, 1.0f,
+            Theme.withAlpha(theme.GLASS_SHEET, theme.lightMode ? 196 : 150), theme.BLUE, theme.lightMode);
         scrollDownBtn.addView(chatScrollOrbLens, matchFrame());
         attachGlassPressSpring(scrollDownBtn, 0.88f, chatScrollOrbLens);
         ImageView ad = new ImageView(this);
@@ -4043,9 +4043,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
         bottomPeekStrip.setOrientation(LinearLayout.HORIZONTAL);
         bottomPeekStrip.setGravity(Gravity.CENTER_VERTICAL);
         bottomPeekStrip.setPadding(dp(12), dp(8), dp(10), dp(8));
-        bottomPeekStrip.setBackground(Theme.hoverBorderedBg(
-            Theme.withAlpha(theme.INK, theme.lightMode ? 12 : 16), theme.SURFACE_HOVER,
-            Theme.withAlpha(theme.INK, theme.lightMode ? 18 : 22), Math.max(1, dp(0.75f)), dp(13)));
+        bottomPeekStrip.setBackground(GlassSurfaceDrawable.floatingComposer(this, theme, 14, false));
         bottomPeekStrip.setClickable(true);
         Spring.attachPressSpring(bottomPeekStrip, 0.985f);
         bottomPeekStrip.setVisibility(View.GONE);
@@ -4100,10 +4098,10 @@ public class MainActivity extends Activity implements SheetsController.Host {
         chatBottomChrome.addView(attachStripScroll, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // Sleek Floating Translucent Liquid Glass Composer Island (zero chunky double-border)
+        // Sleek Floating Translucent Liquid Glass Composer Island (full curved meniscus glass)
         LiquidGlassContainer chatComposerWrap = new LiquidGlassContainer(
-            this, giBackdrop, chatScroll, 22, initLensBlur, 7f,
-            Theme.withAlpha(theme.GLASS_SHEET, theme.lightMode ? 222 : 206), theme.BLUE, theme.lightMode);
+            this, giBackdrop, chatScroll, 22, initLensBlur, 15f,
+            Theme.withAlpha(theme.GLASS_SHEET, theme.lightMode ? 206 : 162), theme.BLUE, theme.lightMode);
         chatComposerWrap.setTranslucentBackdrop(transparentGlass);
         chatComposerLens = chatComposerWrap.getLens();
         chatLenses.add(chatComposerLens);

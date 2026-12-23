@@ -56,35 +56,51 @@ final class GlassSurfaceDrawable extends Drawable {
         "\n" +
         "    float2 uv = fragCoord / max(uSize, float2(1.0, 1.0));\n" +
         "    float rimDepth = max(0.0, -d);\n" +
-        "    float bevelW = clamp(5.0 * uDensity, 2.0, maxR * 0.28);\n" +
+        "    float bevelW = clamp(12.0 * uDensity, 3.0, maxR * 0.5);\n" +
         "    float t = clamp(rimDepth / max(bevelW, 1.0), 0.0, 1.0);\n" +
         "    float edgeFactor = 1.0 - t;\n" +
         "\n" +
-        "    float eps = 1.4;\n" +
+        "    float eps = 1.5;\n" +
         "    float dx = sdRoundBox(p + float2(eps, 0.0), halfSize, rr) - sdRoundBox(p - float2(eps, 0.0), halfSize, rr);\n" +
         "    float dy = sdRoundBox(p + float2(0.0, eps), halfSize, rr) - sdRoundBox(p - float2(0.0, eps), halfSize, rr);\n" +
         "    float2 g = float2(dx, dy);\n" +
         "    float2 grad = g / max(length(g), 0.0001);\n" +
-        "    float3 N = normalize(float3(grad * pow(edgeFactor, 1.35) * 0.56, mix(1.0, 0.60, pow(edgeFactor, 1.5))));\n" +
+        "    float3 N = normalize(float3(grad * pow(edgeFactor, 1.15) * 0.88, mix(1.0, 0.36, pow(edgeFactor, 1.4))));\n" +
         "\n" +
-        "    // 1. Clean translucent glass body\n" +
-        "    float3 bodyCol = mix(uFill.rgb * (uLightMode > 0.5 ? 1.02 : 1.02),\n" +
-        "                         uFill.rgb * (uLightMode > 0.5 ? 0.97 : 0.88),\n" +
+        "    // 1. Optical glass base body + vertical refraction depth\n" +
+        "    float3 bodyCol = mix(uFill.rgb * (uLightMode > 0.5 ? 1.03 : 1.02),\n" +
+        "                         uFill.rgb * (uLightMode > 0.5 ? 0.96 : 0.78),\n" +
         "                         clamp(uv.y, 0.0, 1.0));\n" +
-        "    float bodyAlpha = clamp(uFill.a + uPressed * 0.08, 0.0, 0.96);\n" +
+        "    float bodyAlpha = clamp(uFill.a + uPressed * 0.09, 0.0, 0.98);\n" +
         "\n" +
-        "    // 2. Whisper overhead specular sheen (zero chunky double-ring inner bezel)\n" +
-        "    float fresnel = pow(1.0 - clamp(N.z, 0.0, 1.0), 3.0);\n" +
-        "    float sheen = clamp(1.0 - (uv.x * 0.35 + uv.y * 1.05), 0.0, 1.0);\n" +
-        "    sheen = pow(sheen, 2.2) * (uLightMode > 0.5 ? 0.10 : 0.045);\n" +
+        "    // 2. Refined architectural Fresnel & overhead softbox specular sheen\n" +
+        "    float fresnel = 0.03 + 0.97 * pow(1.0 - clamp(N.z, 0.0, 1.0), 3.2);\n" +
+        "    float3 R = reflect(float3(0.0, 0.0, -1.0), N);\n" +
+        "    float studioBand = exp(-pow((R.y + 0.36) * 3.8, 2.0)) * clamp(0.68 - abs(R.x) * 0.45, 0.0, 1.0);\n" +
+        "    float meniscus = exp(-rimDepth / max(2.2 * uDensity, 1.0))\n" +
+        "                   * exp(-pow(uv.y / 0.22, 2.0))\n" +
+        "                   * (0.45 + 0.55 * sin(clamp(uv.x, 0.0, 1.0) * 3.14159));\n" +
+        "    float sheen = clamp(1.0 - (uv.x * 0.48 + uv.y * 0.95), 0.0, 1.0);\n" +
+        "    sheen = pow(sheen, 2.4) * (uLightMode > 0.5 ? 0.14 : 0.055);\n" +
         "\n" +
-        "    // 3. Single razor-thin hairline perimeter rim\n" +
-        "    float rimMask = smoothstep(uStrokePx * 0.72 + 0.35, 0.0, rimDepth);\n" +
-        "    float rimDir = clamp(1.0 - (uv.x * 0.32 + uv.y * 0.76), 0.12, 1.0);\n" +
-        "    float3 rimRgb = mix(uRimBot.rgb, uRimTop.rgb, rimDir);\n" +
-        "    float rimAlpha = clamp(mix(uRimBot.a, uRimTop.a, rimDir), 0.0, uLightMode > 0.5 ? 0.64 : 0.36);\n" +
+        "    // 3. Clean neutral inner bevel (zero rainbow slop)\n" +
+        "    float bevelBand = exp(-pow((rimDepth - 2.6 * uDensity) / max(2.6 * uDensity, 1.0), 2.0));\n" +
+        "    float topLeftDir = clamp(0.66 - uv.x * 0.38 - uv.y * 0.56, 0.0, 1.0);\n" +
+        "    float botRightDir = clamp(uv.x * 0.46 + uv.y * 0.50 - 0.40, 0.0, 1.0);\n" +
+        "    float3 innerBevel = uHighlight.rgb * bevelBand * topLeftDir * (uLightMode > 0.5 ? 0.22 : 0.11)\n" +
+        "                      + uBounce.rgb * bevelBand * botRightDir * 0.09;\n" +
         "\n" +
-        "    float3 glassCol = bodyCol + uHighlight.rgb * (sheen + fresnel * (uLightMode > 0.5 ? 0.05 : 0.07));\n" +
+        "    // 4. Crisp 1dp Fresnel rim\n" +
+        "    float rimMask = smoothstep(uStrokePx * 0.80 + 0.5, 0.0, rimDepth);\n" +
+        "    float rimDir = clamp(1.0 - (uv.x * 0.40 + uv.y * 0.65), 0.14, 1.0);\n" +
+        "    float bounceRimDir = clamp((uv.x * 0.54 + uv.y * 0.66) - 0.60, 0.0, 1.0);\n" +
+        "    float3 rimRgb = mix(uRimBot.rgb, uRimTop.rgb, rimDir) + uBounce.rgb * (bounceRimDir * 0.10);\n" +
+        "    float rimAlpha = clamp(mix(uRimBot.a, uRimTop.a, rimDir) + bounceRimDir * 0.05, 0.0, uLightMode > 0.5 ? 0.72 : 0.54);\n" +
+        "\n" +
+        "    float3 glassCol = bodyCol\n" +
+        "                    + uHighlight.rgb * (sheen + fresnel * (0.09 + 0.20 * studioBand) + meniscus * uHighlight.a * (0.50 + uPressed * 0.26))\n" +
+        "                    + innerBevel\n" +
+        "                    + uBounce.rgb * (pow(clamp(uv.x * 0.45 + uv.y * 0.55, 0.0, 1.0), 2.4) * uBounce.a * 0.18);\n" +
         "    glassCol = mix(glassCol, rimRgb, rimMask * rimAlpha);\n" +
         "    float finalA = clamp(max(bodyAlpha, rimMask * rimAlpha) * aa, 0.0, 1.0);\n" +
         "    glassCol = clamp(glassCol, 0.0, 1.0);\n" +
@@ -195,12 +211,12 @@ final class GlassSurfaceDrawable extends Drawable {
      */
     static GlassSurfaceDrawable floatingComposer(Context ctx, Theme th, float radiusDp, boolean accentHalo) {
         float r = Theme.dp(ctx, radiusDp);
-        int fill = Theme.withAlpha(th.GLASS_SHEET, th.lightMode ? 196 : 138);
-        int topRim = accentHalo ? Theme.blendRgb(th.GLASS_RIM_TOP, th.BLUE, 0.28f) : th.GLASS_RIM_TOP;
-        int bounce = accentHalo ? Theme.withAlpha(th.GI_BOUNCE, th.lightMode ? 24 : 38)
-                                : Theme.withAlpha(th.GI_BOUNCE, th.lightMode ? 14 : 20);
+        int fill = Theme.withAlpha(th.GLASS_SHEET, th.lightMode ? 198 : 148);
+        int topRim = accentHalo ? Theme.blendRgb(th.GLASS_RIM_TOP, th.BLUE, 0.32f) : th.GLASS_RIM_TOP;
+        int bounce = accentHalo ? Theme.withAlpha(th.GI_BOUNCE, th.lightMode ? 34 : 54)
+                                : Theme.withAlpha(th.GI_BOUNCE, th.lightMode ? 20 : 30);
         return new GlassSurfaceDrawable(
-            ctx, th, fill, th.GLASS_HIGHLIGHT, bounce, topRim, th.GLASS_RIM_BOT, 0.85f,
+            ctx, th, fill, th.GLASS_HIGHLIGHT, bounce, topRim, th.GLASS_RIM_BOT, 1.15f,
             new float[]{r, r, r, r, r, r, r, r}
         );
     }

@@ -3174,10 +3174,7 @@ final class UiWidgets {
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setPadding(Theme.dp(ctx, 12), Theme.dp(ctx, 8), Theme.dp(ctx, 8), Theme.dp(ctx, 8));
-        bar.setBackground(Theme.rect(
-            Theme.withAlpha(theme.INK, theme.lightMode ? 10 : 14),
-            Theme.withAlpha(theme.INK, theme.lightMode ? 18 : 20),
-            Math.max(1, Theme.dp(ctx, 0.75f)), Theme.dp(ctx, 13)));
+        bar.setBackground(GlassSurfaceDrawable.card(ctx, theme, 14, 0));
         bar.setClickable(true);
         Spring.attachPressSpring(bar, 0.985f);
         bar.setOnClickListener(v -> {

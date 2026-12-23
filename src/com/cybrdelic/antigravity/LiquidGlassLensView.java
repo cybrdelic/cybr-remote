@@ -60,27 +60,30 @@ final class LiquidGlassLensView extends View {
         "\n" +
         "    float2 uv = fragCoord / size;\n" +
         "    float rimDepth = max(0.0, -d);\n" +
-        "    // Slim razor-clean optical edge (no chunky 15dp milky plastic bezel)\n" +
-        "    float bevelW = clamp(5.5 * uDensity, 2.5, maxR * 0.30);\n" +
+        "    float bevelW = clamp(13.5 * uDensity, 4.0, maxR * 0.50);\n" +
         "    float t = clamp(rimDepth / max(bevelW, 1.0), 0.0, 1.0);\n" +
         "\n" +
-        "    float eps = 1.4;\n" +
+        "    // Analytical SDF finite-difference outward gradient\n" +
+        "    float eps = 1.6;\n" +
         "    float dx = sdRoundBox(p + float2(eps, 0.0), halfSize, rr) - sdRoundBox(p - float2(eps, 0.0), halfSize, rr);\n" +
         "    float dy = sdRoundBox(p + float2(0.0, eps), halfSize, rr) - sdRoundBox(p - float2(0.0, eps), halfSize, rr);\n" +
         "    float2 g = float2(dx, dy);\n" +
         "    float2 grad = g / max(length(g), 0.0001);\n" +
         "\n" +
+        "    // 3D hemispherical meniscus surface normal\n" +
         "    float edgeFactor = 1.0 - t;\n" +
-        "    float slope = pow(edgeFactor, 1.35) * 0.62;\n" +
-        "    float3 N = normalize(float3(grad * slope, mix(1.0, 0.58, pow(edgeFactor, 1.5))));\n" +
+        "    float slope = pow(edgeFactor, 1.18) * 0.90;\n" +
+        "    float3 N = normalize(float3(grad * slope, mix(1.0, 0.36, pow(edgeFactor, 1.4))));\n" +
         "\n" +
-        "    // 1. Subtle edge-only crystal refraction (zero fisheye distortion)\n" +
+        "    // 1. Apple iOS 26 curved optical lens refraction + subtle interior magnification\n" +
         "    float2 maxCoord = max(size - float2(1.5, 1.5), float2(1.5, 1.5));\n" +
         "    float2 minCoord = float2(1.5, 1.5);\n" +
-        "    float bend = pow(edgeFactor, 1.8) * (uRefractPx * (1.0 + uPressed * 0.16));\n" +
-        "    float2 baseSample = fragCoord - grad * bend;\n" +
+        "    float bend = pow(edgeFactor, 1.65) * (uRefractPx * (1.0 + uPressed * 0.22));\n" +
+        "    float2 interiorMag = (fragCoord - halfSize) * 0.018;\n" +
+        "    float2 baseSample = fragCoord - grad * bend - interiorMag;\n" +
         "\n" +
-        "    float disp = pow(edgeFactor, 2.0) * min(uDispersionPx, 0.6 * uDensity);\n" +
+        "    // Whisper crystal dispersion (clean glass depth, zero rainbow artifacts)\n" +
+        "    float disp = pow(edgeFactor, 1.8) * min(uDispersionPx, 1.1 * uDensity);\n" +
         "    float2 dispDir = grad * disp;\n" +
         "    half4 sR = uContent.eval(clamp(baseSample + dispDir, minCoord, maxCoord));\n" +
         "    half4 sG = uContent.eval(clamp(baseSample, minCoord, maxCoord));\n" +
@@ -90,27 +93,39 @@ final class LiquidGlassLensView extends View {
         "        ? clamp(float3(sR.r, sG.g, sB.b) / max(contentA, 0.02), 0.0, 1.0)\n" +
         "        : uTint.rgb;\n" +
         "\n" +
-        "    // 2. Whisper-light frosted body + delicate top catchlight (zero double-ring haze)\n" +
-        "    float tintA = clamp(uTint.a + uPressed * 0.08, 0.0, 0.94);\n" +
-        "    float3 col = mix(refracted * (uLightMode > 0.5 ? 1.01 : 0.90), uTint.rgb, tintA);\n" +
-        "    float topSheen = exp(-pow(uv.y / 0.42, 2.0)) * (uLightMode > 0.5 ? 0.10 : 0.055);\n" +
+        "    // 2. Crisp Schlick Fresnel + curved overhead studio meniscus specular dome\n" +
         "    float ndotv = clamp(N.z, 0.0, 1.0);\n" +
-        "    float fresnel = pow(1.0 - ndotv, 3.0);\n" +
-        "    float3 specTint = mix(float3(0.96, 0.98, 1.0), uAccent.rgb, uLightMode > 0.5 ? 0.04 : 0.10);\n" +
-        "    col += specTint * (topSheen + fresnel * (uLightMode > 0.5 ? 0.05 : 0.075));\n" +
+        "    float fresnel = 0.04 + 0.96 * pow(1.0 - ndotv, 2.8);\n" +
+        "    float3 R = reflect(float3(0.0, 0.0, -1.0), N);\n" +
+        "    float studioBand = exp(-pow((R.y + 0.34) * 3.4, 2.0)) * clamp(0.78 - abs(R.x) * 0.42, 0.0, 1.0);\n" +
+        "    float specLobe = pow(max(dot(R, normalize(float3(-0.28, -0.82, 0.50))), 0.0), 16.0);\n" +
+        "    float botBounceLobe = pow(max(dot(R, normalize(float3(0.38, 0.76, 0.52))), 0.0), 10.0);\n" +
         "\n" +
-        "    // 3. Single razor-thin 0.85dp hairline specular rim (top-lit, fading softly downward)\n" +
-        "    float strokeMask = smoothstep(0.88 * uDensity, 0.0, rimDepth);\n" +
-        "    float rimDir = clamp(1.0 - (uv.x * 0.28 + uv.y * 0.82), 0.12, 1.0);\n" +
+        "    // 3. Luminous crystal tint + curved top meniscus catchlight\n" +
+        "    float tintA = clamp(uTint.a + uPressed * 0.08, 0.0, 0.94);\n" +
+        "    float3 col = mix(refracted * (uLightMode > 0.5 ? 1.02 : 0.88), uTint.rgb, tintA);\n" +
+        "    float topMeniscus = exp(-rimDepth / max(2.0 * uDensity, 1.0))\n" +
+        "                      * exp(-pow(uv.y / 0.28, 2.0))\n" +
+        "                      * (0.50 + 0.50 * sin(clamp(uv.x, 0.0, 1.0) * 3.14159));\n" +
+        "    float3 crystalSpec = mix(float3(0.95, 0.97, 1.0), uAccent.rgb, uLightMode > 0.5 ? 0.06 : 0.14);\n" +
+        "    col += crystalSpec * (fresnel * (uLightMode > 0.5 ? 0.10 : 0.13 + 0.22 * studioBand)\n" +
+        "                        + specLobe * (uLightMode > 0.5 ? 0.15 : 0.20)\n" +
+        "                        + topMeniscus * (uLightMode > 0.5 ? 0.24 : 0.19));\n" +
+        "    col += crystalSpec * (botBounceLobe * (uLightMode > 0.5 ? 0.06 : 0.10) * fresnel);\n" +
+        "\n" +
+        "    // 4. Crisp luminous 1dp Liquid Glass perimeter rim (brighter top/left catchlight)\n" +
+        "    float strokeMask = smoothstep(1.10 * uDensity, 0.0, rimDepth);\n" +
+        "    float rimDir = clamp(1.0 - (uv.x * 0.35 + uv.y * 0.72), 0.18, 1.0);\n" +
         "    float3 crispRim = uLightMode > 0.5\n" +
-        "        ? mix(float3(0.78, 0.82, 0.88), float3(1.0, 1.0, 1.0), rimDir)\n" +
-        "        : mix(float3(0.32, 0.36, 0.44), float3(0.92, 0.95, 1.0), rimDir * 0.82);\n" +
-        "    float rimMix = strokeMask * (uLightMode > 0.5 ? mix(0.28, 0.72, rimDir) : mix(0.08, 0.34, rimDir));\n" +
+        "        ? mix(float3(0.84, 0.87, 0.92), float3(1.0, 1.0, 1.0), rimDir)\n" +
+        "        : mix(float3(0.26, 0.30, 0.36), float3(0.88, 0.93, 1.0), rimDir * 0.80);\n" +
+        "    float rimMix = strokeMask * (uLightMode > 0.5 ? mix(0.42, 0.82, rimDir) : mix(0.20, 0.56, rimDir));\n" +
         "    col = mix(col, crispRim, rimMix);\n" +
         "\n" +
         "    col = clamp(col, 0.0, 1.0);\n" +
+        "    // Translucent crystal body over blurred launcher; smoothly opaque over scrolled text to prevent double-vision\n" +
         "    float bodyAlpha = uTranslucent > 0.5\n" +
-        "        ? clamp(max(max(tintA, smoothstep(0.02, 0.25, contentA) * 0.95), rimMix * 1.15), 0.0, 0.97)\n" +
+        "        ? clamp(max(max(tintA, smoothstep(0.02, 0.22, contentA) * 0.94), max(rimMix * 1.15, topMeniscus * 0.55)), 0.0, 0.97)\n" +
         "        : 1.0;\n" +
         "    float outA = bodyAlpha * aa;\n" +
         "    return half4(half3(col * outA), half(outA));\n" +
