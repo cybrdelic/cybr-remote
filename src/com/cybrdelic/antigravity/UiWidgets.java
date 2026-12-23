@@ -526,17 +526,17 @@ final class UiWidgets {
             if (liveAgentCount > 0) {
                 TextView aPill = boldText(ctx,
                     liveAgentCount + (liveAgentCount == 1 ? " agent live" : " agents live") + " \u203a",
-                    10.5f, theme.BLUE_TEXT);
-                aPill.setPadding(Theme.dp(ctx, 8), Theme.dp(ctx, 3), Theme.dp(ctx, 8), Theme.dp(ctx, 3));
-                aPill.setBackground(Theme.rect(theme.BLUE_SUBTLE, Color.TRANSPARENT, 0, Theme.dp(ctx, 99)));
+                    11f, theme.BLUE_TEXT);
+                aPill.setPadding(Theme.dp(ctx, 2), Theme.dp(ctx, 2), Theme.dp(ctx, 6), Theme.dp(ctx, 2));
+                aPill.setBackground(Theme.hoverBg(Color.TRANSPARENT, Theme.withAlpha(theme.INK, 14), Theme.dp(ctx, Theme.R_MICRO)));
                 if (onTapOps != null) {
                     aPill.setClickable(true);
                     aPill.setOnClickListener(v -> onTapOps.run());
-                    Spring.attachPressSpring(aPill, 0.95f);
+                    Spring.attachPressSpring(aPill, 0.96f);
                 }
                 LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                aLp.rightMargin = Theme.dp(ctx, 6);
+                aLp.rightMargin = Theme.dp(ctx, 8);
                 opsRow.addView(aPill, aLp);
             }
             if (liveBgCount > 0) {
@@ -544,13 +544,13 @@ final class UiWidgets {
                 String bgLbl = liveBgCount + (liveBgCount == 1 ? " process" : " processes")
                     + (!fresh.isEmpty() ? (" \u00b7 " + fresh) : " running") + " \u203a";
                 boolean isQuiet = newestBgLogMtimeMs > 0L && (System.currentTimeMillis() - newestBgLogMtimeMs) >= 60_000L;
-                TextView bPill = boldText(ctx, bgLbl, 10.5f, isQuiet ? theme.AMBER : theme.GREEN);
-                bPill.setPadding(Theme.dp(ctx, 8), Theme.dp(ctx, 3), Theme.dp(ctx, 8), Theme.dp(ctx, 3));
-                bPill.setBackground(Theme.rect(isQuiet ? theme.AMBER_BG : theme.GREEN_BG, Color.TRANSPARENT, 0, Theme.dp(ctx, 99)));
+                TextView bPill = boldText(ctx, bgLbl, 11f, isQuiet ? theme.AMBER : theme.GREEN);
+                bPill.setPadding(Theme.dp(ctx, 2), Theme.dp(ctx, 2), Theme.dp(ctx, 6), Theme.dp(ctx, 2));
+                bPill.setBackground(Theme.hoverBg(Color.TRANSPARENT, Theme.withAlpha(theme.INK, 14), Theme.dp(ctx, Theme.R_MICRO)));
                 if (onTapOps != null) {
                     bPill.setClickable(true);
                     bPill.setOnClickListener(v -> onTapOps.run());
-                    Spring.attachPressSpring(bPill, 0.95f);
+                    Spring.attachPressSpring(bPill, 0.96f);
                 }
                 opsRow.addView(bPill);
             }
@@ -582,7 +582,8 @@ final class UiWidgets {
 
         LinearLayout wrap = new LinearLayout(ctx);
         wrap.setOrientation(LinearLayout.VERTICAL);
-        wrap.setBackground(Theme.rect(theme.SURFACE, Color.TRANSPARENT, 0, Theme.dp(ctx, 12)));
+        wrap.setBackground(Theme.rect(theme.translucentSurface(), theme.hairlineStroke(),
+            Math.max(1, Theme.dp(ctx, 0.75f)), Theme.dp(ctx, Theme.R_SURFACE)));
 
         LinearLayout hdr = new LinearLayout(ctx);
         hdr.setOrientation(LinearLayout.HORIZONTAL);
@@ -841,7 +842,7 @@ final class UiWidgets {
                 optRow.setGravity(Gravity.CENTER_VERTICAL);
                 optRow.setMinimumHeight(Theme.dp(ctx, 42));
                 optRow.setPadding(Theme.dp(ctx, 11), Theme.dp(ctx, 10), Theme.dp(ctx, 11), Theme.dp(ctx, 10));
-                optRow.setBackground(Theme.rect(theme.SURFACE_ALT, theme.BORDER_SUBTLE, optStrokePx, Theme.dp(ctx, 10)));
+                optRow.setBackground(Theme.rect(theme.translucentSurfaceAlt(), theme.hairlineStroke(), optStrokePx, Theme.dp(ctx, Theme.R_SURFACE)));
                 LinearLayout.LayoutParams orLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 orLp.bottomMargin = Theme.dp(ctx, 6);
@@ -900,10 +901,10 @@ final class UiWidgets {
                     for (int k = 0; k < optionRows.size(); k++) {
                         boolean sel = chosen.contains(q.options.get(k));
                         optionRows.get(k).setBackground(Theme.rect(
-                            sel ? theme.BLUE_SUBTLE : theme.SURFACE_ALT,
-                            sel ? Theme.withAlpha(theme.BLUE, 120) : theme.BORDER_SUBTLE,
+                            sel ? theme.BLUE_SUBTLE : theme.translucentSurfaceAlt(),
+                            sel ? Theme.withAlpha(theme.BLUE, 120) : theme.hairlineStroke(),
                             optStrokePx,
-                            Theme.dp(ctx, 10)));
+                            Theme.dp(ctx, Theme.R_SURFACE)));
                         String icName = sel ? "check_circle" : "circle_outline";
                         optionIcons.get(k).setImageDrawable(new AgIcons(icName, sel ? theme.BLUE_TEXT : theme.MUTED)
                             .size(Theme.dp(ctx, 16)));
@@ -920,7 +921,7 @@ final class UiWidgets {
                 otherEt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
                 otherEt.setMinHeight(Theme.dp(ctx, 42));
                 otherEt.setPadding(Theme.dp(ctx, 11), Theme.dp(ctx, 10), Theme.dp(ctx, 11), Theme.dp(ctx, 10));
-                otherEt.setBackground(Theme.rect(theme.SURFACE_ALT, theme.BORDER_SUBTLE, optStrokePx, Theme.dp(ctx, 10)));
+                otherEt.setBackground(Theme.rect(theme.translucentSurfaceAlt(), theme.hairlineStroke(), optStrokePx, Theme.dp(ctx, Theme.R_SURFACE)));
                 otherEt.setSingleLine(true);
                 otherEt.setImeOptions(EditorInfo.IME_ACTION_DONE);
                 otherEt.setOnEditorActionListener((v, actionId, ev) -> {
@@ -932,7 +933,7 @@ final class UiWidgets {
                         if (s != null && !s.trim().isEmpty() && !chosen.isEmpty()) {
                             chosen.clear();
                             for (int k = 0; k < optionRows.size(); k++) {
-                                optionRows.get(k).setBackground(Theme.rect(theme.SURFACE_ALT, theme.BORDER_SUBTLE, optStrokePx, Theme.dp(ctx, 10)));
+                                optionRows.get(k).setBackground(Theme.rect(theme.translucentSurfaceAlt(), theme.hairlineStroke(), optStrokePx, Theme.dp(ctx, Theme.R_SURFACE)));
                                 optionIcons.get(k).setImageDrawable(new AgIcons("circle_outline", theme.MUTED).size(Theme.dp(ctx, 16)));
                             }
                         }
@@ -990,8 +991,8 @@ final class UiWidgets {
         LinearLayout card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(Theme.dp(ctx, 14), Theme.dp(ctx, 13), Theme.dp(ctx, 14), Theme.dp(ctx, 13));
-        card.setBackground(Theme.rect(theme.SURFACE, Theme.withAlpha(theme.BLUE, theme.lightMode ? 115 : 105),
-            Math.max(1, Theme.dp(ctx, 1)), Theme.dp(ctx, 14)));
+        card.setBackground(Theme.rect(theme.translucentSurface(), Theme.withAlpha(theme.BLUE, theme.lightMode ? 115 : 105),
+            Math.max(1, Theme.dp(ctx, 1)), Theme.dp(ctx, Theme.R_SURFACE)));
 
         LinearLayout hdr = new LinearLayout(ctx);
         hdr.setOrientation(LinearLayout.HORIZONTAL);
@@ -1194,7 +1195,7 @@ final class UiWidgets {
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(Theme.dp(ctx, 14), Theme.dp(ctx, 13), Theme.dp(ctx, 14), Theme.dp(ctx, 13));
         int cardBorder = Theme.withAlpha(isQuestion ? theme.BLUE : theme.AMBER, theme.lightMode ? 120 : 110);
-        card.setBackground(Theme.rect(theme.SURFACE, cardBorder, Math.max(1, Theme.dp(ctx, 1)), Theme.dp(ctx, 14)));
+        card.setBackground(Theme.rect(theme.translucentSurface(), cardBorder, Math.max(1, Theme.dp(ctx, 1)), Theme.dp(ctx, Theme.R_SURFACE)));
 
         LinearLayout hdr = new LinearLayout(ctx);
         hdr.setOrientation(LinearLayout.HORIZONTAL);
@@ -1467,15 +1468,10 @@ final class UiWidgets {
         bubble.setOrientation(LinearLayout.VERTICAL);
         bubble.setPadding(Theme.dp(ctx, 14), Theme.dp(ctx, 11), Theme.dp(ctx, 14), Theme.dp(ctx, 11));
         int bubbleFill = theme.lightMode
-            ? Theme.blendColor(theme.SURFACE, theme.BLUE, 0.05f)
-            : theme.SURFACE_ALT;
-        android.graphics.drawable.GradientDrawable bubbleGd = new android.graphics.drawable.GradientDrawable();
-        bubbleGd.setColor(bubbleFill);
-        bubbleGd.setStroke(Math.max(1, Theme.dp(ctx, 0.8f)), theme.BORDER_SUBTLE);
-        float rBig = Theme.dp(ctx, 18);
-        float rTail = Theme.dp(ctx, 6);
-        bubbleGd.setCornerRadii(new float[]{rBig, rBig, rBig, rBig, rTail, rTail, rBig, rBig});
-        bubble.setBackground(bubbleGd);
+            ? Theme.withAlpha(Theme.blendColor(theme.SURFACE, theme.BLUE, 0.05f), 204)
+            : theme.translucentSurface();
+        bubble.setBackground(Theme.rect(bubbleFill, theme.hairlineStroke(),
+            Math.max(1, Theme.dp(ctx, 0.75f)), Theme.dp(ctx, Theme.R_SURFACE)));
         Spring.attachPressSpring(outer, 0.985f);
 
         SpannableStringBuilder ssb = new SpannableStringBuilder();
@@ -1615,19 +1611,9 @@ final class UiWidgets {
         LinearLayout header = new LinearLayout(ctx);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(Theme.dp(ctx, 10), Theme.dp(ctx, 5), Theme.dp(ctx, 9), Theme.dp(ctx, 5));
-        int hdrFill = item.isLive
-            ? Theme.withAlpha(theme.GREEN, theme.lightMode ? 22 : 26)
-            : (item.wasStopped
-                ? Theme.withAlpha(theme.STOPPED, theme.lightMode ? 18 : 22)
-                : Theme.withAlpha(theme.INK, theme.lightMode ? 10 : 14));
-        int hdrRim = item.isLive
-            ? Theme.withAlpha(theme.GREEN, 68)
-            : (item.wasStopped
-                ? Theme.withAlpha(theme.STOPPED, 64)
-                : Theme.withAlpha(theme.INK, theme.lightMode ? 18 : 20));
-        header.setBackground(Theme.hoverBorderedBg(
-            hdrFill, theme.SURFACE_HOVER, hdrRim, Math.max(1, Theme.dp(ctx, 0.75f)), Theme.dp(ctx, 99)));
+        header.setPadding(Theme.dp(ctx, 2), Theme.dp(ctx, 4), Theme.dp(ctx, 6), Theme.dp(ctx, 4));
+        header.setBackground(Theme.hoverBg(
+            Color.TRANSPARENT, Theme.withAlpha(theme.INK, theme.lightMode ? 12 : 16), Theme.dp(ctx, Theme.R_MICRO)));
         header.setClickable(true);
         Spring.attachPressSpring(header, 0.97f);
         FlipAnimator.tag(header, "act_hdr:" + item.stepIndex);
@@ -2178,7 +2164,7 @@ final class UiWidgets {
 
         LinearLayout grp = new LinearLayout(ctx);
         grp.setOrientation(LinearLayout.VERTICAL);
-        grp.setBackground(Theme.rect(theme.SURFACE, borderCol, Math.max(1, Theme.dp(ctx, 1f)), Theme.dp(ctx, 13)));
+        grp.setBackground(Theme.rect(theme.translucentSurface(), borderCol, Math.max(1, Theme.dp(ctx, 0.75f)), Theme.dp(ctx, Theme.R_SURFACE)));
         FlipAnimator.tag(grp, "act_aggrp:" + turnStepIdx + ":" + batchStart);
 
         LinearLayout hdr = new LinearLayout(ctx);
@@ -2298,7 +2284,7 @@ final class UiWidgets {
             || (tc.summary != null && tc.summary.toLowerCase(Locale.US).contains("429"));
         int fg = isRateLimit ? theme.AMBER : theme.RED;
         int bg = isRateLimit ? theme.AMBER_BG : theme.RED_BG;
-        card.setBackground(Theme.rect(bg, Theme.withAlpha(fg, 90), Math.max(1, Theme.dp(ctx, 1f)), Theme.dp(ctx, 11)));
+        card.setBackground(Theme.rect(bg, Theme.withAlpha(fg, 90), Math.max(1, Theme.dp(ctx, 0.75f)), Theme.dp(ctx, Theme.R_SURFACE)));
         card.setClickable(true);
         Spring.attachPressSpring(card, 0.985f);
         card.setOnClickListener(v -> {
@@ -2372,14 +2358,14 @@ final class UiWidgets {
             : ("workflow".equals(tc.kind) || "swarm".equalsIgnoreCase(tc.agentAction) || (tc.agentAction != null && tc.agentAction.startsWith("swarm_")) ? theme.PURPLE_BG
             : (isCliAgent ? theme.AMBER_BG : theme.BLUE_SUBTLE))));
         int borderCol = isRunning ? Theme.withAlpha(theme.GREEN, 95)
-            : (isError ? Theme.withAlpha(theme.RED, 95) : theme.BORDER_SUBTLE);
-        int cardBg = insideGroup ? theme.SURFACE_ALT : theme.SURFACE;
+            : (isError ? Theme.withAlpha(theme.RED, 95) : theme.hairlineStroke());
+        int cardBg = insideGroup ? theme.translucentSurfaceAlt() : theme.translucentSurface();
 
         LinearLayout card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(Theme.dp(ctx, 10), Theme.dp(ctx, 8), Theme.dp(ctx, 10), Theme.dp(ctx, 8));
         card.setBackground(Theme.rect(cardBg, insideGroup && !isRunning && !isError ? Color.TRANSPARENT : borderCol,
-            Math.max(1, Theme.dp(ctx, 1f)), Theme.dp(ctx, insideGroup ? 10 : 12)));
+            Math.max(1, Theme.dp(ctx, 0.75f)), Theme.dp(ctx, Theme.R_SURFACE)));
 
         // Accordion Header Row: Action Pill + Target Role + Live Timer / Finite Status + Chevron
         LinearLayout hdr = new LinearLayout(ctx);
@@ -2400,8 +2386,7 @@ final class UiWidgets {
         });
 
         TextView actionPill = boldText(ctx, agentActionBadgeText(tc), 9.5f, accentFg);
-        actionPill.setPadding(Theme.dp(ctx, 6), Theme.dp(ctx, 2), Theme.dp(ctx, 6), Theme.dp(ctx, 2));
-        actionPill.setBackground(Theme.rect(accentBg, Color.TRANSPARENT, 0, Theme.dp(ctx, 5)));
+        actionPill.setLetterSpacing(0.05f);
         LinearLayout.LayoutParams apLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         apLp.rightMargin = Theme.dp(ctx, 7);
@@ -2542,14 +2527,14 @@ final class UiWidgets {
                 card.addView(bTv, bLp);
             }
 
-            int innerBoxBg = insideGroup ? theme.SURFACE : theme.SURFACE_ALT;
+            int innerBoxBg = theme.translucentSurfaceAlt();
             if (isCliAgent && tc.commandLine != null && !tc.commandLine.isEmpty()) {
                 TextView cmdTv = text(ctx, "$ " + tc.commandLine, 10.5f, theme.FAINT, false);
                 cmdTv.setTypeface(Typeface.MONOSPACE);
                 cmdTv.setMaxLines(2);
                 cmdTv.setEllipsize(TextUtils.TruncateAt.END);
-                cmdTv.setPadding(Theme.dp(ctx, 8), Theme.dp(ctx, 4), Theme.dp(ctx, 8), Theme.dp(ctx, 4));
-                cmdTv.setBackground(Theme.rect(innerBoxBg, Color.TRANSPARENT, 0, Theme.dp(ctx, 7)));
+                cmdTv.setPadding(Theme.dp(ctx, 8), Theme.dp(ctx, 5), Theme.dp(ctx, 8), Theme.dp(ctx, 5));
+                cmdTv.setBackground(Theme.rect(innerBoxBg, Color.TRANSPARENT, 0, Theme.dp(ctx, Theme.R_MICRO)));
                 LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 cLp.topMargin = Theme.dp(ctx, 5);
@@ -2567,7 +2552,7 @@ final class UiWidgets {
                 LinearLayout traceBox = new LinearLayout(ctx);
                 traceBox.setOrientation(LinearLayout.VERTICAL);
                 traceBox.setPadding(Theme.dp(ctx, 9), Theme.dp(ctx, 6), Theme.dp(ctx, 9), Theme.dp(ctx, 6));
-                traceBox.setBackground(Theme.rect(innerBoxBg, Color.TRANSPARENT, 0, Theme.dp(ctx, 8)));
+                traceBox.setBackground(Theme.rect(innerBoxBg, Color.TRANSPARENT, 0, Theme.dp(ctx, Theme.R_MICRO)));
                 LinearLayout.LayoutParams tbLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 tbLp.topMargin = Theme.dp(ctx, 6);
@@ -2606,7 +2591,7 @@ final class UiWidgets {
             if (hasInspect) {
                 TextView inspBtn = boldText(ctx, isRunning ? "Inspect Live \u203a" : "Inspect Agent \u203a", 11.5f, theme.BLUE_TEXT);
                 inspBtn.setPadding(Theme.dp(ctx, 9), Theme.dp(ctx, 4), Theme.dp(ctx, 9), Theme.dp(ctx, 4));
-                inspBtn.setBackground(Theme.rect(theme.BLUE_SUBTLE, Color.TRANSPARENT, 0, Theme.dp(ctx, 7)));
+                inspBtn.setBackground(Theme.hoverBg(Color.TRANSPARENT, Theme.withAlpha(theme.INK, 14), Theme.dp(ctx, Theme.R_MICRO)));
                 inspBtn.setClickable(true);
                 Spring.attachPressSpring(inspBtn, 0.95f);
                 inspBtn.setOnClickListener(v -> {
@@ -2622,7 +2607,7 @@ final class UiWidgets {
             if (tc.taskId != null && !tc.taskId.isEmpty() && stepActionListener != null) {
                 TextView logBtn = boldText(ctx, "Stream Log \u203a", 11.5f, isRunning ? theme.GREEN : theme.BLUE_TEXT);
                 logBtn.setPadding(Theme.dp(ctx, 9), Theme.dp(ctx, 4), Theme.dp(ctx, 9), Theme.dp(ctx, 4));
-                logBtn.setBackground(Theme.rect(isRunning ? theme.GREEN_BG : innerBoxBg, Color.TRANSPARENT, 0, Theme.dp(ctx, 7)));
+                logBtn.setBackground(Theme.hoverBg(Color.TRANSPARENT, Theme.withAlpha(theme.INK, 14), Theme.dp(ctx, Theme.R_MICRO)));
                 logBtn.setClickable(true);
                 Spring.attachPressSpring(logBtn, 0.95f);
                 logBtn.setOnClickListener(v -> {
@@ -2714,41 +2699,40 @@ final class UiWidgets {
 
         String verb = (tc.label != null && !tc.label.isEmpty()) ? tc.label : tc.name;
         if (isCommand) {
-            // Concrete process status pill instead of vague "Ran command"
+            // Borderless editorial process indicator (crisp colored dot + tracked mono status, zero boxy badge)
             String modeBadge;
             int mbFg;
-            int mbBg;
             if (isRunning) {
                 modeBadge = (tc.taskId != null && !tc.taskId.isEmpty()) ? "BG LIVE" : "RUNNING";
                 mbFg = theme.GREEN;
-                mbBg = theme.GREEN_BG;
             } else if (isDaemon) {
                 modeBadge = "DAEMON";
                 mbFg = theme.BLUE_TEXT;
-                mbBg = theme.BLUE_SUBTLE;
             } else if (isError) {
                 modeBadge = tc.exitCode != null ? ("EXIT " + tc.exitCode) : "FAILED";
                 mbFg = theme.RED;
-                mbBg = theme.RED_BG;
             } else if (isStopped) {
                 modeBadge = "STOPPED";
                 mbFg = theme.STOPPED;
-                mbBg = theme.STOPPED_BG;
             } else if (tc.exitCode != null) {
                 modeBadge = "EXIT " + tc.exitCode;
-                mbFg = tc.exitCode == 0 ? theme.MUTED : theme.RED;
-                mbBg = tc.exitCode == 0 ? theme.SURFACE_ALT : theme.RED_BG;
+                mbFg = tc.exitCode == 0 ? theme.FAINT : theme.RED;
             } else {
                 modeBadge = "CMD";
-                mbFg = theme.MUTED;
-                mbBg = theme.SURFACE_ALT;
+                mbFg = theme.FAINT;
             }
-            TextView mbTv = boldText(ctx, modeBadge, 9.5f, mbFg);
-            mbTv.setPadding(Theme.dp(ctx, 5.5f), Theme.dp(ctx, 1.5f), Theme.dp(ctx, 5.5f), Theme.dp(ctx, 1.5f));
-            mbTv.setBackground(Theme.rect(mbBg, Color.TRANSPARENT, 0, Theme.dp(ctx, 5)));
+            View stDot = new View(ctx);
+            stDot.setBackground(Theme.circle(mbFg, Color.TRANSPARENT, 0));
+            LinearLayout.LayoutParams stDLp = new LinearLayout.LayoutParams(Theme.dp(ctx, 5), Theme.dp(ctx, 5));
+            stDLp.rightMargin = Theme.dp(ctx, 5);
+            row.addView(stDot, stDLp);
+
+            TextView mbTv = boldText(ctx, modeBadge, 10f, mbFg);
+            Typography.styleMono(mbTv, true);
+            mbTv.setLetterSpacing(0.04f);
             LinearLayout.LayoutParams mbLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            mbLp.rightMargin = Theme.dp(ctx, 6);
+            mbLp.rightMargin = Theme.dp(ctx, 7);
             row.addView(mbTv, mbLp);
         } else {
             TextView verbTv = text(ctx, verb, 12.5f, theme.FAINT, false);
@@ -2893,9 +2877,8 @@ final class UiWidgets {
                 if (hasTaskId) {
                     TextView streamBtn = boldText(ctx, isRunning || isDaemon ? "Stream live log \u203a" : "View task log \u203a",
                         11f, (isRunning || isDaemon) ? theme.GREEN : theme.BLUE_TEXT);
-                    streamBtn.setPadding(Theme.dp(ctx, 8), Theme.dp(ctx, 3), Theme.dp(ctx, 8), Theme.dp(ctx, 3));
-                    streamBtn.setBackground(Theme.rect((isRunning || isDaemon) ? theme.GREEN_BG : theme.BLUE_SUBTLE,
-                        Color.TRANSPARENT, 0, Theme.dp(ctx, 7)));
+                    streamBtn.setPadding(Theme.dp(ctx, 2), Theme.dp(ctx, 2), Theme.dp(ctx, 6), Theme.dp(ctx, 2));
+                    streamBtn.setBackground(Theme.hoverBg(Color.TRANSPARENT, Theme.withAlpha(theme.INK, 14), Theme.dp(ctx, Theme.R_MICRO)));
                     streamBtn.setClickable(true);
                     Spring.attachPressSpring(streamBtn, 0.95f);
                     final String logTitle = !target.isEmpty() ? target : tc.taskId;
@@ -2927,8 +2910,9 @@ final class UiWidgets {
 
                 LinearLayout outWrap = new LinearLayout(ctx);
                 outWrap.setOrientation(LinearLayout.VERTICAL);
-                outWrap.setPadding(Theme.dp(ctx, 10), Theme.dp(ctx, 7), Theme.dp(ctx, 10), Theme.dp(ctx, 7));
-                outWrap.setBackground(Theme.rect(theme.SURFACE_ALT, Color.TRANSPARENT, 0, Theme.dp(ctx, 10)));
+                outWrap.setPadding(Theme.dp(ctx, 12), Theme.dp(ctx, 9), Theme.dp(ctx, 12), Theme.dp(ctx, 9));
+                outWrap.setBackground(Theme.rect(theme.translucentSurfaceAlt(), theme.hairlineStroke(),
+                    Math.max(1, Theme.dp(ctx, 0.75f)), Theme.dp(ctx, Theme.R_SURFACE)));
                 LinearLayout.LayoutParams owLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 owLp.leftMargin = Theme.dp(ctx, 2);
@@ -3049,7 +3033,8 @@ final class UiWidgets {
         LinearLayout card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(Theme.dp(ctx, 14), Theme.dp(ctx, 12), Theme.dp(ctx, 14), Theme.dp(ctx, 12));
-        card.setBackground(Theme.rect(theme.SURFACE, Color.TRANSPARENT, 0, Theme.dp(ctx, 14)));
+        card.setBackground(Theme.rect(theme.translucentSurface(), theme.hairlineStroke(),
+            Math.max(1, Theme.dp(ctx, 0.75f)), Theme.dp(ctx, Theme.R_SURFACE)));
         card.setClickable(true);
         Spring.attachPressSpring(card, 0.98f);
         card.setOnClickListener(v -> {
@@ -3093,8 +3078,7 @@ final class UiWidgets {
             int bBg = "video".equals(am.kind) ? theme.PURPLE_BG
                 : ("audio".equals(am.kind) ? theme.GREEN_BG : theme.BLUE_SUBTLE);
             TextView bTv = boldText(ctx, badge, 10f, bFg);
-            bTv.setPadding(Theme.dp(ctx, 6), Theme.dp(ctx, 2), Theme.dp(ctx, 6), Theme.dp(ctx, 2));
-            bTv.setBackground(Theme.rect(bBg, Color.TRANSPARENT, 0, Theme.dp(ctx, 5)));
+            bTv.setLetterSpacing(0.05f);
             LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             bLp.rightMargin = Theme.dp(ctx, 6);
@@ -3173,8 +3157,9 @@ final class UiWidgets {
         LinearLayout bar = new LinearLayout(ctx);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(Theme.dp(ctx, 12), Theme.dp(ctx, 8), Theme.dp(ctx, 8), Theme.dp(ctx, 8));
-        bar.setBackground(GlassSurfaceDrawable.card(ctx, theme, 14, 0));
+        bar.setPadding(Theme.dp(ctx, 13), Theme.dp(ctx, 10), Theme.dp(ctx, 12), Theme.dp(ctx, 10));
+        bar.setBackground(Theme.rect(theme.translucentSurface(), theme.hairlineStroke(),
+            Math.max(1, Theme.dp(ctx, 0.75f)), Theme.dp(ctx, Theme.R_SURFACE)));
         bar.setClickable(true);
         Spring.attachPressSpring(bar, 0.985f);
         bar.setOnClickListener(v -> {
@@ -3206,13 +3191,11 @@ final class UiWidgets {
         LinearLayout reviewBtn = new LinearLayout(ctx);
         reviewBtn.setOrientation(LinearLayout.HORIZONTAL);
         reviewBtn.setGravity(Gravity.CENTER_VERTICAL);
-        reviewBtn.setPadding(Theme.dp(ctx, 10), Theme.dp(ctx, 5), Theme.dp(ctx, 10), Theme.dp(ctx, 5));
-        reviewBtn.setBackground(Theme.hoverBg(
-            Theme.withAlpha(theme.INK, theme.lightMode ? 12 : 16), theme.SURFACE_HOVER, Theme.dp(ctx, 99)));
+        reviewBtn.setPadding(Theme.dp(ctx, 4), Theme.dp(ctx, 2), Theme.dp(ctx, 2), Theme.dp(ctx, 2));
         ImageView ri = new ImageView(ctx);
-        ri.setImageDrawable(new AgIcons("diff", theme.MUTED).size(Theme.dp(ctx, 13)));
+        ri.setImageDrawable(new AgIcons("diff", theme.BLUE_TEXT).size(Theme.dp(ctx, 13)));
         reviewBtn.addView(ri, new LinearLayout.LayoutParams(Theme.dp(ctx, 13), Theme.dp(ctx, 13)));
-        TextView rt = text(ctx, "Review", 12f, theme.INK, true);
+        TextView rt = text(ctx, "Review \u203a", 12f, theme.BLUE_TEXT, true);
         LinearLayout.LayoutParams rtLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         rtLp.leftMargin = Theme.dp(ctx, 5);
@@ -3365,7 +3348,7 @@ final class UiWidgets {
             LinearLayout row = new LinearLayout(ctx);
             row.setOrientation(LinearLayout.VERTICAL);
             row.setPadding(Theme.dp(ctx, 12), Theme.dp(ctx, 11), Theme.dp(ctx, 12), Theme.dp(ctx, 11));
-            row.setBackground(Theme.rect(theme.SURFACE, Color.TRANSPARENT, 0, Theme.dp(ctx, 12)));
+            row.setBackground(Theme.rect(theme.translucentSurface(), Color.TRANSPARENT, 0, Theme.dp(ctx, Theme.R_SURFACE)));
             LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             if (i > 0) rLp.topMargin = Theme.dp(ctx, 8);
@@ -3404,7 +3387,7 @@ final class UiWidgets {
         LinearLayout userBubble = new LinearLayout(ctx);
         userBubble.setOrientation(LinearLayout.VERTICAL);
         userBubble.setPadding(Theme.dp(ctx, 14), Theme.dp(ctx, 11), Theme.dp(ctx, 14), Theme.dp(ctx, 11));
-        userBubble.setBackground(Theme.rect(theme.SURFACE, Color.TRANSPARENT, 0, Theme.dp(ctx, 16)));
+        userBubble.setBackground(Theme.rect(theme.translucentSurface(), Color.TRANSPARENT, 0, Theme.dp(ctx, Theme.R_SURFACE)));
         userBubble.addView(makeSkeletonBar(ctx, fill, Theme.dp(ctx, 10), 1f, 0));
         userRow.addView(userBubble, new LinearLayout.LayoutParams(Theme.dp(ctx, 190), ViewGroup.LayoutParams.WRAP_CONTENT));
         LinearLayout.LayoutParams uLp = new LinearLayout.LayoutParams(
@@ -3420,7 +3403,7 @@ final class UiWidgets {
         LinearLayout codeCard = new LinearLayout(ctx);
         codeCard.setOrientation(LinearLayout.VERTICAL);
         codeCard.setPadding(Theme.dp(ctx, 12), Theme.dp(ctx, 12), Theme.dp(ctx, 12), Theme.dp(ctx, 12));
-        codeCard.setBackground(Theme.rect(theme.SURFACE, theme.BORDER_SUBTLE, Math.max(1, Theme.dp(ctx, 1)), Theme.dp(ctx, 12)));
+        codeCard.setBackground(Theme.rect(theme.translucentSurfaceAlt(), theme.hairlineStroke(), Math.max(1, Theme.dp(ctx, 0.75f)), Theme.dp(ctx, Theme.R_SURFACE)));
         codeCard.addView(makeSkeletonBar(ctx, fillSoft, Theme.dp(ctx, 9), 0.34f, 0));
         codeCard.addView(makeSkeletonBar(ctx, fill, Theme.dp(ctx, 9), 0.82f, Theme.dp(ctx, 10)));
         codeCard.addView(makeSkeletonBar(ctx, fillSoft, Theme.dp(ctx, 9), 0.64f, Theme.dp(ctx, 8)));

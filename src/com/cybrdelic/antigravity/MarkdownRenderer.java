@@ -363,7 +363,8 @@ final class MarkdownRenderer {
             LinearLayout card = new LinearLayout(ctx);
             card.setOrientation(LinearLayout.VERTICAL);
             card.setPadding(dp(density, 12), dp(density, 10), dp(density, 12), dp(density, 10));
-            card.setBackground(Theme.rect(theme.SURFACE, theme.BORDER_SUBTLE, Math.max(1, dp(density, 1)), dp(density, 14)));
+            card.setBackground(Theme.rect(theme.translucentSurface(), theme.hairlineStroke(),
+                Math.max(1, dp(density, 0.75f)), dp(density, Theme.R_SURFACE)));
             LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(dp(density, 270), ViewGroup.LayoutParams.WRAP_CONTENT);
             cLp.rightMargin = dp(density, 10);
             card.setLayoutParams(cLp);
@@ -400,7 +401,8 @@ final class MarkdownRenderer {
 
         LinearLayout card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(Theme.rect(theme.SURFACE, theme.BORDER_SUBTLE, Math.max(1, dp(density, 1)), dp(density, 12)));
+        card.setBackground(Theme.rect(theme.translucentSurface(), theme.hairlineStroke(),
+            Math.max(1, dp(density, 0.75f)), dp(density, Theme.R_SURFACE)));
         card.setClipToOutline(true);
         Spring.attachPressSpring(card, 0.985f);
 
@@ -505,7 +507,8 @@ final class MarkdownRenderer {
 
         LinearLayout card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(Theme.rect(theme.SURFACE, Color.TRANSPARENT, 0, dp(density, 12)));
+        card.setBackground(Theme.rect(theme.translucentSurface(), theme.hairlineStroke(),
+            Math.max(1, dp(density, 0.75f)), dp(density, Theme.R_SURFACE)));
         card.setClipToOutline(true);
 
         final FrameLayout stage = new FrameLayout(ctx);
@@ -625,7 +628,8 @@ final class MarkdownRenderer {
         card.setOrientation(LinearLayout.HORIZONTAL);
         card.setGravity(Gravity.CENTER_VERTICAL);
         card.setPadding(dp(density, 12), dp(density, 10), dp(density, 12), dp(density, 10));
-        card.setBackground(Theme.rect(theme.SURFACE, Color.TRANSPARENT, 0, dp(density, 12)));
+        card.setBackground(Theme.rect(theme.translucentSurface(), theme.hairlineStroke(),
+            Math.max(1, dp(density, 0.75f)), dp(density, Theme.R_SURFACE)));
 
         FrameLayout playDot = new FrameLayout(ctx);
         playDot.setBackground(Theme.circle(theme.BLUE_SUBTLE, Color.TRANSPARENT, 0));
@@ -735,7 +739,7 @@ final class MarkdownRenderer {
 
             LinearLayout box = new LinearLayout(ctx);
             box.setOrientation(LinearLayout.HORIZONTAL);
-            box.setBackground(Theme.rect(bg, Color.TRANSPARENT, 0, dp(density, 12)));
+            box.setBackground(Theme.rect(bg, Color.TRANSPARENT, 0, dp(density, Theme.R_SURFACE)));
             box.setClipToOutline(true);
             box.setPadding(0, dp(density, 8), dp(density, 12), dp(density, 9));
 
@@ -886,13 +890,14 @@ final class MarkdownRenderer {
 
         LinearLayout table = new LinearLayout(ctx);
         table.setOrientation(LinearLayout.VERTICAL);
-        table.setBackground(Theme.rect(theme.SURFACE, theme.BORDER_SUBTLE, Math.max(1, dp(density, 1)), dp(density, 12)));
+        table.setBackground(Theme.rect(theme.translucentSurface(), theme.hairlineStroke(),
+            Math.max(1, dp(density, 0.75f)), dp(density, Theme.R_SURFACE)));
         table.setClipToOutline(true);
 
         // Header row
         LinearLayout hdrRow = new LinearLayout(ctx);
         hdrRow.setOrientation(LinearLayout.HORIZONTAL);
-        hdrRow.setBackgroundColor(theme.SURFACE_ALT);
+        hdrRow.setBackgroundColor(Theme.withAlpha(theme.INK, theme.lightMode ? 10 : 12));
         for (int c = 0; c < cols; c++) {
             TextView tv = new TextView(ctx);
             SpannableStringBuilder ssb = new SpannableStringBuilder();
@@ -1465,9 +1470,9 @@ final class MarkdownRenderer {
                              Theme theme, float density, final Haptics haptics) {
         LinearLayout box = new LinearLayout(ctx);
         box.setOrientation(LinearLayout.VERTICAL);
-        int boxBg = Theme.withAlpha(theme.BG, theme.lightMode ? 168 : 138);
-        int boxRim = Theme.withAlpha(theme.INK, theme.lightMode ? 18 : 20);
-        box.setBackground(Theme.rect(boxBg, boxRim, Math.max(1, dp(density, 0.75f)), dp(density, 14)));
+        int boxBg = theme.translucentSurfaceAlt();
+        int boxRim = theme.hairlineStroke();
+        box.setBackground(Theme.rect(boxBg, boxRim, Math.max(1, dp(density, 0.75f)), dp(density, Theme.R_SURFACE)));
 
         LinearLayout hdr = new LinearLayout(ctx);
         hdr.setOrientation(LinearLayout.HORIZONTAL);

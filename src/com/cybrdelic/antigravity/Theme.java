@@ -427,6 +427,24 @@ final class Theme {
         };
     }
 
+    // Unified 4-tier corner-radius scale (dp) across the entire app for strict visual cohesion
+    static final float R_CAPSULE = 99f; // Floating Liquid Glass nav/header/dock pills & primary CTAs
+    static final float R_SHEET   = 24f; // Bottom sheets & floating Composer island
+    static final float R_SURFACE = 14f; // All content cards, bubbles, code/output blocks, alerts, tables
+    static final float R_MICRO   = 6f;  // Subtle inline hover highlights & inline code spans
+
+    int translucentSurface() {
+        return withAlpha(SURFACE, lightMode ? 196 : 144);
+    }
+
+    int translucentSurfaceAlt() {
+        return withAlpha(BG, lightMode ? 172 : 128);
+    }
+
+    int hairlineStroke() {
+        return withAlpha(INK, lightMode ? 20 : 22);
+    }
+
     static int withAlpha(int color, int alpha) {
         return Color.argb(Math.max(0, Math.min(255, alpha)),
             Color.red(color), Color.green(color), Color.blue(color));

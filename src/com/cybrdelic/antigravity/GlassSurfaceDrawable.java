@@ -67,9 +67,9 @@ final class GlassSurfaceDrawable extends Drawable {
         "    float2 grad = g / max(length(g), 0.0001);\n" +
         "    float3 N = normalize(float3(grad * pow(edgeFactor, 1.15) * 0.88, mix(1.0, 0.36, pow(edgeFactor, 1.4))));\n" +
         "\n" +
-        "    // 1. Optical glass base body + vertical refraction depth\n" +
+        "    // 1. Smoked obsidian / luminous crystal glass base body\n" +
         "    float3 bodyCol = mix(uFill.rgb * (uLightMode > 0.5 ? 1.03 : 1.02),\n" +
-        "                         uFill.rgb * (uLightMode > 0.5 ? 0.96 : 0.78),\n" +
+        "                         uFill.rgb * (uLightMode > 0.5 ? 0.96 : 0.76),\n" +
         "                         clamp(uv.y, 0.0, 1.0));\n" +
         "    float bodyAlpha = clamp(uFill.a + uPressed * 0.09, 0.0, 0.98);\n" +
         "\n" +
@@ -81,16 +81,16 @@ final class GlassSurfaceDrawable extends Drawable {
         "                   * exp(-pow(uv.y / 0.22, 2.0))\n" +
         "                   * (0.45 + 0.55 * sin(clamp(uv.x, 0.0, 1.0) * 3.14159));\n" +
         "    float sheen = clamp(1.0 - (uv.x * 0.48 + uv.y * 0.95), 0.0, 1.0);\n" +
-        "    sheen = pow(sheen, 2.4) * (uLightMode > 0.5 ? 0.14 : 0.055);\n" +
+        "    sheen = pow(sheen, 2.4) * (uLightMode > 0.5 ? 0.14 : 0.05);\n" +
         "\n" +
-        "    // 3. Clean neutral inner bevel (zero rainbow slop)\n" +
+        "    // 3. Clean neutral inner bevel\n" +
         "    float bevelBand = exp(-pow((rimDepth - 2.6 * uDensity) / max(2.6 * uDensity, 1.0), 2.0));\n" +
         "    float topLeftDir = clamp(0.66 - uv.x * 0.38 - uv.y * 0.56, 0.0, 1.0);\n" +
         "    float botRightDir = clamp(uv.x * 0.46 + uv.y * 0.50 - 0.40, 0.0, 1.0);\n" +
         "    float3 innerBevel = uHighlight.rgb * bevelBand * topLeftDir * (uLightMode > 0.5 ? 0.22 : 0.11)\n" +
         "                      + uBounce.rgb * bevelBand * botRightDir * 0.09;\n" +
         "\n" +
-        "    // 4. Crisp 1dp Fresnel rim\n" +
+        "    // 4. Crisp 1px Fresnel rim\n" +
         "    float rimMask = smoothstep(uStrokePx * 0.80 + 0.5, 0.0, rimDepth);\n" +
         "    float rimDir = clamp(1.0 - (uv.x * 0.40 + uv.y * 0.65), 0.14, 1.0);\n" +
         "    float bounceRimDir = clamp((uv.x * 0.54 + uv.y * 0.66) - 0.60, 0.0, 1.0);\n" +
@@ -211,10 +211,9 @@ final class GlassSurfaceDrawable extends Drawable {
      */
     static GlassSurfaceDrawable floatingComposer(Context ctx, Theme th, float radiusDp, boolean accentHalo) {
         float r = Theme.dp(ctx, radiusDp);
-        int fill = Theme.withAlpha(th.GLASS_SHEET, th.lightMode ? 198 : 148);
+        int fill = Theme.withAlpha(th.GLASS_SHEET, th.lightMode ? 210 : 148);
         int topRim = accentHalo ? Theme.blendRgb(th.GLASS_RIM_TOP, th.BLUE, 0.32f) : th.GLASS_RIM_TOP;
-        int bounce = accentHalo ? Theme.withAlpha(th.GI_BOUNCE, th.lightMode ? 34 : 54)
-                                : Theme.withAlpha(th.GI_BOUNCE, th.lightMode ? 20 : 30);
+        int bounce = Theme.withAlpha(accentHalo ? th.GI_KEY : th.GI_BOUNCE, th.lightMode ? 24 : 44);
         return new GlassSurfaceDrawable(
             ctx, th, fill, th.GLASS_HIGHLIGHT, bounce, topRim, th.GLASS_RIM_BOT, 1.15f,
             new float[]{r, r, r, r, r, r, r, r}
@@ -223,18 +222,18 @@ final class GlassSurfaceDrawable extends Drawable {
 
     static GlassSurfaceDrawable card(Context ctx, Theme th, float radiusDp, int accentBorderOrZero) {
         float r = Theme.dp(ctx, radiusDp);
+        int fill = Theme.withAlpha(th.GLASS_FILL, th.lightMode ? 196 : 146);
         int topRim = accentBorderOrZero != 0
-            ? Theme.blendRgb(th.GLASS_RIM_TOP, accentBorderOrZero, 0.48f)
+            ? Theme.blendRgb(th.GLASS_RIM_TOP, accentBorderOrZero, 0.42f)
             : th.GLASS_RIM_TOP;
         int botRim = accentBorderOrZero != 0
-            ? Theme.withAlpha(accentBorderOrZero, th.lightMode ? 105 : 120)
+            ? Theme.withAlpha(accentBorderOrZero, th.lightMode ? 90 : 110)
             : th.GLASS_RIM_BOT;
-        int bounce = accentBorderOrZero != 0
-            ? Theme.withAlpha(accentBorderOrZero, th.lightMode ? 32 : 48)
-            : Theme.withAlpha(th.GI_BOUNCE, th.lightMode ? 18 : 28);
+        int bounce = Theme.withAlpha(accentBorderOrZero != 0 ? accentBorderOrZero : th.GI_BOUNCE,
+            th.lightMode ? 20 : 34);
         return new GlassSurfaceDrawable(
-            ctx, th, th.GLASS_FILL, th.GLASS_HIGHLIGHT, bounce, topRim, botRim,
-            accentBorderOrZero != 0 ? 1.25f : 1.1f,
+            ctx, th, fill, th.GLASS_HIGHLIGHT, bounce, topRim, botRim,
+            1.1f,
             new float[]{r, r, r, r, r, r, r, r}
         );
     }
