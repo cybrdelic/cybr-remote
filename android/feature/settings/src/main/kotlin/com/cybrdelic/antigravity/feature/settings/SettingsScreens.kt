@@ -89,7 +89,8 @@ fun SettingsScreen(
     var showToken by remember { mutableStateOf(false) }
 
     CybrGlassScene(
-        modifier = Modifier.fillMaxSize().background(p.canvasBg),
+        modifier = Modifier.fillMaxSize(),
+        backdropBackground = p.canvasBg,
         scrollReadTrigger = { scrollState.value },
         backdropContent = {
             Column(

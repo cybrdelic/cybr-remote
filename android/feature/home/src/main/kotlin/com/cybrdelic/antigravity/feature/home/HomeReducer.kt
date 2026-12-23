@@ -11,6 +11,9 @@ enum class HomeFilter(val key: String, val label: String) {
     RUNNING("running", "Running"),
     ATTENTION("attention", "Attention"),
     TODAY("today", "Today"),
+    GEMINI("gemini", "Gemini"),
+    CODEX("codex", "Codex"),
+    CLAUDE("claude", "Claude"),
     PINNED("pinned", "Pinned"),
     STARRED("starred", "Starred"),
     STOPPED("stopped", "Stopped"),
@@ -157,9 +160,36 @@ object HomeReducer {
         HomeFilter.RUNNING -> !c.archived && c.isRunning
         HomeFilter.ATTENTION -> !c.archived && c.isWaiting
         HomeFilter.TODAY -> !c.archived && isToday(c.updateTime, today, zone)
+        HomeFilter.GEMINI -> !c.archived && !c.isCodex && !c.isClaude
+        HomeFilter.CODEX -> !c.archived && c.isCodex
+        HomeFilter.CLAUDE -> !c.archived && c.isClaude
         HomeFilter.PINNED -> !c.archived && c.pinned
         HomeFilter.STARRED -> !c.archived && c.starred
         HomeFilter.STOPPED -> !c.archived && c.isStopped
+    }
+
+    fun timeBucketFor(
+        c: ConversationItem,
+        today: LocalDate = LocalDate.now(),
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): String {
+        if (c.isWaiting) return "Needs Input"
+        if (c.isRunning) return "Active"
+        if (c.pinned) return "Pinned"
+        val date = runCatching { Instant.parse(c.updateTime.trim()).atZone(zone).toLocalDate() }.getOrNull()
+            ?: return "Earlier"
+        return when {
+            date == today -> "Today"
+            date == today.minusDays(1) -> "Yesterday"
+            !date.isBefore(today.minusDays(7)) -> "This Week"
+            else -> "Earlier"
+        }
+    }
+
+    fun projectLabelFor(c: ConversationItem): String {
+        val raw = c.projectId.ifBlank { c.cwd }.trimEnd('/', '\\')
+        if (raw.isEmpty()) return "General"
+        return raw.substringAfterLast('\\').substringAfterLast('/').ifBlank { "General" }
     }
 
     private fun matchesQuery(c: ConversationItem, q: String): Boolean {

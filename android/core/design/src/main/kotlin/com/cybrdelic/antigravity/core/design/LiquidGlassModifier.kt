@@ -38,8 +38,8 @@ import kotlin.math.min
 
 /**
  * Shared GPU RenderNode backdrop holder for real-time refractive Liquid Glass overlays.
- * Zero bitmap allocations: records the scrollable screen content once into a hardware
- * [GraphicsLayer] and lets floating glass chrome sample, blur, and refract its exact live slice.
+ * Records the scrollable screen canvas (including its background fill!) once per frame
+ * into a hardware [GraphicsLayer] so floating chrome blurs & refracts real live pixels.
  */
 @Stable
 class CybrGlassBackdropState(
@@ -54,11 +54,13 @@ val LocalCybrGlassBackdrop = compositionLocalOf<CybrGlassBackdropState?> { null 
 
 /**
  * Wraps a screen that contains floating [cybrLiquidGlass] overlays.
- * Put your scrollable content inside [backdropContent] and floating glass bars/orbs inside [overlayContent].
+ * Paints [backdropBackground] INSIDE [backdropContent] so the GPU backdrop layer captures
+ * opaque scene pixels instead of transparent alpha behind text.
  */
 @Composable
 fun CybrGlassScene(
     modifier: Modifier = Modifier,
+    backdropBackground: Color = LocalCybrPalette.current.canvasBg,
     scrollReadTrigger: () -> Unit = {},
     backdropContent: @Composable BoxScope.() -> Unit,
     overlayContent: @Composable BoxScope.() -> Unit,
@@ -69,10 +71,11 @@ fun CybrGlassScene(
 
     CompositionLocalProvider(LocalCybrGlassBackdrop provides state) {
         Box(modifier = modifier) {
-            // 1. Live scrollable backdrop captured into GPU GraphicsLayer once per frame
+            // 1. Live scrollable backdrop + background fill captured into GPU GraphicsLayer
             Box(
                 modifier = Modifier
                     .matchParentSize()
+                    .background(backdropBackground)
                     .onGloballyPositioned { coords ->
                         state.rootOffset = coords.positionInRoot()
                     }
@@ -97,11 +100,11 @@ fun CybrGlassScene(
 }
 
 /**
- * Physically clean, real-time GPU refractive Liquid Glass modifier (API 33+):
+ * Real-time GPU refractive Liquid Glass modifier (API 33+):
  * - Samples the live scrolling pixels directly behind this pill/composer via [LocalCybrGlassBackdrop]
- * - Chains hardware GPU Gaussian blur + SDF meniscus edge refraction AGSL RuntimeShader
- * - Adds smoked-obsidian / luminous-white optical glaze + directional 1px neutral Fresnel rim
- * - ZERO rainbow chromatic aberration, ZERO oil-slick slop, ZERO scroll-frame recomposition
+ * - Chains crisp optical Gaussian blur (16px full / 10px subtle — preserves readable color/form)
+ *   into our clean neutral SDF meniscus refraction AGSL RuntimeShader (zero rainbow slop)
+ * - Adds smoked-obsidian / luminous-white glaze, top meniscus catchlight, and crisp 1px Fresnel rim
  */
 fun Modifier.cybrLiquidGlass(
     shape: Shape = CybrShapes.Capsule,
@@ -133,10 +136,10 @@ fun Modifier.cybrLiquidGlass(
                 if (lensShader != null && backdrop.hasRecorded && w >= 2f && h >= 2f) {
                     val maxR = min(w, h) * 0.5f
                     val rPx = min(cornerRadius.toPx(), maxR)
-                    val blurPx = (if (fullGlass) 16f else 9f) * density
-                    val refractPx = (if (fullGlass) 7.5f else 3.2f) * density
+                    // Crisp optical blur in raw pixels (matches v5.0: ~16px full, ~10px subtle — never 64px grey soup!)
+                    val blurPx = if (fullGlass) 16f else 10f
+                    val refractPx = (if (fullGlass) 9.5f else 4.0f) * density
                     val tint = palette.glassFill
-                    val rimTint = accentRim
 
                     val effectKey = EffectKey(
                         w = w.toInt(),
@@ -144,7 +147,7 @@ fun Modifier.cybrLiquidGlass(
                         r = rPx.toInt(),
                         blur = blurPx.toInt(),
                         tint = tint,
-                        accent = rimTint,
+                        accent = accentRim,
                         light = palette.lightMode,
                         translucent = palette.transparentGlass,
                     )
@@ -152,8 +155,8 @@ fun Modifier.cybrLiquidGlass(
                         lensShader.setFloatUniform("uSize", w, h)
                         lensShader.setFloatUniform("uRadii", rPx, rPx, rPx, rPx)
                         lensShader.setFloatUniform("uTint", tint.red, tint.green, tint.blue, tint.alpha)
-                        val acc = rimTint ?: palette.accent
-                        lensShader.setFloatUniform("uAccent", acc.red, acc.green, acc.blue, if (rimTint != null) 0.42f else 0f)
+                        val acc = accentRim ?: palette.accent
+                        lensShader.setFloatUniform("uAccent", acc.red, acc.green, acc.blue, if (accentRim != null) 0.48f else 0f)
                         lensShader.setFloatUniform("uDensity", density)
                         lensShader.setFloatUniform("uRefractPx", refractPx)
                         lensShader.setFloatUniform("uLightMode", if (palette.lightMode) 1f else 0f)
@@ -183,8 +186,7 @@ fun Modifier.cybrLiquidGlass(
                 drawContent()
             }
     } else {
-        // Clean API 29-32 / non-backdrop fallback with directional top sheen & neutral hairline rim
-        val rimTop = accentRim?.copy(alpha = 0.38f) ?: palette.glassRim
+        val rimTop = accentRim?.copy(alpha = 0.42f) ?: palette.glassRim
         val rimBottom = if (palette.lightMode) Color(0x0E000000) else Color(0x0CFFFFFF)
         this
             .clip(shape)
@@ -193,7 +195,7 @@ fun Modifier.cybrLiquidGlass(
                 val rPx = cornerRadius.toPx().coerceAtMost(size.minDimension * 0.5f)
                 val sheenBrush = Brush.verticalGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = if (palette.lightMode) 0.16f else 0.06f),
+                        Color.White.copy(alpha = if (palette.lightMode) 0.16f else 0.08f),
                         Color.Transparent,
                         Color.Black.copy(alpha = if (palette.lightMode) 0.03f else 0.08f),
                     ),
@@ -244,7 +246,8 @@ fun Modifier.cybrSurface(
     .background(background, shape)
     .border(width = 0.75.dp, color = borderColor, shape = shape)
 
-// Physically clean Apple-style SDF refractive Liquid Glass AGSL shader (zero rainbow diffraction / zero slop)
+// Physically clean refractive Liquid Glass AGSL shader:
+// SDF rounded-box meniscus edge refraction + subtle top specular catchlight + crisp 1px neutral Fresnel rim
 private const val AGSL_LIQUID_LENS = """
 uniform shader uContent;
 uniform float2 uSize;
@@ -276,7 +279,7 @@ half4 main(float2 fragCoord) {
 
     float2 uv = fragCoord / size;
     float rimDepth = max(0.0, -d);
-    float bevelW = clamp(11.0 * uDensity, 3.0, maxR * 0.46);
+    float bevelW = clamp(12.5 * uDensity, 4.0, maxR * 0.52);
     float t = clamp(rimDepth / max(bevelW, 1.0), 0.0, 1.0);
     float edgeFactor = 1.0 - t;
 
@@ -286,39 +289,41 @@ half4 main(float2 fragCoord) {
     float2 g = float2(dx, dy);
     float2 grad = g / max(length(g), 0.0001);
 
-    // 1. Clean neutral optical edge meniscus refraction (zero RGB chromatic split)
+    // 1. Clean neutral optical edge meniscus refraction (visibly bends content around the rim, zero RGB split)
     float2 minCoord = float2(1.5, 1.5);
     float2 maxCoord = max(size - float2(1.5, 1.5), minCoord);
-    float bend = pow(edgeFactor, 1.75) * uRefractPx;
+    float bend = pow(edgeFactor, 1.65) * uRefractPx;
     float2 sampleCoord = clamp(fragCoord - grad * bend, minCoord, maxCoord);
     half4 sampled = uContent.eval(sampleCoord);
-    float3 transmitted = float3(sampled.rgb) * (uLightMode > 0.5 ? 1.0 : 0.88);
+    float3 transmitted = float3(sampled.rgb) * (uLightMode > 0.5 ? 1.02 : 0.96);
 
-    // 2. Subtle top-lit optical meniscus sheen + crisp 1px directional Fresnel rim
-    float topLight = clamp(1.0 - uv.y * 1.15, 0.0, 1.0);
-    float sheen = pow(topLight, 2.2) * (uLightMode > 0.5 ? 0.11 : 0.05);
-    float strokeMask = smoothstep(1.05 * uDensity, 0.0, rimDepth);
-    float rimDir = clamp(1.0 - (uv.x * 0.25 + uv.y * 0.85), 0.18, 1.0);
+    // 2. Crisp top optical dome sheen + luminous inner meniscus bevel + 1px directional Fresnel rim
+    float topLight = clamp(1.0 - uv.y * 1.3, 0.0, 1.0);
+    float sheen = pow(topLight, 2.0) * (uLightMode > 0.5 ? 0.14 : 0.065);
+    float innerRimGlow = pow(edgeFactor, 2.6) * clamp(1.0 - uv.y * 0.9, 0.2, 1.0) * (uLightMode > 0.5 ? 0.16 : 0.09);
+
+    float strokeMask = smoothstep(1.15 * uDensity, 0.0, rimDepth);
+    float rimDir = clamp(1.0 - (uv.x * 0.22 + uv.y * 0.85), 0.20, 1.0);
     float3 baseRim = uLightMode > 0.5
         ? mix(float3(0.84, 0.86, 0.90), float3(1.0, 1.0, 1.0), rimDir)
-        : mix(float3(0.28, 0.30, 0.35), float3(0.82, 0.86, 0.92), rimDir * 0.72);
+        : mix(float3(0.32, 0.35, 0.42), float3(0.92, 0.95, 1.0), rimDir * 0.78);
     float3 rimCol = mix(baseRim, uAccent.rgb, clamp(uAccent.a, 0.0, 0.6));
-    float rimAmt = strokeMask * (uLightMode > 0.5 ? mix(0.28, 0.76, rimDir) : mix(0.14, 0.36, rimDir));
+    float rimAmt = strokeMask * (uLightMode > 0.5 ? mix(0.32, 0.82, rimDir) : mix(0.18, 0.48, rimDir));
 
     if (uTranslucent > 0.5) {
         float contentA = clamp(float(sampled.a), 0.0, 1.0);
-        float glassA = clamp(uTint.a, 0.0, 0.88);
+        float glassA = clamp(uTint.a, 0.0, 0.85);
         float3 premulRgb = transmitted * (1.0 - glassA) + uTint.rgb * glassA;
         float outA = clamp(glassA + contentA * (1.0 - glassA), 0.0, 0.95);
-        premulRgb += float3(1.0) * (sheen * outA);
+        premulRgb += float3(1.0) * ((sheen + innerRimGlow) * outA);
         premulRgb = premulRgb * (1.0 - rimAmt) + rimCol * rimAmt;
         outA = clamp(outA * (1.0 - rimAmt) + rimAmt, 0.0, 0.98);
         premulRgb = min(clamp(premulRgb, 0.0, 1.0), float3(outA));
         return half4(half3(premulRgb * aa), half(outA * aa));
     }
 
-    float3 col = mix(transmitted, uTint.rgb, clamp(uTint.a, 0.0, 0.90));
-    col += float3(1.0) * sheen;
+    float3 col = mix(transmitted, uTint.rgb, clamp(uTint.a, 0.0, 0.86));
+    col += float3(1.0) * (sheen + innerRimGlow);
     col = mix(col, rimCol, rimAmt);
     col = clamp(col, 0.0, 1.0);
     return half4(half3(col * aa), half(aa));

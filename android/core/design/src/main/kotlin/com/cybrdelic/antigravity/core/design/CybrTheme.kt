@@ -162,10 +162,10 @@ object CybrThemeCatalog {
         val surfaceAlt = if (transparentGlass) spec.surfaceAlt.copy(alpha = if (spec.lightMode) 0.78f else 0.66f) else spec.surfaceAlt
         val sheetBg = if (transparentGlass) spec.surface.copy(alpha = if (spec.lightMode) 0.94f else 0.92f) else spec.surface
         val glassFill = when {
-            transparentGlass && spec.lightMode -> Color(0x8AFFFFFF)
-            transparentGlass -> Color(0x6E0E1118)
-            spec.lightMode -> spec.surface.copy(alpha = 0.64f)
-            else -> spec.surface.copy(alpha = 0.56f)
+            transparentGlass && spec.lightMode -> Color(0x88FFFFFF)
+            transparentGlass -> Color(0x6610131B)
+            spec.lightMode -> spec.surface.copy(alpha = 0.62f)
+            else -> spec.surface.copy(alpha = 0.48f)
         }
         val glassRim = if (spec.lightMode) Color(0x28000000) else Color(0x26FFFFFF)
 

@@ -196,17 +196,25 @@ object BridgeJson {
         val actObj = o["activity"]?.asObj()
         val activity = actObj?.let { a ->
             TurnActivity(
+                durationSec = a.int("durationSec") ?: 0,
+                exploredCount = a.int("exploredCount") ?: 0,
                 thoughts = a.arr("thoughts").mapNotNull { it.asStr() },
                 steps = a.arr("steps").mapNotNull { it.asObj()?.let(::parseToolCall) },
             )
         }
+        val tu = o["turnUsage"]?.asObj()
         return TimelineItem(
             id = o.str("id"),
             kind = o.str("kind").ifEmpty { "assistant" },
             text = o.str("text"),
             timestamp = o.str("timestamp"),
+            model = o.str("model"),
             isLive = o.bool("isLive") ?: false,
             wasStopped = o.bool("wasStopped") ?: false,
+            turnInputTokens = tu?.long("inputTokens") ?: 0L,
+            turnOutputTokens = tu?.long("outputTokens") ?: 0L,
+            turnCacheReadTokens = tu?.long("cacheReadTokens") ?: 0L,
+            turnEstCostUsd = tu?.double("estCostUsd") ?: 0.0,
             activity = activity,
             artifacts = o.arr("artifacts").mapNotNull { it.asObj()?.let(::parseArtifact) },
             filesChanged = o.arr("filesChanged").mapNotNull { it.asObj()?.let(::parseFileChange) },
@@ -216,8 +224,8 @@ object BridgeJson {
 
     private fun parseToolCall(o: JsonObject) = ToolCallItem(
         stepId = o.str("stepId"),
-        label = o.str("label"),
-        summary = o.str("summary"),
+        label = o.str("label").ifEmpty { o.str("name") },
+        summary = o.str("summary").ifEmpty { o.str("name") },
         kind = o.str("kind"),
         status = o.str("status"),
         args = o.str("args"),
@@ -235,7 +243,10 @@ object BridgeJson {
         agentPrompt = o.str("agentPrompt"),
         exitCode = o.int("exitCode"),
         isDaemon = o.bool("isDaemon") ?: false,
-        startedMs = o.long("startedMs") ?: 0L,
+        addedLines = o.int("addedLines") ?: 0,
+        removedLines = o.int("removedLines") ?: 0,
+        durationSec = o.int("durationSec") ?: 0,
+        startedMs = o.long("startedMs") ?: o.long("startedAtMs") ?: 0L,
         logMtimeMs = o.long("logMtimeMs") ?: 0L,
         totalOutputLines = o.int("totalOutputLines") ?: 0,
         argsTruncated = o.bool("argsTruncated") ?: false,

@@ -53,8 +53,8 @@ android {
         applicationId = "com.cybrdelic.antigravity"
         minSdk = 29
         targetSdk = 35
-        versionCode = 27
-        versionName = "6.0.3"
+        versionCode = 28
+        versionName = "6.1.0"
 
         buildConfigField("String", "DEFAULT_LAN_URL", escapeBuildConfig(defaultLanUrl))
         buildConfigField("String", "DEFAULT_TAILSCALE_URL", escapeBuildConfig(defaultTsUrl))

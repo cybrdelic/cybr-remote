@@ -34,9 +34,14 @@ data class TimelineItem(
     val kind: String = "assistant",
     val text: String = "",
     val timestamp: String = "",
+    val model: String = "",
     val isLive: Boolean = false,
     val wasStopped: Boolean = false,
     val optimistic: Boolean = false,
+    val turnInputTokens: Long = 0L,
+    val turnOutputTokens: Long = 0L,
+    val turnCacheReadTokens: Long = 0L,
+    val turnEstCostUsd: Double = 0.0,
     val activity: TurnActivity? = null,
     val artifacts: List<ArtifactMeta> = emptyList(),
     val filesChanged: List<FileChangeItem> = emptyList(),
@@ -45,6 +50,8 @@ data class TimelineItem(
 
 @Serializable
 data class TurnActivity(
+    val durationSec: Int = 0,
+    val exploredCount: Int = 0,
     val thoughts: List<String> = emptyList(),
     val steps: List<ToolCallItem> = emptyList(),
 )
@@ -71,6 +78,9 @@ data class ToolCallItem(
     val agentPrompt: String = "",
     val exitCode: Int? = null,
     val isDaemon: Boolean = false,
+    val addedLines: Int = 0,
+    val removedLines: Int = 0,
+    val durationSec: Int = 0,
     val startedMs: Long = 0L,
     val logMtimeMs: Long = 0L,
     val totalOutputLines: Int = 0,

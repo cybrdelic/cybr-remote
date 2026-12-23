@@ -18,10 +18,78 @@ object Formatters {
     fun looksLikeVideo(path: String?): Boolean = hasExt(path, VIDEO_EXTS)
     fun looksLikeAudio(path: String?): Boolean = hasExt(path, AUDIO_EXTS)
 
+    fun stripFileScheme(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
+        var s = raw.trim()
+        if (s.startsWith("<") && s.endsWith(">") && s.length > 2) {
+            s = s.substring(1, s.length - 1).trim()
+        }
+        val lineIdx = s.indexOf("#L")
+        if (lineIdx > 0 && !s.startsWith("http://", true) && !s.startsWith("https://", true)) {
+            s = s.substring(0, lineIdx)
+        }
+        if (s.startsWith("file:///", ignoreCase = true)) {
+            var rest = s.substring(8)
+            rest = runCatching { java.net.URLDecoder.decode(rest.replace("+", "%2B"), "UTF-8") }.getOrDefault(rest)
+            if (rest.length >= 2 && rest[1] == ':') return rest.replace('/', '\\')
+            return "/$rest"
+        }
+        if (s.startsWith("file://", ignoreCase = true)) {
+            val rest = s.substring(7)
+            return runCatching { java.net.URLDecoder.decode(rest.replace("+", "%2B"), "UTF-8") }.getOrDefault(rest)
+        }
+        return s
+    }
+
+    fun resolveMediaUrl(convId: String, rawSrc: String?): String {
+        if (rawSrc.isNullOrBlank()) return ""
+        var clean = stripFileScheme(rawSrc)
+        val hashIdx = clean.indexOf('#')
+        if (hashIdx > 0 && !clean.startsWith("http://", true) && !clean.startsWith("https://", true)) {
+            clean = clean.substring(0, hashIdx)
+        }
+        if (clean.startsWith("http://", true) || clean.startsWith("https://", true) || clean.startsWith("/api/")) {
+            return clean
+        }
+        val cid = convId.ifEmpty { "_workspace" }
+        val encCid = java.net.URLEncoder.encode(cid, "UTF-8").replace("+", "%20")
+        val encPath = java.net.URLEncoder.encode(clean, "UTF-8").replace("+", "%20")
+        return "/api/conversations/$encCid/file?path=$encPath&raw=1"
+    }
+
+    fun resolveVideoThumbUrl(convId: String, rawSrc: String?): String {
+        val url = resolveMediaUrl(convId, rawSrc)
+        if (url.isEmpty()) return ""
+        if (url.contains("&raw=1")) return url.replace("&raw=1", "&thumb=1")
+        if (url.contains("/file?path=") && !url.contains("&thumb=1")) return "$url&thumb=1"
+        return url
+    }
+
+    fun basename(path: String?): String {
+        if (path.isNullOrBlank()) return "Media"
+        val clean = stripFileScheme(path).substringBefore('?').substringBefore('#')
+        val slash = max(clean.lastIndexOf('/'), clean.lastIndexOf('\\'))
+        val tail = if (slash >= 0) clean.substring(slash + 1) else clean
+        return tail.ifBlank { "Media" }
+    }
+
     private fun hasExt(path: String?, exts: Set<String>): Boolean {
         if (path.isNullOrBlank()) return false
-        val clean = path.substringBefore('?').substringBefore('#').lowercase(Locale.US)
-        return exts.any { clean.endsWith(it) }
+        val beforeHash = path.substringBefore('#')
+        val clean = beforeHash.substringBefore('?').lowercase(Locale.US)
+        if (exts.any { clean.endsWith(it) }) return true
+        val query = beforeHash.substringAfter('?', "")
+        if (query.isNotEmpty()) {
+            for (pair in query.split('&')) {
+                val kv = pair.split('=', limit = 2)
+                if (kv.size == 2 && (kv[0].equals("path", true) || kv[0].equals("name", true))) {
+                    val decoded = runCatching { java.net.URLDecoder.decode(kv[1], "UTF-8") }.getOrDefault(kv[1])
+                    val low = decoded.lowercase(Locale.US)
+                    if (exts.any { low.endsWith(it) }) return true
+                }
+            }
+        }
+        return false
     }
 
     fun normalizeProviderKey(raw: String?): String = when (raw?.trim()?.lowercase(Locale.US)) {

@@ -6,6 +6,7 @@ import com.cybrdelic.antigravity.core.model.BtwResult
 import com.cybrdelic.antigravity.core.model.ContextInfo
 import com.cybrdelic.antigravity.core.model.ConversationItem
 import com.cybrdelic.antigravity.core.model.FileChangeItem
+import com.cybrdelic.antigravity.core.model.FileEntry
 import com.cybrdelic.antigravity.core.model.Formatters
 import com.cybrdelic.antigravity.core.model.FullStepDetail
 import com.cybrdelic.antigravity.core.model.LinkItem
@@ -38,6 +39,8 @@ sealed interface ChatModal {
     data object Subagents : ChatModal
     data object Btw : ChatModal
     data object Handoff : ChatModal
+    data object TurnJumper : ChatModal
+    data object ThreadSwitcher : ChatModal
     data class ToolInspector(val step: ToolCallItem, val fullDetail: FullStepDetail? = null, val loading: Boolean = false) : ChatModal
     data class LiveTaskLog(val taskId: String, val title: String, val content: String = "", val running: Boolean = true) : ChatModal
     data class SubagentDetail(val subagent: SubagentItem, val transcript: TranscriptPayload? = null, val loading: Boolean = true) : ChatModal
@@ -88,6 +91,10 @@ data class ChatUiState(
     val workspaces: List<WorkspaceInfo> = emptyList(),
     val slashCommands: List<SlashCommandItem> = emptyList(),
     val revertPoints: List<RevertPoint> = emptyList(),
+    val mentionSuggestions: List<FileEntry> = emptyList(),
+    val recentConversations: List<ConversationItem> = emptyList(),
+    val findVisible: Boolean = false,
+    val findQuery: String = "",
     val btwResult: BtwResult? = null,
     val btwLoading: Boolean = false,
     val modal: ChatModal = ChatModal.None,

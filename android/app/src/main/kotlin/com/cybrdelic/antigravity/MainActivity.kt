@@ -63,6 +63,7 @@ private sealed interface AppRoute {
 private sealed interface GlobalSheet {
     data object None : GlobalSheet
     data object HomeFilters : GlobalSheet
+    data class HomeConversationMenu(val conversation: com.cybrdelic.antigravity.core.model.ConversationItem) : GlobalSheet
     data object Files : GlobalSheet
     data object Diffs : GlobalSheet
     data object Terminal : GlobalSheet
@@ -204,7 +205,10 @@ class MainActivity : ComponentActivity() {
                     onClearSelection = container.homeViewModel::clearSelection,
                     onArchiveSelected = container.homeViewModel::archiveSelected,
                     onDeleteSelected = container.homeViewModel::deleteSelected,
-                    onLongPressConversation = { conv -> container.homeViewModel.toggleSelection(conv.id) },
+                    onLongPressConversation = { conv ->
+                        if (homeState.inSelectionMode) container.homeViewModel.toggleSelection(conv.id)
+                        else activeSheet = GlobalSheet.HomeConversationMenu(conv)
+                    },
                 )
 
                 is AppRoute.Chat -> ChatScreen(
@@ -231,6 +235,7 @@ class MainActivity : ComponentActivity() {
                         activeSheet = GlobalSheet.Macros
                     },
                     onPickAttachment = { pickFileLauncher.launch(arrayOf("*/*")) },
+                    onVoiceInput = ::launchVoiceInput,
                     onOpenMedia = { items, idx -> lightbox = LightboxRequest(items, idx) },
                     onOpenLink = { url -> openExternalOrFileLink(url) },
                     onOpenConversationById = { cid ->
@@ -282,6 +287,38 @@ class MainActivity : ComponentActivity() {
                                 onToggleGroup = container.homeViewModel::setGroupByProject,
                                 onDismiss = { activeSheet = GlobalSheet.None },
                             )
+                            is GlobalSheet.HomeConversationMenu -> {
+                                val conv = (activeSheet as GlobalSheet.HomeConversationMenu).conversation
+                                CybrSheetScaffold(title = conv.displayTitle(), onDismiss = { activeSheet = GlobalSheet.None }) {
+                                    Column {
+                                        CybrActionRow(
+                                            title = if (conv.pinned) "Unpin Conversation" else "Pin to Top",
+                                            onClick = { container.homeViewModel.togglePin(conv); activeSheet = GlobalSheet.None },
+                                        )
+                                        CybrActionRow(
+                                            title = if (conv.starred) "Remove Star" else "Star Conversation",
+                                            onClick = { container.homeViewModel.toggleStar(conv); activeSheet = GlobalSheet.None },
+                                        )
+                                        if (conv.canArchive) {
+                                            CybrActionRow(
+                                                title = if (conv.archived) "Unarchive" else "Archive Conversation",
+                                                onClick = { container.homeViewModel.toggleArchive(conv); activeSheet = GlobalSheet.None },
+                                            )
+                                        }
+                                        CybrActionRow(
+                                            title = "Select Multiple",
+                                            onClick = { container.homeViewModel.toggleSelection(conv.id); activeSheet = GlobalSheet.None },
+                                        )
+                                        if (conv.canDelete) {
+                                            CybrActionRow(
+                                                title = "Delete Conversation",
+                                                titleColor = Color(0xFFF87171),
+                                                onClick = { container.homeViewModel.deleteConversation(conv.id); activeSheet = GlobalSheet.None },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                             GlobalSheet.Files -> FilesBrowserSheet(
                                 state = filesState,
                                 vm = container.filesViewModel,

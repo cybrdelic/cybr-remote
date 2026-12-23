@@ -40,6 +40,7 @@ class ChatViewModel(
     private var sseJob: Job? = null
     private var tickJob: Job? = null
     private var taskLogJob: Job? = null
+    private var mentionJob: Job? = null
 
     init {
         scope.launch {
@@ -117,7 +118,59 @@ class ChatViewModel(
         }
     }
 
-    fun updateDraft(text: String) = _state.update { it.copy(draftText = text) }
+    fun updateDraft(text: String) {
+        _state.update { it.copy(draftText = text) }
+        val atMatch = Regex("(?:^|\\s)@([^\\s@]*)$").find(text)
+        if (atMatch != null) {
+            val q = atMatch.groupValues[1]
+            mentionJob?.cancel()
+            mentionJob = scope.launch {
+                delay(140L)
+                val s = _state.value
+                runCatching { repo.api.listFiles(s.convId, query = q, cwd = s.selectedWorkspace, scope = "all") }
+                    .onSuccess { listing ->
+                        _state.update { it.copy(mentionSuggestions = listing.files.take(6)) }
+                    }
+            }
+        } else if (_state.value.mentionSuggestions.isNotEmpty()) {
+            mentionJob?.cancel()
+            _state.update { it.copy(mentionSuggestions = emptyList()) }
+        }
+    }
+
+    fun applyMentionSelection(file: com.cybrdelic.antigravity.core.model.FileEntry) {
+        val current = _state.value.draftText
+        val token = "@${file.relPath.ifBlank { file.name }} "
+        val replaced = Regex("(?:^|\\s)@[^\\s@]*$").replace(current) { m ->
+            val prefix = if (m.value.startsWith(" ")) " " else ""
+            prefix + token
+        }
+        _state.update {
+            it.copy(
+                draftText = replaced,
+                mentionSuggestions = emptyList(),
+            )
+        }
+        addAttachmentPath(file.path.ifBlank { file.relPath }, file.name)
+    }
+
+    fun toggleFind() = _state.update {
+        if (it.findVisible) it.copy(findVisible = false, findQuery = "")
+        else it.copy(findVisible = true)
+    }
+
+    fun updateFindQuery(q: String) = _state.update { it.copy(findQuery = q) }
+
+    fun proceedWithPlan(artifact: ArtifactMeta) {
+        _state.update { it.copy(draftText = "Proceed with ${artifact.title.ifBlank { artifact.name }}.") }
+        sendCurrentDraft()
+    }
+
+    fun prefillRequestChanges(artifact: ArtifactMeta) {
+        _state.update {
+            it.copy(draftText = "Changes requested for ${artifact.title.ifBlank { artifact.name }}: ")
+        }
+    }
 
     fun removeAttachment(path: String) = _state.update {
         it.copy(attachments = it.attachments.filterNot { a -> a.path == path })
@@ -531,7 +584,8 @@ class ChatViewModel(
 
     fun openModal(modal: ChatModal) {
         taskLogJob?.cancel()
-        _state.update { it.copy(modal = modal) }
+        val recent = if (modal == ChatModal.ThreadSwitcher) repo.feed.value.conversations.take(20) else _state.value.recentConversations
+        _state.update { it.copy(modal = modal, recentConversations = recent) }
         when (modal) {
             is ChatModal.ModelPicker -> loadCatalogsAndWorkspaces()
             is ChatModal.ToolInspector -> if (modal.step.stepId.isNotEmpty() && (modal.step.argsTruncated || modal.step.outputTruncated)) {

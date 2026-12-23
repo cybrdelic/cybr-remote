@@ -237,6 +237,35 @@ private fun DrawScope.drawGlyph(name: String, c: Color, u: Float, st: Stroke) {
             drawCircle(c, 8.5f * u, pt(12f, 12f), style = st)
             line(12f, 7.5f, 12f, 12f); line(12f, 12f, 15.5f, 14f)
         }
+        "mic" -> {
+            drawRoundRect(c, pt(9f, 4f), Size(6f * u, 10f * u), CornerRadius(3f * u, 3f * u), style = st)
+            drawArc(c, 0f, 180f, false, pt(6.5f, 8.5f), Size(11f * u, 9f * u), style = st)
+            line(12f, 17.5f, 12f, 20.5f)
+            line(9f, 20.5f, 15f, 20.5f)
+        }
+        "overview" -> {
+            drawRoundRect(c, pt(4f, 4.5f), Size(16f * u, 15f * u), CornerRadius(2.5f * u, 2.5f * u), style = st)
+            line(14.5f, 4.5f, 14.5f, 19.5f)
+            line(7.5f, 9f, 11.5f, 9f)
+            line(7.5f, 13f, 11.5f, 13f)
+        }
+        "info" -> {
+            drawCircle(c, 8.5f * u, pt(12f, 12f), style = st)
+            line(12f, 11f, 12f, 16f)
+            drawCircle(c, 1f * u, pt(12f, 8f))
+        }
+        "warning" -> {
+            drawPath(Path().apply {
+                moveTo(12f * u, 4f * u); lineTo(20.5f * u, 19f * u); lineTo(3.5f * u, 19f * u); close()
+            }, c, style = st)
+            line(12f, 10f, 12f, 14f)
+            drawCircle(c, 0.9f * u, pt(12f, 16.6f))
+        }
+        "circle_outline" -> drawCircle(c, 7.5f * u, pt(12f, 12f), style = st)
+        "back" -> {
+            line(19f, 12f, 5f, 12f)
+            drawPath(Path().apply { moveTo(11f * u, 6f * u); lineTo(5f * u, 12f * u); lineTo(11f * u, 18f * u) }, c, style = st)
+        }
         else -> drawCircle(c, 6f * u, pt(12f, 12f), style = st)
     }
 }

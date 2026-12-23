@@ -5,9 +5,11 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,6 +35,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -76,6 +79,7 @@ import com.cybrdelic.antigravity.core.design.CybrShapes
 import com.cybrdelic.antigravity.core.design.CybrStatusBarScrim
 import com.cybrdelic.antigravity.core.design.CybrStatusDot
 import com.cybrdelic.antigravity.core.design.CybrSurfaceCard
+import com.cybrdelic.antigravity.core.design.CybrTextField
 import com.cybrdelic.antigravity.core.design.LocalCybrPalette
 import com.cybrdelic.antigravity.core.design.cybrLiquidGlass
 import com.cybrdelic.antigravity.core.design.cybrSurface
@@ -92,6 +96,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChatScreen(
     state: ChatUiState,
@@ -102,6 +107,7 @@ fun ChatScreen(
     onOpenTerminal: () -> Unit,
     onOpenMacros: () -> Unit,
     onPickAttachment: () -> Unit,
+    onVoiceInput: () -> Unit = {},
     onOpenMedia: (List<MediaItem>, Int) -> Unit,
     onOpenLink: (String) -> Unit,
     onOpenConversationById: (String) -> Unit,
@@ -156,9 +162,8 @@ fun ChatScreen(
     }
 
     CybrGlassScene(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(p.canvasBg),
+        modifier = Modifier.fillMaxSize(),
+        backdropBackground = p.canvasBg,
         scrollReadTrigger = {
             listState.firstVisibleItemIndex
             listState.firstVisibleItemScrollOffset
@@ -215,6 +220,7 @@ fun ChatScreen(
                         UserMessageBubble(item = item)
                     } else {
                         AssistantTurnBlock(
+                            convId = state.convId,
                             item = item,
                             expanded = rowKey in state.expandedActivityIds,
                             showThinking = state.showThinking,
@@ -225,6 +231,9 @@ fun ChatScreen(
                             onOpenTaskLog = { tid, lbl -> vm.openModal(ChatModal.LiveTaskLog(tid, lbl)) },
                             onOpenSubagentConv = onOpenConversationById,
                             onOpenArtifact = { art -> vm.openModal(ChatModal.ArtifactPreview(art)) },
+                            onProceedPlan = vm::proceedWithPlan,
+                            onRequestChangesPlan = vm::prefillRequestChanges,
+                            onOpenDiffs = onOpenDiffs,
                             onOpenMedia = onOpenMedia,
                             onOpenLink = onOpenLink,
                         )
@@ -235,7 +244,13 @@ fun ChatScreen(
                 if (state.streamingText.isNotBlank()) {
                     item(key = "live_stream_delta") {
                         Column(modifier = Modifier.fillMaxWidth()) {
-                            CybrMarkdownText(markdown = state.streamingText, onLinkClick = onOpenLink)
+                            CybrMarkdownText(
+                                markdown = state.streamingText,
+                                convId = state.convId,
+                                resolveUrl = resolveUrl,
+                                onLinkClick = onOpenLink,
+                                onMediaClick = { m -> onOpenMedia(listOf(m), 0) },
+                            )
                         }
                     }
                 }
@@ -283,14 +298,17 @@ fun ChatScreen(
                 modifier = Modifier
                     .size(40.dp)
                     .cybrLiquidGlass(CybrShapes.Capsule, CybrRadius.Capsule)
-                    .clickable {
-                        coroutineScope.launch {
-                            val total = listState.layoutInfo.totalItemsCount
-                            if (total > 0) {
-                                listState.animateScrollToItem(index = total - 1, scrollOffset = 1_000_000)
+                    .combinedClickable(
+                        onClick = {
+                            coroutineScope.launch {
+                                val total = listState.layoutInfo.totalItemsCount
+                                if (total > 0) {
+                                    listState.animateScrollToItem(index = total - 1, scrollOffset = 1_000_000)
+                                }
                             }
-                        }
-                    },
+                        },
+                        onLongClick = { vm.openModal(ChatModal.TurnJumper) },
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 CybrIcon("arrow_down", tint = p.ink, size = 16.dp, contentDescription = "Scroll to bottom")
@@ -304,11 +322,15 @@ fun ChatScreen(
         )
 
         // Floating Liquid Glass Chat Header (SINGLE canonical status indicator — zero duplicate live bars!)
-        Row(
+        Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .padding(top = statusTop + 8.dp, start = 14.dp, end = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -319,14 +341,17 @@ fun ChatScreen(
                     .clickable(onClick = onBack),
                 contentAlignment = Alignment.Center,
             ) {
-                CybrIcon("chevron_left", tint = p.ink, size = 18.dp, contentDescription = "Back")
+                CybrIcon("back", tint = p.ink, size = 18.dp, contentDescription = "Back")
             }
 
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .cybrLiquidGlass(CybrShapes.Capsule, CybrRadius.Capsule)
-                    .clickable { if (!state.isNewDraft) vm.openModal(ChatModal.Overview) }
+                    .combinedClickable(
+                        onClick = { vm.openModal(if (state.isNewDraft) ChatModal.ModelPicker else ChatModal.Manage) },
+                        onLongClick = { vm.openModal(ChatModal.ThreadSwitcher) },
+                    )
                     .padding(horizontal = 14.dp, vertical = 8.dp),
             ) {
                 Text(
@@ -353,14 +378,77 @@ fun ChatScreen(
                 }
             }
 
+            val hasOverviewBadge = state.artifacts.isNotEmpty() || state.filesChanged.isNotEmpty() || state.media.isNotEmpty()
             Box(
                 modifier = Modifier
                     .size(42.dp)
                     .cybrLiquidGlass(CybrShapes.Capsule, CybrRadius.Capsule)
-                    .clickable { vm.openModal(if (state.isNewDraft) ChatModal.ModelPicker else ChatModal.Manage) },
+                    .clickable { vm.openModal(if (state.isNewDraft) ChatModal.ModelPicker else ChatModal.Overview) },
                 contentAlignment = Alignment.Center,
             ) {
-                CybrIcon("more", tint = p.ink, size = 18.dp, contentDescription = "Options")
+                CybrIcon("overview", tint = p.ink, size = 17.dp, contentDescription = "Overview")
+                if (hasOverviewBadge) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 9.dp, end = 9.dp)
+                            .size(6.dp)
+                            .clip(CybrShapes.Capsule)
+                            .background(p.accent),
+                    )
+                }
+            }
+        }
+
+            if (state.findVisible) {
+                val matchIndices = remember(state.items, state.findQuery) {
+                    val q = state.findQuery.trim().lowercase()
+                    if (q.isEmpty()) emptyList()
+                    else state.items.mapIndexedNotNull { i, it ->
+                        if (it.text.lowercase().contains(q)) i else null
+                    }
+                }
+                var curMatchPos by remember(matchIndices) { mutableIntStateOf(0) }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    CybrTextField(
+                        value = state.findQuery,
+                        onValueChange = vm::updateFindQuery,
+                        placeholder = "Find in chat\u2026",
+                        modifier = Modifier.weight(1f),
+                        trailing = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (matchIndices.isNotEmpty()) {
+                                    Text("${curMatchPos + 1}/${matchIndices.size}", color = p.faint, fontSize = 11.sp)
+                                    CybrIconButton(
+                                        "chevron_up",
+                                        "Prev",
+                                        {
+                                            curMatchPos = (curMatchPos - 1 + matchIndices.size) % matchIndices.size
+                                            coroutineScope.launch { listState.animateScrollToItem(matchIndices[curMatchPos]) }
+                                        },
+                                        iconSize = 14.dp,
+                                        touchSize = 26.dp,
+                                    )
+                                    CybrIconButton(
+                                        "chevron_down",
+                                        "Next",
+                                        {
+                                            curMatchPos = (curMatchPos + 1) % matchIndices.size
+                                            coroutineScope.launch { listState.animateScrollToItem(matchIndices[curMatchPos]) }
+                                        },
+                                        iconSize = 14.dp,
+                                        touchSize = 26.dp,
+                                    )
+                                }
+                                CybrIconButton("close", "Close find", vm::toggleFind, iconSize = 14.dp, touchSize = 26.dp)
+                            }
+                        },
+                    )
+                }
             }
         }
 
@@ -374,6 +462,11 @@ fun ChatScreen(
                 .padding(start = 12.dp, end = 12.dp, bottom = navBottom + 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            // Collapsible active task checklist strip (when agent exposes step progress)
+            if (state.activeSteps.isNotEmpty()) {
+                ActiveStepsChecklistStrip(steps = state.activeSteps)
+            }
+
             // Compact contextual chips (ONLY when queue or live subagents actually exist)
             val liveSubagents = state.subagents.count { it.derivedState.equals("running", true) }
             if (state.queue.items.isNotEmpty() || liveSubagents > 0) {
@@ -395,6 +488,33 @@ fun ChatScreen(
                             leadingDotColor = p.green,
                             onClick = { vm.openModal(ChatModal.Subagents) },
                         )
+                    }
+                }
+            }
+
+            // Inline `@` file mention autocomplete suggestions
+            if (state.mentionSuggestions.isNotEmpty()) {
+                CybrSurfaceCard(contentPadding = PaddingValues(6.dp)) {
+                    state.mentionSuggestions.forEach { file ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(CybrShapes.Micro)
+                                .clickable { vm.applyMentionSelection(file) }
+                                .padding(horizontal = 8.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CybrIcon("doc", tint = p.accentText, size = 14.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = file.relPath.ifBlank { file.name },
+                                color = p.ink,
+                                fontSize = 12.sp,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
@@ -475,7 +595,7 @@ fun ChatScreen(
                     ) {
                         if (state.draftText.isEmpty()) {
                             Text(
-                                text = if (state.effectiveWorking) "Send follow-up or queue\u2026" else "Message ${Formatters.normalizeProviderKey(state.selectedProvider).replaceFirstChar { it.uppercase() }}\u2026",
+                                text = if (state.effectiveWorking) "Send follow-up or queue\u2026" else "Reply in this chat (@ files, / actions)\u2026",
                                 color = p.faint,
                                 fontSize = 14.sp,
                             )
@@ -489,7 +609,16 @@ fun ChatScreen(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(4.dp))
+                    CybrIconButton(
+                        iconName = "mic",
+                        contentDescription = "Voice input",
+                        onClick = onVoiceInput,
+                        tint = p.muted,
+                        iconSize = 17.dp,
+                        touchSize = 36.dp,
+                    )
+                    Spacer(Modifier.width(4.dp))
 
                     val hasDraft = state.draftText.isNotBlank() || state.attachments.isNotEmpty()
                     val showStop = state.effectiveWorking && !hasDraft
@@ -559,11 +688,19 @@ fun ChatScreen(
         // In-chat Modal Sheets
         ChatModalHost(
             state = state,
+            resolveUrl = resolveUrl,
             onDismiss = vm::dismissModal,
             onOpenFiles = { vm.dismissModal(); onOpenFiles() },
             onOpenDiffs = { vm.dismissModal(); onOpenDiffs() },
             onOpenTerminal = { vm.dismissModal(); onOpenTerminal() },
             onOpenMacros = { vm.dismissModal(); onOpenMacros() },
+            onOpenMedia = { list, idx -> vm.dismissModal(); onOpenMedia(list, idx) },
+            onJumpToTurnIndex = { itemIdx ->
+                coroutineScope.launch {
+                    val headerOffset = (if (state.hasMoreOlder) 1 else 0) + (if (!state.error.isNullOrBlank()) 1 else 0)
+                    listState.animateScrollToItem((itemIdx + headerOffset).coerceAtLeast(0))
+                }
+            },
             onOpenConversationById = { id -> vm.dismissModal(); onOpenConversationById(id) },
             onBackAfterDelete = { vm.dismissModal(); onBack() },
             vm = vm,
@@ -703,30 +840,101 @@ private fun NewChatDraftCanvas(
 @Composable
 private fun UserMessageBubble(item: TimelineItem) {
     val p = LocalCybrPalette.current
-    val clipboard = LocalClipboardManager.current
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.End,
     ) {
-        Column(
-            modifier = Modifier
-                .widthIn(max = 310.dp)
-                .cybrSurface(p.surfaceAlt, p.hairline, CybrShapes.Surface)
-                .clickable { clipboard.setText(AnnotatedString(item.text)) }
-                .padding(horizontal = 13.dp, vertical = 10.dp),
-        ) {
-            Text(
-                text = item.text,
-                color = if (item.optimistic) p.muted else p.ink,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
+        SelectionContainer {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 310.dp)
+                    .cybrSurface(p.surfaceAlt, p.hairline, CybrShapes.Surface)
+                    .padding(horizontal = 13.dp, vertical = 10.dp),
+            ) {
+                Text(
+                    text = item.text,
+                    color = if (item.optimistic) p.muted else p.ink,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActiveStepsChecklistStrip(steps: List<com.cybrdelic.antigravity.core.model.StepItem>) {
+    val p = LocalCybrPalette.current
+    var expanded by remember { mutableStateOf(false) }
+    val done = steps.count { it.status.equals("done", true) || it.status.equals("completed", true) }
+    val active = steps.firstOrNull { it.status.equals("running", true) || it.status.equals("in_progress", true) }
+    val headline = active?.title ?: if (done == steps.size) "All steps complete" else steps.first().title
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .cybrSurface(p.surface, p.hairline, CybrShapes.Surface)
+            .clickable { expanded = !expanded }
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CybrIcon(
+                name = if (done == steps.size) "check_circle" else "clock",
+                tint = if (done == steps.size) p.green else p.accentText,
+                size = 14.dp,
             )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = headline,
+                color = p.ink,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = "$done/${steps.size}",
+                color = p.faint,
+                fontSize = 11.5.sp,
+                fontFamily = FontFamily.Monospace,
+            )
+            Spacer(Modifier.width(4.dp))
+            CybrIcon(if (expanded) "chevron_down" else "chevron_up", tint = p.faint, size = 12.dp)
+        }
+        if (expanded) {
+            Spacer(Modifier.height(8.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                steps.forEach { st ->
+                    val isDone = st.status.equals("done", true) || st.status.equals("completed", true)
+                    val isRun = st.status.equals("running", true) || st.status.equals("in_progress", true)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CybrIcon(
+                            name = if (isDone) "check_circle" else "circle_outline",
+                            tint = when {
+                                isDone -> p.green
+                                isRun -> p.accentText
+                                else -> p.faint
+                            },
+                            size = 13.dp,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = st.title,
+                            color = if (isDone) p.muted else p.ink,
+                            fontSize = 12.sp,
+                            maxLines = 2,
+                        )
+                    }
+                }
+            }
         }
     }
 }
 
 @Composable
 private fun AssistantTurnBlock(
+    convId: String,
     item: TimelineItem,
     expanded: Boolean,
     showThinking: Boolean,
@@ -737,49 +945,145 @@ private fun AssistantTurnBlock(
     onOpenTaskLog: (String, String) -> Unit,
     onOpenSubagentConv: (String) -> Unit,
     onOpenArtifact: (ArtifactMeta) -> Unit,
+    onProceedPlan: (ArtifactMeta) -> Unit,
+    onRequestChangesPlan: (ArtifactMeta) -> Unit,
+    onOpenDiffs: () -> Unit,
     onOpenMedia: (List<MediaItem>, Int) -> Unit,
     onOpenLink: (String) -> Unit,
 ) {
     val p = LocalCybrPalette.current
+    val clipboard = LocalClipboardManager.current
+    var copiedTurn by remember(item.id) { mutableStateOf(false) }
+
     val thoughts = if (showThinking) item.activity?.thoughts.orEmpty() else emptyList()
     val steps = if (showTools) item.activity?.steps.orEmpty() else emptyList()
+    val liveSteps = remember(steps) { steps.filter { it.status.equals("running", true) } }
     val hasActivity = thoughts.isNotEmpty() || steps.isNotEmpty()
+
+    // Aggregate turn media + media generated inside tool steps, resolving raw paths cleanly
+    val combinedMedia = remember(item.media, steps, convId) {
+        val seen = LinkedHashSet<String>()
+        val out = mutableListOf<MediaItem>()
+        fun addNormalized(m: MediaItem) {
+            val resolvedRel = m.urlPath.ifBlank { Formatters.resolveMediaUrl(convId, m.path) }
+            val resolvedThumb = m.thumbUrlPath.ifBlank {
+                if (m.isVideo) Formatters.resolveVideoThumbUrl(convId, m.path.ifBlank { resolvedRel }) else resolvedRel
+            }
+            val key = resolvedRel.ifBlank { m.path.ifBlank { m.name } }
+            if (key.isNotEmpty() && seen.add(key)) {
+                out += m.copy(urlPath = resolvedRel, thumbUrlPath = resolvedThumb)
+            }
+        }
+        item.media.forEach(::addNormalized)
+        steps.forEach { st -> st.media.forEach(::addNormalized) }
+        out
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // Collapsible single-line activity toggle (no nested boxes!)
+        // Live running command / subagent telemetry cards (visible while active)
+        if (liveSteps.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                liveSteps.take(4).forEach { st ->
+                    val isSub = st.agentRole.isNotBlank() || st.subagentConvId.isNotBlank()
+                    CybrSurfaceCard(
+                        borderColor = if (isSub) p.accent.copy(alpha = 0.45f) else p.green.copy(alpha = 0.45f),
+                        contentPadding = PaddingValues(11.dp),
+                        modifier = Modifier.clickable {
+                            when {
+                                st.subagentConvId.isNotBlank() -> onOpenSubagentConv(st.subagentConvId)
+                                st.taskId.isNotBlank() -> onOpenTaskLog(st.taskId, st.summary.ifEmpty { st.label })
+                                else -> onInspectStep(st)
+                            }
+                        },
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CybrIcon(
+                                name = if (isSub) "subagent" else "terminal",
+                                tint = if (isSub) p.accentText else p.green,
+                                size = 14.dp,
+                            )
+                            Spacer(Modifier.width(7.dp))
+                            Text(
+                                text = st.agentRole.ifEmpty { st.summary.ifEmpty { st.label.ifEmpty { "Running" } } },
+                                color = p.ink,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(CybrShapes.Capsule)
+                                    .background(p.greenBg)
+                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                            ) {
+                                Text("Live", color = p.green, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        if (st.commandLine.isNotBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = st.commandLine,
+                                color = p.muted,
+                                fontSize = 11.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (st.lastOutputLine.isNotBlank()) {
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                text = st.lastOutputLine,
+                                color = p.faint,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Collapsible activity capsule pill (matches v5.0 "Worked 24s · 3 steps ›")
         if (hasActivity) {
-            val runningCount = steps.count { it.status.equals("running", true) }
+            val durSec = item.activity?.durationSec ?: 0
             val summaryText = buildString {
-                if (steps.isNotEmpty()) append("${steps.size} ${if (steps.size == 1) "step" else "steps"}")
-                if (thoughts.isNotEmpty()) {
+                if (durSec > 0) append("Worked ${Formatters.formatDuration(durSec)}")
+                if (steps.isNotEmpty()) {
+                    if (isNotEmpty()) append(" \u00b7 ")
+                    append("${steps.size} ${if (steps.size == 1) "step" else "steps"}")
+                } else if (thoughts.isNotEmpty()) {
                     if (isNotEmpty()) append(" \u00b7 ")
                     append("Thinking")
                 }
-                if (runningCount > 0) append(" \u00b7 $runningCount active")
             }
 
             Row(
                 modifier = Modifier
-                    .clip(CybrShapes.Micro)
+                    .cybrSurface(p.surfaceAlt, p.hairline, CybrShapes.Capsule)
                     .clickable(onClick = onToggleActivity)
-                    .padding(vertical = 3.dp, horizontal = 2.dp),
+                    .padding(horizontal = 11.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (runningCount > 0) {
+                if (liveSteps.isNotEmpty()) {
                     CybrStatusDot(p.green, size = 5.5.dp)
                     Spacer(Modifier.width(6.dp))
                 }
                 Text(
-                    text = summaryText,
-                    color = if (runningCount > 0) p.ink else p.muted,
-                    fontSize = 12.sp,
+                    text = summaryText.ifBlank { "Activity" },
+                    color = if (liveSteps.isNotEmpty()) p.ink else p.muted,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.Medium,
                 )
                 Spacer(Modifier.width(4.dp))
-                CybrIcon(if (expanded) "chevron_down" else "chevron_right", tint = p.faint, size = 12.dp)
+                CybrIcon(if (expanded) "chevron_down" else "chevron_right", tint = p.faint, size = 11.dp)
             }
 
             if (expanded) {
@@ -811,83 +1115,201 @@ private fun AssistantTurnBlock(
             }
         }
 
-        // Main Markdown prose (clean, zero inline language tags)
+        // Main Markdown prose with full inline image / video / audio / carousel / alert / syntax support
         if (item.text.isNotBlank()) {
-            CybrMarkdownText(markdown = item.text, onLinkClick = onOpenLink)
+            CybrMarkdownText(
+                markdown = item.text,
+                convId = convId,
+                resolveUrl = resolveUrl,
+                onLinkClick = onOpenLink,
+                onMediaClick = { clicked ->
+                    val gallery = if (combinedMedia.any { it.urlPath == clicked.urlPath }) combinedMedia else listOf(clicked) + combinedMedia
+                    val idx = gallery.indexOfFirst { it.urlPath == clicked.urlPath }.coerceAtLeast(0)
+                    onOpenMedia(gallery, idx)
+                },
+            )
         }
 
-        // Inline artifacts strip
-        if (item.artifacts.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                item.artifacts.forEach { art ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .cybrSurface(p.surface, p.hairline, CybrShapes.Surface)
-                            .clickable { onOpenArtifact(art) }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        CybrIcon("doc", tint = p.accentText, size = 16.dp)
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            text = art.title.ifEmpty { art.name.ifEmpty { art.fileName } },
-                            color = p.ink,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        CybrIcon("chevron_right", tint = p.faint, size = 14.dp)
-                    }
-                }
-            }
-        }
-
-        // Inline media thumbnail strip (uniform 14dp Surface radius)
-        if (item.media.isNotEmpty()) {
+        // Aggregated Turn & Tool Media Strip (full crisp preview cards, tap opens lightbox gallery)
+        if (combinedMedia.isNotEmpty()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                item.media.forEachIndexed { idx, m ->
+                combinedMedia.forEachIndexed { idx, m ->
+                    val thumbUrl = resolveUrl(m.thumbUrlPath.ifEmpty { m.urlPath })
                     Box(
                         modifier = Modifier
-                            .size(width = 124.dp, height = 92.dp)
+                            .size(
+                                width = if (combinedMedia.size == 1) 260.dp else 184.dp,
+                                height = if (combinedMedia.size == 1) 172.dp else 132.dp,
+                            )
                             .cybrSurface(p.surfaceAlt, p.hairline, CybrShapes.Surface)
-                            .clickable { onOpenMedia(item.media, idx) },
+                            .clickable { onOpenMedia(combinedMedia, idx) },
                         contentAlignment = Alignment.Center,
                     ) {
-                        val thumb = resolveUrl(m.thumbUrlPath.ifEmpty { m.urlPath })
-                        if (m.isImage && thumb.isNotEmpty()) {
+                        if ((m.isImage || m.isVideo) && thumbUrl.isNotEmpty()) {
                             AsyncImage(
-                                model = thumb,
+                                model = thumbUrl,
                                 contentDescription = m.name,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize().clip(CybrShapes.Surface),
                             )
+                            if (m.isVideo) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CybrShapes.Capsule)
+                                        .background(Color.Black.copy(alpha = 0.62f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    CybrIcon("play", tint = Color.White, size = 16.dp)
+                                }
+                            }
                         } else {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(10.dp)) {
                                 CybrIcon(
                                     name = if (m.isVideo) "video" else if (m.isAudio) "audio" else "image",
                                     tint = p.muted,
-                                    size = 20.dp,
+                                    size = 22.dp,
                                 )
-                                Spacer(Modifier.height(4.dp))
+                                Spacer(Modifier.height(6.dp))
                                 Text(
                                     text = m.name.ifEmpty { m.mediaKind },
                                     color = p.muted,
-                                    fontSize = 11.sp,
-                                    maxLines = 1,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 8.dp),
                                 )
                             }
                         }
                     }
+                }
+            }
+        }
+
+        // Inline artifacts strip (with Proceed / Request Changes actions on plan artifacts!)
+        if (item.artifacts.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                item.artifacts.forEach { art ->
+                    val isPlan = art.kind.equals("plan", true) ||
+                        art.name.contains("plan", true) ||
+                        art.title.contains("plan", true)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .cybrSurface(p.surface, p.hairline, CybrShapes.Surface)
+                            .clickable { onOpenArtifact(art) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CybrIcon("doc", tint = p.accentText, size = 16.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = art.title.ifEmpty { art.name.ifEmpty { art.fileName } },
+                                color = p.ink,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (isPlan) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CybrShapes.Capsule)
+                                        .background(p.accentSubtle)
+                                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                                ) {
+                                    Text("PLAN", color = p.accentText, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                                Spacer(Modifier.width(4.dp))
+                            }
+                            CybrIcon("chevron_right", tint = p.faint, size = 14.dp)
+                        }
+                        if (isPlan) {
+                            Spacer(Modifier.height(10.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                CybrPrimaryButton(text = "Proceed", onClick = { onProceedPlan(art) })
+                                CybrSecondaryButton(text = "Request Changes", onClick = { onRequestChangesPlan(art) })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Files changed summary bar ("7 files changed  +19  -32  Review ›")
+        if (item.filesChanged.isNotEmpty()) {
+            val totalAdd = item.filesChanged.sumOf { it.added }
+            val totalRem = item.filesChanged.sumOf { it.removed }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .cybrSurface(p.surface, p.hairline, CybrShapes.Surface)
+                    .clickable(onClick = onOpenDiffs)
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "${item.filesChanged.size} ${if (item.filesChanged.size == 1) "file" else "files"} changed",
+                    color = p.ink,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                if (totalAdd > 0) {
+                    Spacer(Modifier.width(8.dp))
+                    Text("+$totalAdd", color = p.green, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace)
+                }
+                if (totalRem > 0) {
+                    Spacer(Modifier.width(6.dp))
+                    Text("-$totalRem", color = p.red, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace)
+                }
+                Spacer(Modifier.weight(1f))
+                Text("Review", color = p.accentText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.width(3.dp))
+                CybrIcon("chevron_right", tint = p.faint, size = 12.dp)
+            }
+        }
+
+        // Subtle turn footer (Copy + timestamp / token / cost metadata)
+        if (!item.isLive && item.text.isNotBlank()) {
+            val totalTok = item.turnInputTokens + item.turnOutputTokens
+            val metaParts = buildList {
+                val ago = Formatters.formatIsoAgo(item.timestamp)
+                if (ago.isNotEmpty()) add(ago)
+                if (totalTok > 0L) add("${Formatters.formatTokensCompact(totalTok)} tok")
+                if (item.turnEstCostUsd >= 0.005) add(Formatters.formatUsdCompact(item.turnEstCostUsd))
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(CybrShapes.Micro)
+                        .clickable {
+                            clipboard.setText(AnnotatedString(item.text))
+                            copiedTurn = true
+                        }
+                        .padding(horizontal = 4.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CybrIcon(if (copiedTurn) "check" else "copy", tint = if (copiedTurn) p.green else p.faint, size = 13.dp)
+                    if (copiedTurn) {
+                        Spacer(Modifier.width(4.dp))
+                        Text("Copied", color = p.green, fontSize = 11.sp)
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                if (metaParts.isNotEmpty()) {
+                    Text(
+                        text = metaParts.joinToString(" \u00b7 "),
+                        color = p.faint,
+                        fontSize = 11.sp,
+                    )
                 }
             }
         }

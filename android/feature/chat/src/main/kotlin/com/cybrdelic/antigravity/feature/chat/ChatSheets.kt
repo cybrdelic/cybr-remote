@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -49,11 +50,14 @@ import com.cybrdelic.antigravity.core.model.Formatters
 @Composable
 internal fun ChatModalHost(
     state: ChatUiState,
+    resolveUrl: (String) -> String,
     onDismiss: () -> Unit,
     onOpenFiles: () -> Unit,
     onOpenDiffs: () -> Unit,
     onOpenTerminal: () -> Unit,
     onOpenMacros: () -> Unit,
+    onOpenMedia: (List<com.cybrdelic.antigravity.core.model.MediaItem>, Int) -> Unit,
+    onJumpToTurnIndex: (Int) -> Unit,
     onOpenConversationById: (String) -> Unit,
     onBackAfterDelete: () -> Unit,
     vm: ChatViewModel,
@@ -70,17 +74,19 @@ internal fun ChatModalHost(
         Box(modifier = Modifier.clickable(enabled = false) {}) {
             when (val m = state.modal) {
                 ChatModal.None -> Unit
-                ChatModal.Overview -> OverviewSheet(state, onDismiss, onOpenFiles, onOpenDiffs, onOpenTerminal, vm)
+                ChatModal.Overview -> OverviewSheet(state, onDismiss, onOpenFiles, onOpenDiffs, onOpenTerminal, onOpenMedia, vm)
                 ChatModal.Manage -> ManageConversationSheet(state, onDismiss, onOpenMacros, onOpenConversationById, onBackAfterDelete, vm)
                 ChatModal.ModelPicker -> ModelPickerSheet(state, onDismiss, vm)
                 ChatModal.Queue -> QueueSheet(state, onDismiss, vm)
                 ChatModal.Subagents -> SubagentsSheet(state, onDismiss, onOpenConversationById, vm)
                 ChatModal.Btw -> BtwSheet(state, onDismiss, vm)
                 ChatModal.Handoff -> HandoffSheet(state, onDismiss, onOpenConversationById, vm)
+                ChatModal.TurnJumper -> TurnJumperSheet(state, onDismiss) { idx -> onDismiss(); onJumpToTurnIndex(idx) }
+                ChatModal.ThreadSwitcher -> ThreadSwitcherSheet(state, onDismiss, onOpenConversationById)
                 is ChatModal.ToolInspector -> ToolInspectorSheet(m, onDismiss)
                 is ChatModal.LiveTaskLog -> LiveTaskLogSheet(m, onDismiss)
                 is ChatModal.SubagentDetail -> SubagentDetailSheet(m, onDismiss)
-                is ChatModal.ArtifactPreview -> ArtifactPreviewSheet(m, onDismiss)
+                is ChatModal.ArtifactPreview -> ArtifactPreviewSheet(m, state.convId, resolveUrl, onOpenMedia, onDismiss)
             }
         }
     }
@@ -93,6 +99,7 @@ private fun OverviewSheet(
     onOpenFiles: () -> Unit,
     onOpenDiffs: () -> Unit,
     onOpenTerminal: () -> Unit,
+    onOpenMedia: (List<com.cybrdelic.antigravity.core.model.MediaItem>, Int) -> Unit,
     vm: ChatViewModel,
 ) {
     CybrSheetScaffold(title = "Conversation Overview", onDismiss = onDismiss) {
@@ -116,6 +123,20 @@ private fun OverviewSheet(
                 onClick = onOpenDiffs,
             )
             CybrActionRow(title = "PC Terminal", trailingText = "Shell", onClick = onOpenTerminal)
+            CybrActionRow(
+                title = "Find in Chat",
+                trailingText = "Search",
+                onClick = { onDismiss(); vm.toggleFind() },
+            )
+            CybrActionRow(
+                title = "Jump to Turn",
+                trailingText = "${state.items.size} turns",
+                onClick = { vm.openModal(ChatModal.TurnJumper) },
+            )
+            CybrActionRow(
+                title = "Switch Conversation",
+                onClick = { vm.openModal(ChatModal.ThreadSwitcher) },
+            )
             if (state.subagents.isNotEmpty()) {
                 CybrActionRow(
                     title = "Subagents",
@@ -128,6 +149,13 @@ private fun OverviewSheet(
                     title = "Message Queue",
                     trailingText = "${state.queue.items.size}",
                     onClick = { vm.openModal(ChatModal.Queue) },
+                )
+            }
+            if (state.media.isNotEmpty()) {
+                CybrActionRow(
+                    title = "Media Gallery",
+                    trailingText = "${state.media.size} items",
+                    onClick = { onDismiss(); onOpenMedia(state.media, 0) },
                 )
             }
             if (state.artifacts.isNotEmpty()) {
@@ -411,6 +439,7 @@ private fun ToolInspectorSheet(modal: ChatModal.ToolInspector, onDismiss: () -> 
     val diff = modal.fullDetail?.diffSnippet?.takeIf { it.isNotBlank() } ?: step.diffSnippet
 
     CybrSheetScaffold(title = step.label.ifEmpty { step.kind.ifEmpty { "Tool Step" } }, onDismiss = onDismiss) {
+        SelectionContainer {
         Column(modifier = Modifier.heightIn(max = 540.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (step.commandLine.isNotBlank()) {
                 CybrSectionHeader("Command")
@@ -439,6 +468,7 @@ private fun ToolInspectorSheet(modal: ChatModal.ToolInspector, onDismiss: () -> 
                 Text("Loading full step output\u2026", color = p.muted, fontSize = 12.5.sp)
             }
         }
+        }
     }
 }
 
@@ -452,15 +482,80 @@ private fun LiveTaskLogSheet(modal: ChatModal.LiveTaskLog, onDismiss: () -> Unit
             CybrStatusDot(if (modal.running) p.green else p.faint)
         },
     ) {
-        CybrCodeWell(modifier = Modifier.heightIn(min = 220.dp, max = 520.dp)) {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                Text(
-                    text = modal.content.ifBlank { if (modal.running) "Waiting for output\u2026" else "No output." },
-                    color = p.ink,
-                    fontSize = 11.5.sp,
-                    fontFamily = FontFamily.Monospace,
-                    lineHeight = 17.sp,
+        SelectionContainer {
+            CybrCodeWell(modifier = Modifier.heightIn(min = 220.dp, max = 520.dp)) {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        text = modal.content.ifBlank { if (modal.running) "Waiting for output\u2026" else "No output." },
+                        color = p.ink,
+                        fontSize = 11.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        lineHeight = 17.sp,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TurnJumperSheet(
+    state: ChatUiState,
+    onDismiss: () -> Unit,
+    onJump: (Int) -> Unit,
+) {
+    CybrSheetScaffold(title = "Jump to Turn", onDismiss = onDismiss) {
+        Column(modifier = Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
+            val userTurns = state.items.mapIndexedNotNull { idx, it ->
+                if (it.kind == "user" && it.text.isNotBlank()) idx to it else null
+            }
+            if (userTurns.isEmpty()) {
+                Text("No turns to jump to yet.", color = LocalCybrPalette.current.muted, fontSize = 13.sp)
+            } else {
+                userTurns.forEachIndexed { n, (itemIdx, item) ->
+                    CybrActionRow(
+                        title = "${n + 1}. ${item.text.replace('\n', ' ').take(72)}",
+                        trailingText = Formatters.formatIsoRelativeShort(item.timestamp),
+                        onClick = { onJump(itemIdx) },
+                    )
+                    CybrHairline()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThreadSwitcherSheet(
+    state: ChatUiState,
+    onDismiss: () -> Unit,
+    onOpenConversationById: (String) -> Unit,
+) {
+    val p = LocalCybrPalette.current
+    CybrSheetScaffold(title = "Switch Conversation", onDismiss = onDismiss) {
+        Column(modifier = Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
+            state.recentConversations.forEach { c ->
+                val isCurrent = c.id == state.convId
+                CybrActionRow(
+                    title = c.displayTitle(),
+                    subtitle = c.displayPreview().takeIf { it.isNotBlank() },
+                    trailingText = when {
+                        isCurrent -> "Current"
+                        c.isWaiting -> "Needs input"
+                        c.isRunning -> "Live"
+                        else -> Formatters.formatIsoRelativeShort(c.updateTime)
+                    },
+                    trailingColor = when {
+                        isCurrent -> p.accentText
+                        c.isWaiting -> p.amber
+                        c.isRunning -> p.green
+                        else -> p.faint
+                    },
+                    onClick = {
+                        if (!isCurrent) onOpenConversationById(c.id) else onDismiss()
+                    },
                 )
+                CybrHairline()
             }
         }
     }
@@ -534,14 +629,25 @@ private fun HandoffSheet(
 }
 
 @Composable
-private fun ArtifactPreviewSheet(modal: ChatModal.ArtifactPreview, onDismiss: () -> Unit) {
+private fun ArtifactPreviewSheet(
+    modal: ChatModal.ArtifactPreview,
+    convId: String,
+    resolveUrl: (String) -> String,
+    onOpenMedia: (List<com.cybrdelic.antigravity.core.model.MediaItem>, Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
     val p = LocalCybrPalette.current
     CybrSheetScaffold(title = modal.artifact.title.ifEmpty { modal.artifact.name }, onDismiss = onDismiss) {
         Column(modifier = Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState())) {
             if (modal.loading) {
                 Text("Loading artifact\u2026", color = p.muted, fontSize = 13.sp)
             } else {
-                CybrMarkdownText(markdown = modal.content.ifBlank { "Empty artifact." })
+                CybrMarkdownText(
+                    markdown = modal.content.ifBlank { "Empty artifact." },
+                    convId = convId,
+                    resolveUrl = resolveUrl,
+                    onMediaClick = { m -> onOpenMedia(listOf(m), 0) },
+                )
             }
         }
     }
