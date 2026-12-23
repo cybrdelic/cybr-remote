@@ -5,7 +5,6 @@ build/
 *.aab
 *.dex
 *.jar
-!android/gradle/wrapper/gradle-wrapper.jar
 *.class
 
 # Signing & local keys
@@ -39,7 +38,6 @@ bridge/node_modules/
 bridge/dist/
 node_modules/
 android/.gradle/
-android/.kotlin/
 android/**/build/
 android/local.properties
 android/.idea/
