@@ -17,9 +17,15 @@ function Assert-Exit($label) {
 }
 
 if (-not $SkipNode) {
-    Write-Host "=== 1/2 Node Bridge Tests ==="
+    Write-Host "=== 1/2 Node Bridge Typecheck, Build & Tests ==="
     Push-Location $bridge
     try {
+        if (Test-Path (Join-Path $bridge "tsconfig.json")) {
+            & npm run typecheck
+            Assert-Exit "Bridge TypeScript typecheck"
+            & npm run build
+            Assert-Exit "Bridge TypeScript build"
+        }
         $subTests = Get-ChildItem (Join-Path $bridge "test") -Filter "*.test.mjs" | ForEach-Object { Join-Path "test" $_.Name }
         & node --test @subTests
         Assert-Exit "Node bridge tests"

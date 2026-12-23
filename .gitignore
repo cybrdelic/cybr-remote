@@ -33,8 +33,13 @@ bridge/logs/
 bridge-task-*.xml
 res/values/bridge_defaults.xml
 
-# Node & OS artifacts
+# Node, Gradle & OS artifacts
 bridge/node_modules/
+bridge/dist/
 node_modules/
+android/.gradle/
+android/**/build/
+android/local.properties
+android/.idea/
 .DS_Store
 Thumbs.db

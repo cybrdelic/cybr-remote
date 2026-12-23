@@ -93,9 +93,12 @@ test("actual bridge HTTP auth, unified list/transcript, and read-only boundary",
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(),"cybr-bridge-http-"));
 
   const bridgeDirUrl = new URL("../", import.meta.url);
+  const bridgeDirPath = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..");
   for (const filename of (await fs.readdir(bridgeDirUrl)).filter(x => x.endsWith(".mjs") && !x.endsWith(".test.mjs"))) {
     await fs.copyFile(new URL(filename, bridgeDirUrl), path.join(tmp, filename));
   }
+  await fs.cp(path.join(bridgeDirPath, "dist"), path.join(tmp, "dist"), { recursive: true });
+  await fs.symlink(path.join(bridgeDirPath, "node_modules"), path.join(tmp, "node_modules"), "junction");
   await fs.writeFile(path.join(tmp,"bridge-config.json"),JSON.stringify({token:"fixture",port:0,providerHistory:{transcripts}}));
   const bootstrap = `
     import http from "node:http";

@@ -14,6 +14,8 @@ async function startTempBridge(t) {
   for (const f of files) {
     await fs.copyFile(path.join(bridgeDir, f), path.join(tmp, f));
   }
+  await fs.cp(path.join(bridgeDir, "dist"), path.join(tmp, "dist"), { recursive: true });
+  await fs.symlink(path.join(bridgeDir, "node_modules"), path.join(tmp, "node_modules"), "junction");
   const wsDir = path.join(tmp, ".gemini", "antigravity", "scratch", "demo-workspace");
   await fs.mkdir(path.join(wsDir, "src"), { recursive: true });
   await fs.writeFile(path.join(wsDir, "README.md"), "# Demo\n", "utf8");
