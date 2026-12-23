@@ -434,15 +434,18 @@ final class Theme {
     static final float R_MICRO   = 6f;  // Subtle inline hover highlights & inline code spans
 
     int translucentSurface() {
-        return withAlpha(SURFACE, lightMode ? 196 : 144);
+        if (lightMode) return withAlpha(SURFACE, 224);
+        return withAlpha(blendColor(SURFACE, SURFACE_ALT, 0.45f), 216);
     }
 
     int translucentSurfaceAlt() {
-        return withAlpha(BG, lightMode ? 172 : 128);
+        if (lightMode) return withAlpha(SURFACE_ALT, 218);
+        int deepWell = pureBlack ? 0xFF0A0B0E : blendColor(BG, 0xFF050608, 0.55f);
+        return withAlpha(deepWell, 214);
     }
 
     int hairlineStroke() {
-        return withAlpha(INK, lightMode ? 20 : 22);
+        return withAlpha(INK, lightMode ? 22 : 24);
     }
 
     static int withAlpha(int color, int alpha) {
