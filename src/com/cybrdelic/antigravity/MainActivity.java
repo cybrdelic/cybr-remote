@@ -2771,7 +2771,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
         card.setOrientation(LinearLayout.HORIZONTAL);
         card.setGravity(Gravity.CENTER_VERTICAL);
         card.setPadding(dp(13), dp(10), dp(10), dp(10));
-        card.setBackground(GlassSurfaceDrawable.card(this, theme, 18, accent));
+        card.setBackground(GlassSurfaceDrawable.card(this, theme, Theme.R_SURFACE, accent));
         card.setClickable(true);
         Spring.attachPressSpring(card, 0.985f);
         FlipAnimator.tag(card, "home_attention");
@@ -4804,7 +4804,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
 
             LinearLayout chipWrap = new LinearLayout(this);
             chipWrap.setOrientation(LinearLayout.VERTICAL);
-            chipWrap.setBackground(Theme.rect(bgCol, bdCol, failed ? Math.max(1, dp(1)) : 0, dp(10)));
+            chipWrap.setBackground(Theme.rect(bgCol, bdCol, failed ? Math.max(1, dp(1)) : 0, dp(Theme.R_SURFACE)));
             chipWrap.setTag(d.id);
             LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -5810,7 +5810,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
         // Clean Liquid Glass Session Configuration Card
         LinearLayout cfgCard = new LinearLayout(this);
         cfgCard.setOrientation(LinearLayout.VERTICAL);
-        cfgCard.setBackground(GlassSurfaceDrawable.floatingComposer(this, theme, 16, false));
+        cfgCard.setBackground(GlassSurfaceDrawable.floatingComposer(this, theme, Theme.R_SURFACE, false));
         LinearLayout.LayoutParams ccLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         cfgCard.setLayoutParams(ccLp);
