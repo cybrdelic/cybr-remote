@@ -83,6 +83,33 @@ class EndpointFailoverAndApiClientTest {
     }
 
     @Test
+    fun `large feed and health response bodies never read on caller thread`() = kotlinx.coroutines.runBlocking {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val caller = Thread.currentThread().id
+            val readers = java.util.concurrent.CopyOnWriteArrayList<Long>()
+            val client = BridgeApiClient(httpClient = BridgeApiClient.defaultOkHttpClient().newBuilder()
+                .eventListener(object : okhttp3.EventListener() {
+                    override fun responseBodyEnd(call: okhttp3.Call, byteCount: Long) {
+                        readers.add(Thread.currentThread().id)
+                    }
+                }).build())
+            client.configure(server.url("").toString().trimEnd('/'), "", "test-token")
+            val rows = (1..141).joinToString(",") { i ->
+                """{"id":"chat-$i","annotations":{"title":"Chat $i"},"preview":"${"x".repeat(1800)}"}"""
+            }
+            server.enqueue(MockResponse().setBody("""{"conversations":[$rows],"feedStatus":"ready"}"""))
+            val feed = client.listConversations() as ConditionalResult.Fresh
+            assertEquals(141, feed.data.conversations.size)
+            server.enqueue(MockResponse().setBody("""{"ok":true}"""))
+            client.getHealth()
+            assertEquals(2, readers.size)
+            assertTrue("Response body read on caller thread", readers.none { it == caller })
+        } finally { server.shutdown() }
+    }
+
+    @Test
     fun `sse client emits typed BridgeEvent stream`() = runTest {
         val server = MockWebServer()
         server.start()

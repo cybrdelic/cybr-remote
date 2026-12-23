@@ -603,7 +603,7 @@ class BridgeApiClient(
         path: String,
         allowNotModified: Boolean,
         parser: (String) -> T,
-    ): ConditionalResult<T> {
+    ): ConditionalResult<T> = withContext(Dispatchers.IO) {
         val candidates = failover.orderedCandidates()
         if (candidates.isEmpty()) throw BridgeApiException.Unconfigured()
         val epoch = failover.currentEpoch()
@@ -619,7 +619,7 @@ class BridgeApiClient(
                 .get()
                 .build()
             try {
-                return httpClient.newCall(req).awaitResponse().use { resp ->
+                return@withContext httpClient.newCall(req).awaitResponse().use { resp ->
                     val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
                     if (resp.code == 401) throw BridgeApiException.Unauthorized()
                     if (resp.code == 304) {
@@ -661,7 +661,7 @@ class BridgeApiClient(
         path: String,
         body: RequestBody?,
         retryable: Boolean,
-    ): String {
+    ): String = withContext(Dispatchers.IO) {
         val candidates = failover.orderedCandidates()
         if (candidates.isEmpty()) throw BridgeApiException.Unconfigured()
         val epoch = failover.currentEpoch()
@@ -675,7 +675,7 @@ class BridgeApiClient(
                 .method(method, body)
                 .build()
             try {
-                return httpClient.newCall(req).awaitResponse().use { resp ->
+                return@withContext httpClient.newCall(req).awaitResponse().use { resp ->
                     val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
                     if (resp.code == 401) throw BridgeApiException.Unauthorized()
                     val text = resp.body?.string().orEmpty()

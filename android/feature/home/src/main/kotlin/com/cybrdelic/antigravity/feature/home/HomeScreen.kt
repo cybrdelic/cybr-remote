@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -37,6 +38,7 @@ import androidx.compose.ui.unit.sp
 import com.cybrdelic.antigravity.core.design.CybrChip
 import com.cybrdelic.antigravity.core.design.CybrEmptyState
 import com.cybrdelic.antigravity.core.design.CybrErrorCard
+import com.cybrdelic.antigravity.core.design.CybrGlassScene
 import com.cybrdelic.antigravity.core.design.CybrHairline
 import com.cybrdelic.antigravity.core.design.CybrIcon
 import com.cybrdelic.antigravity.core.design.CybrIconButton
@@ -72,24 +74,30 @@ fun HomeScreen(
     onLongPressConversation: (ConversationItem) -> Unit,
 ) {
     val p = LocalCybrPalette.current
+    val listState = rememberLazyListState()
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val topChromeHeight = statusTop + if (state.searchVisible) 118.dp else 64.dp
     val bottomChromeHeight = navBottom + 78.dp
 
-    Box(
+    CybrGlassScene(
         modifier = Modifier
             .fillMaxSize()
             .background(p.canvasBg),
-    ) {
-        // Virtualized edge-to-edge scrolling feed behind floating Liquid Glass chrome
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                top = topChromeHeight + 8.dp,
-                bottom = bottomChromeHeight + 12.dp,
-            ),
-        ) {
+        scrollReadTrigger = {
+            listState.firstVisibleItemIndex
+            listState.firstVisibleItemScrollOffset
+        },
+        backdropContent = {
+            // Virtualized edge-to-edge scrolling feed captured for real-time refractive Liquid Glass
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    top = topChromeHeight + 8.dp,
+                    bottom = bottomChromeHeight + 12.dp,
+                ),
+            ) {
             // Quick filter chips
             item(key = "filter_strip") {
                 Row(
@@ -183,7 +191,11 @@ fun HomeScreen(
                 }
             }
 
-            items(items = state.rows, key = { it.conversation.id }) { row ->
+            items(
+                items = state.rows,
+                key = { it.conversation.id },
+                contentType = { "conv_row" },
+            ) { row ->
                 val isSelected = state.selectedIds.contains(row.conversation.id)
                 val isExpanded = state.expandedParentIds.contains(row.conversation.id)
                 HomeConversationRow(
@@ -202,7 +214,8 @@ fun HomeScreen(
                 CybrHairline(modifier = Modifier.padding(horizontal = 16.dp))
             }
         }
-
+        },
+        overlayContent = {
         // Top status-bar-only scrim preventing text collision with system clock/icons
         CybrStatusBarScrim(
             height = statusTop + 12.dp,
@@ -333,7 +346,8 @@ fun HomeScreen(
                 )
             }
         }
-    }
+        },
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)

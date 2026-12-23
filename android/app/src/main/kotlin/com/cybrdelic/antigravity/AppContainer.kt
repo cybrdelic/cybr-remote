@@ -46,6 +46,7 @@ class AppContainer(appContext: Context) {
         api = apiClient,
         sse = sseClient,
         transcriptCache = transcriptCache,
+        feedCacheFile = File(appContext.cacheDir, "feed_cache_v6.json"),
     )
 
     /** Authenticated OkHttpClient used by Coil 3 for thumbnails & full images. */
@@ -69,6 +70,7 @@ class AppContainer(appContext: Context) {
 
     init {
         appScope.launch {
+            conversationRepository.hydrateFeedFromCache()
             settingsRepository.migrateFromV5IfNeeded()
             var lastConfigKey = ""
             settingsRepository.preferences.collect { prefs ->

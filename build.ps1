@@ -4,7 +4,7 @@
 param(
     [switch]$Install,
     [switch]$Launch,
-    [switch]$Release,
+    [switch]$DebugBuild,
     [string]$Device = ""
 )
 
@@ -34,8 +34,8 @@ if (-not $prevCfgDir -and (Test-Path (Join-Path $repo "bridge\bridge-config.json
     $env:CYBR_CONFIG_DIR = Join-Path $repo "bridge"
 }
 
-$task = if ($Release) { ":app:assembleRelease" } else { ":app:assembleDebug" }
-$apkRel = if ($Release) { "app\build\outputs\apk\release\app-release.apk" } else { "app\build\outputs\apk\debug\app-debug.apk" }
+$task = if ($DebugBuild) { ":app:assembleDebug" } else { ":app:assembleRelease" }
+$apkRel = if ($DebugBuild) { "app\build\outputs\apk\debug\app-debug.apk" } else { "app\build\outputs\apk\release\app-release.apk" }
 
 Push-Location (Join-Path $repo "android")
 try {

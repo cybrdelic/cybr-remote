@@ -1,5 +1,10 @@
 package com.cybrdelic.antigravity.feature.chat
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,7 +36,9 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,7 +50,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -55,6 +64,7 @@ import coil3.compose.AsyncImage
 import com.cybrdelic.antigravity.core.design.CybrChip
 import com.cybrdelic.antigravity.core.design.CybrContextMeterBar
 import com.cybrdelic.antigravity.core.design.CybrErrorCard
+import com.cybrdelic.antigravity.core.design.CybrGlassScene
 import com.cybrdelic.antigravity.core.design.CybrHairline
 import com.cybrdelic.antigravity.core.design.CybrIcon
 import com.cybrdelic.antigravity.core.design.CybrIconButton
@@ -75,6 +85,8 @@ import com.cybrdelic.antigravity.core.model.MediaItem
 import com.cybrdelic.antigravity.core.model.PendingPermission
 import com.cybrdelic.antigravity.core.model.TimelineItem
 import com.cybrdelic.antigravity.core.model.ToolCallItem
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
@@ -96,30 +108,62 @@ fun ChatScreen(
     vm: ChatViewModel,
 ) {
     val p = LocalCybrPalette.current
+    val density = LocalDensity.current
     val listState = rememberLazyListState()
+    val timelineRows = remember(state.items) { timelineRows(state.items) }
+    val permissionRows = remember(state.pendingPermissions) { permissionRows(state.pendingPermissions) }
     val coroutineScope = rememberCoroutineScope()
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val imeBottom = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
     val topChromeHeight = statusTop + 66.dp
-    val bottomChromeHeight = maxOf(navBottom, imeBottom) + 122.dp
+    var composerHeightPx by remember { mutableIntStateOf(0) }
+    val measuredComposerDp = with(density) { composerHeightPx.toDp() }
+    val bottomChromeHeight = if (composerHeightPx > 0) measuredComposerDp + 6.dp else (maxOf(navBottom, imeBottom) + 122.dp)
 
-    // Auto-scroll smoothly when new turns or live streaming chunks arrive near bottom
-    LaunchedEffect(state.items.size, state.streamingText.length, state.pendingPermissions.size) {
-        val total = listState.layoutInfo.totalItemsCount
-        if (total > 0) {
-            val lastVis = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            if (lastVis >= total - 4 || state.isSending) {
-                listState.animateScrollToItem(total - 1)
+    // Pixel-accurate, zero-recomposition check for whether the user has scrolled above the bottom
+    val showJumpDown by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val total = info.totalItemsCount
+            if (total == 0 || !listState.canScrollForward) {
+                false
+            } else {
+                val lastVis = info.visibleItemsInfo.lastOrNull()
+                if (lastVis == null) false
+                else if (lastVis.index < total - 1) true
+                else (lastVis.offset + lastVis.size) > (info.viewportEndOffset - info.afterContentPadding + 140)
             }
         }
     }
 
-    Box(
+    // Snap immediately to the true bottom on first load of a conversation
+    var anchoredConvId by remember { mutableStateOf("") }
+    LaunchedEffect(state.convId, timelineRows.size) {
+        if (state.convId.isNotEmpty() && timelineRows.isNotEmpty() && anchoredConvId != state.convId) {
+            anchoredConvId = state.convId
+            val lastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(timelineRows.lastIndex)
+            listState.scrollToItem(index = lastIdx, scrollOffset = 1_000_000)
+        }
+    }
+
+    // Smoothly follow new turns / live deltas when pinned to bottom or right after sending
+    LaunchedEffect(timelineRows.size, state.streamingText.length, permissionRows.size, state.isSending) {
+        val total = listState.layoutInfo.totalItemsCount
+        if (total > 0 && (!showJumpDown || state.isSending)) {
+            listState.animateScrollToItem(index = total - 1, scrollOffset = 1_000_000)
+        }
+    }
+
+    CybrGlassScene(
         modifier = Modifier
             .fillMaxSize()
             .background(p.canvasBg),
-    ) {
+        scrollReadTrigger = {
+            listState.firstVisibleItemIndex
+            listState.firstVisibleItemScrollOffset
+        },
+        backdropContent = {
         if (state.isNewDraft && state.items.isEmpty()) {
             NewChatDraftCanvas(
                 state = state,
@@ -135,7 +179,7 @@ fun ChatScreen(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
                     top = topChromeHeight + 8.dp,
-                    bottom = bottomChromeHeight + 16.dp,
+                    bottom = bottomChromeHeight + 14.dp,
                     start = 16.dp,
                     end = 16.dp,
                 ),
@@ -162,17 +206,21 @@ fun ChatScreen(
                     }
                 }
 
-                items(items = state.items, key = { it.id.ifEmpty { "${it.kind}_${it.hashCode()}" } }) { item ->
+                items(
+                    items = timelineRows,
+                    key = { it.first },
+                    contentType = { it.second.kind },
+                ) { (rowKey, item) ->
                     if (item.kind == "user") {
                         UserMessageBubble(item = item)
                     } else {
                         AssistantTurnBlock(
                             item = item,
-                            expanded = item.id in state.expandedActivityIds,
+                            expanded = rowKey in state.expandedActivityIds,
                             showThinking = state.showThinking,
                             showTools = state.showTools,
                             resolveUrl = resolveUrl,
-                            onToggleActivity = { vm.toggleActivity(item.id) },
+                            onToggleActivity = { vm.toggleActivity(rowKey) },
                             onInspectStep = { step -> vm.openModal(ChatModal.ToolInspector(step)) },
                             onOpenTaskLog = { tid, lbl -> vm.openModal(ChatModal.LiveTaskLog(tid, lbl)) },
                             onOpenSubagentConv = onOpenConversationById,
@@ -193,7 +241,7 @@ fun ChatScreen(
                 }
 
                 // Inline pending permission / question cards
-                items(items = state.pendingPermissions, key = { "perm_${it.requestId}" }) { perm ->
+                items(items = permissionRows, key = { it.first }) { (_, perm) ->
                     PendingPermissionCard(
                         perm = perm,
                         onResolve = { optId, cancelled, answers ->
@@ -220,26 +268,32 @@ fun ChatScreen(
                 }
             }
         }
-
-        // Scroll-to-bottom floating capsule when scrolled far up
-        val showJumpDown = listState.layoutInfo.totalItemsCount > 4 &&
-            (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) < listState.layoutInfo.totalItemsCount - 2
-        if (showJumpDown) {
+        },
+        overlayContent = {
+        // Scroll-to-bottom floating refractive glass orb — hovers cleanly above the live composer
+        AnimatedVisibility(
+            visible = showJumpDown && !(state.isNewDraft && state.items.isEmpty()),
+            enter = fadeIn() + scaleIn(initialScale = 0.85f),
+            exit = fadeOut() + scaleOut(targetScale = 0.85f),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 16.dp, bottom = bottomChromeHeight + 8.dp),
+        ) {
             Box(
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 16.dp, bottom = bottomChromeHeight + 8.dp)
-                    .size(38.dp)
+                    .size(40.dp)
                     .cybrLiquidGlass(CybrShapes.Capsule, CybrRadius.Capsule)
                     .clickable {
                         coroutineScope.launch {
-                            val last = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-                            listState.animateScrollToItem(last)
+                            val total = listState.layoutInfo.totalItemsCount
+                            if (total > 0) {
+                                listState.animateScrollToItem(index = total - 1, scrollOffset = 1_000_000)
+                            }
                         }
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                CybrIcon("arrow_down", tint = p.ink, size = 16.dp)
+                CybrIcon("arrow_down", tint = p.ink, size = 16.dp, contentDescription = "Scroll to bottom")
             }
         }
 
@@ -284,37 +338,14 @@ fun ChatScreen(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(2.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    val statusDotColor = when {
-                        state.isWaitingPermission -> p.amber
-                        state.effectiveWorking -> p.green
-                        state.stoppedMidTurn -> p.stopped
-                        else -> null
-                    }
-                    if (statusDotColor != null) {
-                        CybrStatusDot(statusDotColor, size = 5.5.dp)
-                        Spacer(Modifier.width(5.dp))
-                    }
-                    Text(
-                        text = state.canonicalStatusText,
-                        color = statusDotColor ?: p.faint,
-                        fontSize = 11.sp,
-                        fontWeight = if (statusDotColor != null) FontWeight.Medium else FontWeight.Normal,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    val ctxPct = state.context?.contextPct ?: state.conversation?.contextPct ?: 0.0
-                    if (ctxPct > 1.0) {
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "${ctxPct.toInt()}%",
-                            color = if (ctxPct >= 85.0) p.amber else p.faint,
-                            fontSize = 10.5.sp,
-                            fontFamily = FontFamily.Monospace,
-                        )
-                    }
-                }
+                ChatHeaderStatusLine(
+                    isWaitingPermission = state.isWaitingPermission,
+                    isWorking = state.effectiveWorking,
+                    stoppedMidTurn = state.stoppedMidTurn,
+                    activeSinceMs = state.activeSinceMs,
+                    fallbackStatusText = state.canonicalStatusText,
+                    ctxPct = state.context?.contextPct ?: state.conversation?.contextPct ?: 0.0,
+                )
                 val ctxPct = state.context?.contextPct ?: state.conversation?.contextPct ?: 0.0
                 if (ctxPct > 1.0) {
                     Spacer(Modifier.height(4.dp))
@@ -339,6 +370,7 @@ fun ChatScreen(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .imePadding()
+                .onSizeChanged { composerHeightPx = it.height }
                 .padding(start = 12.dp, end = 12.dp, bottom = navBottom + 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -536,6 +568,75 @@ fun ChatScreen(
             onBackAfterDelete = { vm.dismissModal(); onBack() },
             vm = vm,
         )
+        },
+    )
+}
+
+@Composable
+private fun ChatHeaderStatusLine(
+    isWaitingPermission: Boolean,
+    isWorking: Boolean,
+    stoppedMidTurn: Boolean,
+    activeSinceMs: Long,
+    fallbackStatusText: String,
+    ctxPct: Double,
+) {
+    val p = LocalCybrPalette.current
+    var liveElapsedSec by remember(isWorking, activeSinceMs) {
+        mutableIntStateOf(
+            if (isWorking && activeSinceMs > 0L) ((System.currentTimeMillis() - activeSinceMs) / 1000L).toInt().coerceAtLeast(0) else 0,
+        )
+    }
+    LaunchedEffect(isWorking, activeSinceMs) {
+        if (!isWorking) return@LaunchedEffect
+        while (isActive) {
+            delay(1000L)
+            liveElapsedSec = if (activeSinceMs > 0L) {
+                ((System.currentTimeMillis() - activeSinceMs) / 1000L).toInt().coerceAtLeast(0)
+            } else {
+                liveElapsedSec + 1
+            }
+        }
+    }
+
+    val statusDotColor = when {
+        isWaitingPermission -> p.amber
+        isWorking -> p.green
+        stoppedMidTurn -> p.stopped
+        else -> null
+    }
+    val statusText = when {
+        isWaitingPermission -> "Needs input"
+        isWorking -> {
+            val dur = if (liveElapsedSec > 0) " ${Formatters.formatDuration(liveElapsedSec)}" else ""
+            "Working$dur"
+        }
+        else -> fallbackStatusText
+    }
+
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (statusDotColor != null) {
+            CybrStatusDot(statusDotColor, size = 5.5.dp)
+            Spacer(Modifier.width(5.dp))
+        }
+        Text(
+            text = statusText,
+            color = statusDotColor ?: p.faint,
+            fontSize = 11.sp,
+            fontWeight = if (statusDotColor != null) FontWeight.Medium else FontWeight.Normal,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        if (ctxPct > 1.0) {
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "${ctxPct.toInt()}%",
+                color = if (ctxPct >= 85.0) p.amber else p.faint,
+                fontSize = 10.5.sp,
+                fontFamily = FontFamily.Monospace,
+            )
+        }
     }
 }
 

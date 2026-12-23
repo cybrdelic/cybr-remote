@@ -45,6 +45,7 @@ import com.cybrdelic.antigravity.core.design.CybrChip
 import com.cybrdelic.antigravity.core.design.CybrContextMeterBar
 import com.cybrdelic.antigravity.core.design.CybrDiagRow
 import com.cybrdelic.antigravity.core.design.CybrErrorCard
+import com.cybrdelic.antigravity.core.design.CybrGlassScene
 import com.cybrdelic.antigravity.core.design.CybrHairline
 import com.cybrdelic.antigravity.core.design.CybrIcon
 import com.cybrdelic.antigravity.core.design.CybrIconButton
@@ -82,17 +83,21 @@ fun SettingsScreen(
 ) {
     val p = LocalCybrPalette.current
     val prefs = state.prefs
+    val scrollState = rememberScrollState()
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     var showToken by remember { mutableStateOf(false) }
 
-    Box(modifier = Modifier.fillMaxSize().background(p.canvasBg)) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(top = statusTop + 68.dp, bottom = navBottom + 24.dp, start = 16.dp, end = 16.dp),
-        ) {
+    CybrGlassScene(
+        modifier = Modifier.fillMaxSize().background(p.canvasBg),
+        scrollReadTrigger = { scrollState.value },
+        backdropContent = {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(scrollState)
+                    .padding(top = statusTop + 68.dp, bottom = navBottom + 24.dp, start = 16.dp, end = 16.dp),
+            ) {
             // 1. Appearance (unboxed clean section)
             CybrSectionHeader("Appearance")
             CybrActionRow(
@@ -239,7 +244,8 @@ fun SettingsScreen(
             }
             CybrDiagRow("App Version", "CybrRemote v6.0")
         }
-
+        },
+        overlayContent = {
         CybrStatusBarScrim(height = statusTop + 12.dp, modifier = Modifier.align(Alignment.TopCenter))
 
         // Floating Liquid Glass Top Header
@@ -270,7 +276,8 @@ fun SettingsScreen(
                 Text("Settings", color = p.ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
             }
         }
-    }
+        },
+    )
 }
 
 @Composable

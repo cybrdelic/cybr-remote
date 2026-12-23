@@ -658,12 +658,17 @@ class ChatViewModel(
         }
     }
 
-    private fun loadCatalogsAndWorkspaces() {
+    private fun loadCatalogsAndWorkspaces(force: Boolean = false) {
+        if (!force && _state.value.modelCatalogs.isNotEmpty() && _state.value.workspaces.isNotEmpty()) return
         scope.launch {
-            runCatching { repo.api.getProviderModels() }
-                .onSuccess { list -> _state.update { it.copy(modelCatalogs = list) } }
-            runCatching { repo.api.listWorkspaces() }
-                .onSuccess { ws -> _state.update { it.copy(workspaces = ws.workspaces) } }
+            if (force || _state.value.modelCatalogs.isEmpty()) {
+                runCatching { repo.api.getProviderModels() }
+                    .onSuccess { list -> _state.update { it.copy(modelCatalogs = list) } }
+            }
+            if (force || _state.value.workspaces.isEmpty()) {
+                runCatching { repo.api.listWorkspaces() }
+                    .onSuccess { ws -> _state.update { it.copy(workspaces = ws.workspaces) } }
+            }
         }
     }
 
@@ -687,12 +692,7 @@ class ChatViewModel(
                 }
             }
         }
-        tickJob = scope.launch {
-            while (isActive) {
-                delay(1000L)
-                _state.update { ChatReducer.tickElapsed(it) }
-            }
-        }
+        // Live elapsed timer runs inside ChatHeaderStatusLine to avoid recomposing the whole transcript every second.
     }
 
     private fun stopActiveLoops() {
