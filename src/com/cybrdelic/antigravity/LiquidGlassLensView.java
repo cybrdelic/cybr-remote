@@ -89,9 +89,9 @@ final class LiquidGlassLensView extends View {
         "    half4 sG = uContent.eval(clamp(baseSample, minCoord, maxCoord));\n" +
         "    half4 sB = uContent.eval(clamp(baseSample - dispDir, minCoord, maxCoord));\n" +
         "    float contentA = clamp(float(sG.a), 0.0, 1.0);\n" +
-        "    float3 refracted = contentA > 0.02\n" +
-        "        ? clamp(float3(sR.r, sG.g, sB.b) / max(contentA, 0.02), 0.0, 1.0)\n" +
-        "        : uTint.rgb;\n" +
+        "    // Proper premultiplied Porter-Duff composite over glass base (NEVER divide by contentA -> zero gray blobs!)\n" +
+        "    float3 contentPremul = clamp(float3(sR.r, sG.g, sB.b), 0.0, 1.0);\n" +
+        "    float3 refracted = contentPremul + uTint.rgb * (1.0 - contentA);\n" +
         "\n" +
         "    // 2. Crisp Schlick Fresnel + curved overhead studio meniscus specular dome\n" +
         "    float ndotv = clamp(N.z, 0.0, 1.0);\n" +
@@ -103,7 +103,7 @@ final class LiquidGlassLensView extends View {
         "\n" +
         "    // 3. Luminous crystal tint + curved top meniscus catchlight\n" +
         "    float tintA = clamp(uTint.a + uPressed * 0.08, 0.0, 0.94);\n" +
-        "    float3 col = mix(refracted * (uLightMode > 0.5 ? 1.02 : 0.88), uTint.rgb, tintA);\n" +
+        "    float3 col = mix(refracted * (uLightMode > 0.5 ? 1.02 : 0.92), uTint.rgb, tintA);\n" +
         "    float topMeniscus = exp(-rimDepth / max(2.0 * uDensity, 1.0))\n" +
         "                      * exp(-pow(uv.y / 0.28, 2.0))\n" +
         "                      * (0.50 + 0.50 * sin(clamp(uv.x, 0.0, 1.0) * 3.14159));\n" +
@@ -123,9 +123,9 @@ final class LiquidGlassLensView extends View {
         "    col = mix(col, crispRim, rimMix);\n" +
         "\n" +
         "    col = clamp(col, 0.0, 1.0);\n" +
-        "    // Translucent crystal body over blurred launcher; smoothly opaque over scrolled text to prevent double-vision\n" +
+        "    // Uniform crystal-glass translucency across the entire pill (zero text-shaped blotches!)\n" +
         "    float bodyAlpha = uTranslucent > 0.5\n" +
-        "        ? clamp(max(max(tintA, smoothstep(0.02, 0.22, contentA) * 0.94), max(rimMix * 1.15, topMeniscus * 0.55)), 0.0, 0.97)\n" +
+        "        ? clamp(max(tintA, max(rimMix * 1.15, topMeniscus * 0.55)), 0.0, 0.96)\n" +
         "        : 1.0;\n" +
         "    float outA = bodyAlpha * aa;\n" +
         "    return half4(half3(col * outA), half(outA));\n" +

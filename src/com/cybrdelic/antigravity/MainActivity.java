@@ -941,11 +941,15 @@ public class MainActivity extends Activity implements SheetsController.Host {
 
     private void updateHomeBottomFadeDrawable() {
         if (homeBottomFade == null || theme == null) return;
-        int midA = transparentGlass ? (theme.lightMode ? 110 : 102) : (theme.lightMode ? 175 : 190);
-        int botA = transparentGlass ? (theme.lightMode ? 185 : 178) : 255;
+        if (transparentGlass && Build.VERSION.SDK_INT >= 31) {
+            homeBottomFade.setVisibility(View.GONE);
+            return;
+        }
+        homeBottomFade.setVisibility(imeVisible ? View.GONE : View.VISIBLE);
+        int midA = theme.lightMode ? 175 : 190;
         android.graphics.drawable.GradientDrawable fadeGd = new android.graphics.drawable.GradientDrawable(
             android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
-            new int[]{Color.TRANSPARENT, Theme.withAlpha(theme.BG, midA), Theme.withAlpha(theme.BG, botA)});
+            new int[]{Color.TRANSPARENT, Theme.withAlpha(theme.BG, midA), theme.BG});
         homeBottomFade.setBackground(fadeGd);
     }
 
@@ -1205,7 +1209,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
                 fLp.height = targetH;
                 homeBottomFade.setLayoutParams(fLp);
             }
-            homeBottomFade.setVisibility(imeVisible ? View.GONE : View.VISIBLE);
+            homeBottomFade.setVisibility((imeVisible || (transparentGlass && Build.VERSION.SDK_INT >= 31)) ? View.GONE : View.VISIBLE);
         }
         if (homeUndoBanner != null && homeUndoBanner.getLayoutParams() instanceof FrameLayout.LayoutParams) {
             FrameLayout.LayoutParams uLp = (FrameLayout.LayoutParams) homeUndoBanner.getLayoutParams();
@@ -1264,16 +1268,25 @@ public class MainActivity extends Activity implements SheetsController.Host {
         }
     }
 
-    private static final class TopFadeScrollView extends ScrollView {
-        TopFadeScrollView(android.content.Context ctx) {
+    /**
+     * ScrollView with strict canvas bounds clipping (immune to parent clipChildren=false)
+     * and silky top/bottom hardware fading edges so scrolled content never collides behind
+     * floating Liquid Glass headers, docks, or composer islands.
+     */
+    private static final class EdgeFadeScrollView extends ScrollView {
+        EdgeFadeScrollView(android.content.Context ctx) {
             super(ctx);
             setVerticalFadingEdgeEnabled(true);
-            setFadingEdgeLength(Theme.dp(ctx, 22));
+            setFadingEdgeLength(Theme.dp(ctx, 20));
+            setClipToOutline(true);
         }
 
         @Override
-        protected float getBottomFadingEdgeStrength() {
-            return 0f;
+        protected void dispatchDraw(Canvas canvas) {
+            int save = canvas.save();
+            canvas.clipRect(getScrollX(), getScrollY(), getScrollX() + getWidth(), getScrollY() + getHeight());
+            super.dispatchDraw(canvas);
+            canvas.restoreToCount(save);
         }
     }
 
@@ -1284,19 +1297,24 @@ public class MainActivity extends Activity implements SheetsController.Host {
         int barBottom = (homeTopBar != null && homeTopBar.getHeight() > 0)
             ? (insetTop + homeTopBar.getHeight()) : (insetTop + dp(56));
         int extraTopPad = Math.max(dp(6), topH - barBottom + dp(6));
-        int botH = (imeVisible ? imeBottom : insetBottom) + dp(88);
+        int botMargin = (imeVisible ? imeBottom : insetBottom) + dp(68);
         if (homeScroll.getLayoutParams() instanceof FrameLayout.LayoutParams) {
             final FrameLayout.LayoutParams sLp = (FrameLayout.LayoutParams) homeScroll.getLayoutParams();
-            if (sLp.topMargin != barBottom) {
+            if (sLp.topMargin != barBottom || sLp.bottomMargin != botMargin) {
                 sLp.topMargin = barBottom;
-                homeScroll.post(() -> {
-                    if (homeScroll != null && homeScroll.getParent() != null) {
-                        homeScroll.setLayoutParams(sLp);
-                    }
-                });
+                sLp.bottomMargin = botMargin;
+                if (homeScroll.isInLayout()) {
+                    homeScroll.post(() -> {
+                        if (homeScroll != null && homeScroll.getParent() != null) {
+                            homeScroll.setLayoutParams(sLp);
+                        }
+                    });
+                } else {
+                    homeScroll.setLayoutParams(sLp);
+                }
             }
         }
-        homeScroll.setPadding(0, extraTopPad, 0, botH);
+        homeScroll.setPadding(0, extraTopPad, 0, dp(10));
         if (homeRefreshOrb != null && homeRefreshOrb.getLayoutParams() instanceof FrameLayout.LayoutParams) {
             final FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) homeRefreshOrb.getLayoutParams();
             final int targetTop = Math.max(insetTop + dp(50), topH - dp(12));
@@ -1353,21 +1371,26 @@ public class MainActivity extends Activity implements SheetsController.Host {
         if (chatScroll == null) return;
         int bot = imeVisible ? imeBottom : insetBottom;
         int topH = (chatTopChrome != null && chatTopChrome.getHeight() > 0)
-            ? chatTopChrome.getHeight() : (insetTop + dp(60));
+            ? chatTopChrome.getHeight() : (insetTop + dp(56));
         int botH = (chatBottomChrome != null && chatBottomChrome.getHeight() > 0)
             ? chatBottomChrome.getHeight() : (bot + dp(104));
         if (chatScroll.getLayoutParams() instanceof FrameLayout.LayoutParams) {
             final FrameLayout.LayoutParams sLp = (FrameLayout.LayoutParams) chatScroll.getLayoutParams();
-            if (sLp.topMargin != topH) {
+            if (sLp.topMargin != topH || sLp.bottomMargin != botH) {
                 sLp.topMargin = topH;
-                chatScroll.post(() -> {
-                    if (chatScroll != null && chatScroll.getParent() != null) {
-                        chatScroll.setLayoutParams(sLp);
-                    }
-                });
+                sLp.bottomMargin = botH;
+                if (chatScroll.isInLayout()) {
+                    chatScroll.post(() -> {
+                        if (chatScroll != null && chatScroll.getParent() != null) {
+                            chatScroll.setLayoutParams(sLp);
+                        }
+                    });
+                } else {
+                    chatScroll.setLayoutParams(sLp);
+                }
             }
         }
-        chatScroll.setPadding(0, dp(6), 0, botH + dp(12));
+        chatScroll.setPadding(0, dp(6), 0, dp(10));
         for (LiquidGlassLensView l : chatLenses) {
             if (l != null) l.requestRefresh();
         }
@@ -1498,8 +1521,8 @@ public class MainActivity extends Activity implements SheetsController.Host {
         screen.setBackgroundColor(Color.TRANSPARENT);
         screen.setClipChildren(false);
 
-        // Layer 1: Top-feathered Conversations List (never collides with status bar/brand; glides under bottom glass dock)
-        homeScroll = new TopFadeScrollView(this);
+        // Layer 1: Edge-feathered Conversations List (never collides behind floating header or bottom glass dock)
+        homeScroll = new EdgeFadeScrollView(this);
         homeScroll.setClipToPadding(false);
         homeScroll.setVerticalScrollBarEnabled(false);
         homeScroll.setOverScrollMode(View.OVER_SCROLL_ALWAYS);
@@ -1545,10 +1568,10 @@ public class MainActivity extends Activity implements SheetsController.Host {
         homeLenses.clear();
         float initBlur = "subtle".equals(glassMode) ? 14f : 22f;
         float initLensBlur = "subtle".equals(glassMode) ? 10f : 16f;
-        int glassTint = Theme.withAlpha(theme.GLASS_SHEET, theme.lightMode ? 196 : 150);
+        int glassTint = Theme.withAlpha(theme.GLASS_SHEET, theme.lightMode ? 186 : 126);
         int glassAccentTint = Theme.withAlpha(
             Theme.blendColor(theme.GLASS_SHEET, theme.BLUE, theme.lightMode ? 0.10f : 0.16f),
-            theme.lightMode ? 206 : 164);
+            theme.lightMode ? 196 : 142);
 
         homeTopBlur = new LiveBlurBackdropView(this);
         homeTopBlur.setBlurRadiusPx(initBlur);
@@ -3589,8 +3612,8 @@ public class MainActivity extends Activity implements SheetsController.Host {
         screen.setBackgroundColor(Color.TRANSPARENT);
         screen.setClipChildren(false);
 
-        // Layer 1: Top-feathered Message Stream (never collides with chat header; glides under bottom glass composer)
-        chatScroll = new TopFadeScrollView(this);
+        // Layer 1: Edge-feathered Message Stream (strictly clipped & faded cleanly between top header and bottom composer)
+        chatScroll = new EdgeFadeScrollView(this);
         chatScroll.setClipToPadding(false);
         chatScroll.setVerticalScrollBarEnabled(false);
         chatScroll.setOverScrollMode(View.OVER_SCROLL_ALWAYS);
@@ -3607,7 +3630,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
         chatLenses.clear();
         float initBlur = "subtle".equals(glassMode) ? 14f : 22f;
         float initLensBlur = "subtle".equals(glassMode) ? 10f : 16f;
-        int chatGlassTint = Theme.withAlpha(theme.GLASS_SHEET, theme.lightMode ? 196 : 150);
+        int chatGlassTint = Theme.withAlpha(theme.GLASS_SHEET, theme.lightMode ? 186 : 126);
         chatTopBlur = new LiveBlurBackdropView(this);
         chatTopBlur.setBlurRadiusPx(initBlur);
         chatTopBlur.setSources(giBackdrop, chatScroll, true);
@@ -4101,7 +4124,7 @@ public class MainActivity extends Activity implements SheetsController.Host {
         // Sleek Floating Translucent Liquid Glass Composer Island (full curved meniscus glass)
         LiquidGlassContainer chatComposerWrap = new LiquidGlassContainer(
             this, giBackdrop, chatScroll, 22, initLensBlur, 15f,
-            Theme.withAlpha(theme.GLASS_SHEET, theme.lightMode ? 206 : 162), theme.BLUE, theme.lightMode);
+            Theme.withAlpha(theme.GLASS_SHEET, theme.lightMode ? 196 : 138), theme.BLUE, theme.lightMode);
         chatComposerWrap.setTranslucentBackdrop(transparentGlass);
         chatComposerLens = chatComposerWrap.getLens();
         chatLenses.add(chatComposerLens);
