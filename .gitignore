@@ -5,6 +5,7 @@ build/
 *.aab
 *.dex
 *.jar
+!android/gradle/wrapper/gradle-wrapper.jar
 *.class
 
 # Signing & local keys
