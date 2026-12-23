@@ -24,20 +24,24 @@ final class LiquidGlassContainer extends FrameLayout {
                          boolean lightMode) {
         super(ctx);
         float rPx = Theme.dp(ctx, radiusDp);
-        setElevation(Theme.dp(ctx, lightMode ? 3.5f : 6.5f));
+        setElevation(Theme.dp(ctx, lightMode ? 2f : 2.5f));
         setOutlineProvider(Theme.roundOutline(rPx));
         setClipToOutline(true);
 
         lens = new LiquidGlassLensView(ctx);
         lens.setSources(gi, backdropSource);
         lens.setOptics(radiusDp, radiusDp, radiusDp, radiusDp,
-            blurPx, refractDp, 1.0f, tintColor, accentColor, lightMode);
+            blurPx, refractDp, 0.6f, tintColor, accentColor, lightMode);
         super.addView(lens, 0, new LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
     LiquidGlassLensView getLens() {
         return lens;
+    }
+
+    void setTranslucentBackdrop(boolean translucent) {
+        if (lens != null) lens.setTranslucentBackdrop(translucent);
     }
 
     @Override

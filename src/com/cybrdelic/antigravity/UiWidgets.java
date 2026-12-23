@@ -168,9 +168,9 @@ final class UiWidgets {
 
     static View hairline(Context ctx, Theme theme, int insetHorizontalDp) {
         View v = new View(ctx);
-        v.setBackgroundColor(theme.BORDER_SUBTLE);
+        v.setBackgroundColor(Theme.withAlpha(theme.INK, theme.lightMode ? 16 : 16));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, Theme.dp(ctx, 0.8f)));
+            ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, Theme.dp(ctx, 0.7f)));
         if (insetHorizontalDp > 0) {
             int px = Theme.dp(ctx, insetHorizontalDp);
             lp.leftMargin = px;
@@ -3173,8 +3173,11 @@ final class UiWidgets {
         LinearLayout bar = new LinearLayout(ctx);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(Theme.dp(ctx, 13), Theme.dp(ctx, 9), Theme.dp(ctx, 10), Theme.dp(ctx, 9));
-        bar.setBackground(Theme.rect(theme.SURFACE, Color.TRANSPARENT, 0, Theme.dp(ctx, 12)));
+        bar.setPadding(Theme.dp(ctx, 12), Theme.dp(ctx, 8), Theme.dp(ctx, 8), Theme.dp(ctx, 8));
+        bar.setBackground(Theme.rect(
+            Theme.withAlpha(theme.INK, theme.lightMode ? 10 : 14),
+            Theme.withAlpha(theme.INK, theme.lightMode ? 18 : 20),
+            Math.max(1, Theme.dp(ctx, 0.75f)), Theme.dp(ctx, 13)));
         bar.setClickable(true);
         Spring.attachPressSpring(bar, 0.985f);
         bar.setOnClickListener(v -> {
@@ -3184,17 +3187,17 @@ final class UiWidgets {
 
         int count = changes.size();
         String label = count + (count == 1 ? " file changed" : " files changed");
-        bar.addView(text(ctx, label, 13f, theme.MUTED, false));
+        bar.addView(text(ctx, label, 12.8f, theme.MUTED, false));
 
         if (totalAdded > 0) {
-            TextView addTv = text(ctx, "+" + totalAdded, 12.5f, theme.GREEN, true);
+            TextView addTv = text(ctx, "+" + totalAdded, 12.2f, theme.GREEN, true);
             LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             aLp.leftMargin = Theme.dp(ctx, 8);
             bar.addView(addTv, aLp);
         }
         if (totalRemoved > 0) {
-            TextView remTv = text(ctx, "-" + totalRemoved, 12.5f, theme.RED, true);
+            TextView remTv = text(ctx, "-" + totalRemoved, 12.2f, theme.RED, true);
             LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             rLp.leftMargin = Theme.dp(ctx, 5);
@@ -3207,7 +3210,8 @@ final class UiWidgets {
         reviewBtn.setOrientation(LinearLayout.HORIZONTAL);
         reviewBtn.setGravity(Gravity.CENTER_VERTICAL);
         reviewBtn.setPadding(Theme.dp(ctx, 10), Theme.dp(ctx, 5), Theme.dp(ctx, 10), Theme.dp(ctx, 5));
-        reviewBtn.setBackground(Theme.hoverBg(theme.CHIP_BG, theme.SURFACE_HOVER, Theme.dp(ctx, 8)));
+        reviewBtn.setBackground(Theme.hoverBg(
+            Theme.withAlpha(theme.INK, theme.lightMode ? 12 : 16), theme.SURFACE_HOVER, Theme.dp(ctx, 99)));
         ImageView ri = new ImageView(ctx);
         ri.setImageDrawable(new AgIcons("diff", theme.MUTED).size(Theme.dp(ctx, 13)));
         reviewBtn.addView(ri, new LinearLayout.LayoutParams(Theme.dp(ctx, 13), Theme.dp(ctx, 13)));

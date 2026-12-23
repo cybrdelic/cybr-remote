@@ -1133,13 +1133,13 @@ final class MarkdownRenderer {
                     } else if (inner.length() <= 34) {
                         int start = ssb.length();
                         ssb.append(inner);
-                        int fill = Theme.withAlpha(theme.SURFACE_HOVER, theme.lightMode ? 185 : 210);
+                        int fill = Theme.withAlpha(theme.INK, theme.lightMode ? 15 : 22);
                         ssb.setSpan(new RoundedCodeSpan(fill, Color.TRANSPARENT, theme.INK), start, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                     } else {
                         int start = ssb.length();
                         ssb.append("\u200A").append(inner).append("\u200A");
                         ssb.setSpan(new TypefaceSpan("monospace"), start, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                        ssb.setSpan(new BackgroundColorSpan(Theme.withAlpha(theme.SURFACE_HOVER, 130)), start, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                        ssb.setSpan(new BackgroundColorSpan(Theme.withAlpha(theme.INK, theme.lightMode ? 14 : 20)), start, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                         ssb.setSpan(new ForegroundColorSpan(theme.INK), start, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                         ssb.setSpan(new RelativeSizeSpan(0.86f), start, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                     }
@@ -1465,15 +1465,15 @@ final class MarkdownRenderer {
                              Theme theme, float density, final Haptics haptics) {
         LinearLayout box = new LinearLayout(ctx);
         box.setOrientation(LinearLayout.VERTICAL);
-        int boxBg = Theme.withAlpha(theme.SURFACE_ALT, theme.lightMode ? 236 : 208);
-        int boxRim = Theme.withAlpha(theme.INK, theme.lightMode ? 20 : 22);
+        int boxBg = Theme.withAlpha(theme.BG, theme.lightMode ? 168 : 138);
+        int boxRim = Theme.withAlpha(theme.INK, theme.lightMode ? 18 : 20);
         box.setBackground(Theme.rect(boxBg, boxRim, Math.max(1, dp(density, 0.75f)), dp(density, 14)));
 
         LinearLayout hdr = new LinearLayout(ctx);
         hdr.setOrientation(LinearLayout.HORIZONTAL);
         hdr.setGravity(Gravity.CENTER_VERTICAL);
         hdr.setPadding(dp(density, 13), dp(density, 5), dp(density, 8), dp(density, 5));
-        int hdrBg = Theme.withAlpha(theme.SURFACE, theme.lightMode ? 220 : 182);
+        int hdrBg = Theme.withAlpha(theme.INK, theme.lightMode ? 10 : 12);
         hdr.setBackground(Theme.topRoundedRect(hdrBg, dp(density, 13.5f)));
         box.addView(hdr);
 

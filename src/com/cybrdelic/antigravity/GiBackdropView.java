@@ -33,6 +33,7 @@ final class GiBackdropView extends View {
         "uniform float4 uBounce;\n" +
         "uniform float4 uAmbient;\n" +
         "uniform float  uLightMode;\n" +
+        "uniform float  uBaseAlpha;\n" +
         "\n" +
         "half4 main(float2 fragCoord) {\n" +
         "    float2 res = max(uResolution, float2(1.0, 1.0));\n" +
@@ -72,6 +73,14 @@ final class GiBackdropView extends View {
         "\n" +
         "    float vignette = 1.0 - 0.10 * clamp(dot(p, p), 0.0, 1.0);\n" +
         "    float3 col;\n" +
+        "    float outA;\n" +
+        "    if (uBaseAlpha < 0.05) {\n" +
+        "        // Window background already owns the hardware-blurred frosted veil; add whisper skylight glow only\n" +
+        "        float glowMag = clamp((keyLum * 0.42 + horizonLum * 0.30 + bncLum * 0.34 + touchLum * 0.55) * uIntensity, 0.0, 1.0);\n" +
+        "        col = clamp(light * 1.15, 0.0, 1.0);\n" +
+        "        outA = glowMag * (uLightMode > 0.5 ? 0.08 : 0.14);\n" +
+        "        return half4(half3(col * outA), half(outA));\n" +
+        "    }\n" +
         "    if (uLightMode > 0.5) {\n" +
         "        col = mix(base, base + light * 0.18 - float3(0.015) * bncLum, clamp(scale * 1.6, 0.0, 0.40));\n" +
         "    } else {\n" +
@@ -81,7 +90,8 @@ final class GiBackdropView extends View {
         "    // Sub-LSB ordered noise to prevent OLED banding\n" +
         "    float dither = (fract(sin(dot(fragCoord, float2(12.9898, 78.233))) * 43758.5453) - 0.5) * (1.5 / 255.0);\n" +
         "    col = clamp(col + float3(dither), 0.0, 1.0);\n" +
-        "    return half4(half3(col), half(1.0));\n" +
+        "    outA = clamp(uBaseAlpha, 0.0, 1.0);\n" +
+        "    return half4(half3(col * outA), half(outA));\n" +
         "}\n";
 
     private final Paint shaderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -103,6 +113,8 @@ final class GiBackdropView extends View {
     private int ambientColor = 0xFF181A1F;
     private boolean lightMode = false;
     private boolean pureBlack = false;
+    private boolean translucentMode = true;
+    private boolean crossWindowBlurActive = true;
 
     private float intensity = 1.0f;
     private float scrollY = 0f;
@@ -164,6 +176,20 @@ final class GiBackdropView extends View {
         this.intensity = Math.max(0f, Math.min(1.2f, intensity));
         this.cachedFbW = -1;
         invalidate();
+    }
+
+    void setTranslucentMode(boolean translucent, boolean blurAvailable) {
+        if (this.translucentMode == translucent && this.crossWindowBlurActive == blurAvailable) return;
+        this.translucentMode = translucent;
+        this.crossWindowBlurActive = blurAvailable;
+        this.cachedFbW = -1;
+        invalidate();
+    }
+
+    private float resolvedBaseAlpha() {
+        if (!translucentMode) return 1.0f;
+        // On API 31+, DecorView's translucent windowBackground owns the frosted tint + hardware blur.
+        return 0.0f;
     }
 
     void setScrollParallax(float scrollY) {
@@ -229,8 +255,12 @@ final class GiBackdropView extends View {
     }
 
     void drawStaticInto(Canvas canvas) {
-        // Fast low-frequency tint backing for blurred surfaces (blur smears away fine noise anyway)
-        canvas.drawColor(bgColor);
+        // Fast low-frequency tint backing for blurred surfaces (keep clear in translucent launcher-glass mode)
+        if (translucentMode) {
+            canvas.drawColor(Color.TRANSPARENT);
+        } else {
+            canvas.drawColor(bgColor);
+        }
     }
 
     @Override
@@ -255,7 +285,8 @@ final class GiBackdropView extends View {
 
         float effectiveIntensity = intensity * (pureBlack ? 0.45f : 1.0f);
         if (effectiveIntensity <= 0.01f) {
-            canvas.drawColor(bgColor);
+            int a = Math.round(resolvedBaseAlpha() * 255f);
+            canvas.drawColor(Theme.withAlpha(bgColor, a));
             return;
         }
 
@@ -308,6 +339,7 @@ final class GiBackdropView extends View {
                 setColorUniform("uBounce", bounceColor);
                 setColorUniform("uAmbient", ambientColor);
                 runtimeShader.setFloatUniform("uLightMode", lightMode ? 1f : 0f);
+                runtimeShader.setFloatUniform("uBaseAlpha", resolvedBaseAlpha());
                 canvas.drawRect(0f, 0f, w, h, shaderPaint);
                 return;
             } catch (Throwable ignored) {}
@@ -328,7 +360,8 @@ final class GiBackdropView extends View {
     }
 
     private void drawFallbackCanvas(Canvas canvas, int w, int h, float effectiveIntensity) {
-        canvas.drawColor(bgColor);
+        int baseA = Math.round(resolvedBaseAlpha() * 255f);
+        if (baseA > 0) canvas.drawColor(Theme.withAlpha(bgColor, baseA));
         int keyAlpha = Math.round((lightMode ? 20 : 22) * effectiveIntensity);
         int bncAlpha = Math.round((lightMode ? 14 : 18 + 14 * activeBoost) * effectiveIntensity);
         if (cachedFbW != w || cachedFbH != h || cachedFbBncAlpha != bncAlpha || cachedKeyGrad == null) {

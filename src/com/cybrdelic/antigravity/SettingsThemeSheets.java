@@ -459,6 +459,18 @@ final class SettingsThemeSheets {
             qRow.addView(chip);
         }
 
+        View tbDiv = UiWidgets.hairline(ctx, th, 0);
+        LinearLayout.LayoutParams tbDivLp = (LinearLayout.LayoutParams) tbDiv.getLayoutParams();
+        tbDivLp.topMargin = Theme.dp(ctx, 10);
+        tbDivLp.bottomMargin = Theme.dp(ctx, 2);
+        themeBox.addView(tbDiv);
+
+        themeBox.addView(ctrl.switchRow(
+            "Transparent Launcher Glass",
+            "Blur CybrLauncher & wallpaper behind app",
+            host.isTransparentGlass(),
+            on -> host.setTransparentGlass(on)));
+
         // Providers, Execution Engine & Permissions (unified — no duplicate standalone engine section)
         body.addView(UiWidgets.text(ctx, "Providers & Permissions", 12.5f, th.MUTED, true));
         LinearLayout provCard = new LinearLayout(ctx);

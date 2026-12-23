@@ -151,6 +151,8 @@ final class SheetsController {
         GiBackdropView getGiBackdropView();
         String getGlassMode();
         void setGlassMode(String mode);
+        default boolean isTransparentGlass() { return true; }
+        default void setTransparentGlass(boolean on) {}
         default Models.ConversationItem getOpenConversationItem() { return null; }
         default void onHandoffConversation(String convId, String targetProvider, String targetModel, String prompt) {}
         default void onTakeoverInAcp(Models.ConversationItem conv) {}
@@ -385,10 +387,11 @@ final class SheetsController {
     void onGlassModeChanged(String glassMode) {
         if (currentSheetLens != null) {
             Theme th = host.theme();
-            currentSheetLens.setOptics(28, 28, 20, 20,
-                "subtle".equals(glassMode) ? Theme.dp(ctx, 12) : Theme.dp(ctx, 18),
-                14f, 1.0f,
-                Theme.withAlpha(th.GLASS_SHEET, th.lightMode ? 242 : 226), th.BLUE, th.lightMode);
+            currentSheetLens.setOptics(26, 26, 18, 18,
+                "subtle".equals(glassMode) ? Theme.dp(ctx, 10) : Theme.dp(ctx, 14),
+                8f, 0.6f,
+                Theme.withAlpha(th.GLASS_SHEET, th.lightMode ? 228 : 206), th.BLUE, th.lightMode);
+            currentSheetLens.setTranslucentBackdrop(host.isTransparentGlass());
             currentSheetLens.requestRefresh();
         }
     }
@@ -564,10 +567,11 @@ final class SheetsController {
 
         LiquidGlassLensView sheetLens = new LiquidGlassLensView(ctx);
         sheetLens.setSources(host.getGiBackdropView(), host.getBlurStageView());
-        sheetLens.setOptics(28, 28, 20, 20,
-            "subtle".equals(host.getGlassMode()) ? Theme.dp(ctx, 12) : Theme.dp(ctx, 18),
-            14f, 1.0f,
-            Theme.withAlpha(th.GLASS_SHEET, th.lightMode ? 242 : 226), th.BLUE, th.lightMode);
+        sheetLens.setTranslucentBackdrop(host.isTransparentGlass());
+        sheetLens.setOptics(26, 26, 18, 18,
+            "subtle".equals(host.getGlassMode()) ? Theme.dp(ctx, 10) : Theme.dp(ctx, 14),
+            8f, 0.6f,
+            Theme.withAlpha(th.GLASS_SHEET, th.lightMode ? 228 : 206), th.BLUE, th.lightMode);
         sheetWrap.addView(sheetLens, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
